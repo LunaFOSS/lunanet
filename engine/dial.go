@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"time"
+
+	"lunanet/flow"
+)
+
+func (r *router) openAt(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
+	r.mu.RLock()
+	session, version := r.sessionLocked()
+	l := r.links[id]
+	allow := !r.conf.Profile.NoDirect
+	r.mu.RUnlock()
+	if version != epoch || session.Err() != nil || ctx.Err() != nil || !dst.IsValid() || dst.Port() == 0 ||
+		dst.Addr().Is4In6() || dst.Addr().IsUnspecified() || dst.Addr().IsMulticast() || dst.Addr().Zone() != "" ||
+		(proto != "tcp" && proto != "udp") {
+		return nil, errOffline
+	}
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(session, cancel)()
+	if l != nil {
+		return l.dial(wait, proto, dst.String())
+	}
+	if allow && (id == "direct" || id == "lan" && local(dst.Addr())) {
+		return (&net.Dialer{}).DialContext(wait, proto, dst.String())
+	}
+	return nil, errOffline
+}
+
+func (r *router) owner(p packet, src netip.AddrPort) owner {
+	var o owner
+	if r.host != nil {
+		query := map[string]any{
+			"op": "owner", "proto": p.Protocol, "src": src.Addr().String(),
+			"sport": src.Port(), "dst": p.IP.String(), "port": p.Port,
+		}
+		if err := r.host(query, &o); err != nil {
+			return owner{}
+		}
+	}
+	return o
+}
+
+func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.AddrPort, journal *packetJournal, client *flow.Client) (net.Conn, error) {
+	if !r.stats.room(ctx) {
+		return nil, errOffline
+	}
+	p := packet{source: src.Addr(), IP: dst.Addr(), Port: int(dst.Port()), Protocol: proto}
+	p.owner = r.owner(p, src)
+	r.mu.RLock()
+	session, epoch := r.sessionLocked()
+	if session.Err() != nil || ctx.Err() != nil {
+		r.mu.RUnlock()
+		return nil, errOffline
+	}
+	p.network = r.conf.Env
+	if dst.Port() == 53 {
+		socket := r.dnsSocket(p, src.Port(), journal)
+		r.mu.RUnlock()
+		return socket, nil
+	}
+	// Resolve the owner while the Android TCP socket is still connecting.
+	// Only accept locally if the name can change this app's decision.
+	// The fast path must use the same clock for the scope check and
+	// the decision, including at a schedule or expiration boundary.
+	now := time.Now()
+	var started time.Time
+	var readFailure string
+	pr := &r.conf.Profile
+	p.TunnelStates = r.tunnelSnapshot()
+	if client != nil && pr.needsWebsite(&p, now) {
+		device := pr.usesDevice
+		r.mu.RUnlock()
+		started = now
+		readFailure = p.readWebsite(session, client)
+		if device {
+			p.deviceState = r.readDevice()
+		}
+		now = time.Now()
+		r.mu.RLock()
+		if session.Err() != nil || r.epoch != epoch || ctx.Err() != nil {
+			r.mu.RUnlock()
+			return nil, errOffline
+		}
+		p.TunnelStates = r.tunnelSnapshot()
+	}
+	match := r.cache.lookup(p)
+	if p.Domain == "" {
+		p.Domain = match.domain
+	} else if (p.websiteSource == "outer" || p.websiteSource == "quic") && match.domain != p.Domain {
+		// A shared public name can conceal the hostname selected by the
+		// browser. Keep a unique DNS match in scope, never a shared hint.
+		p.otherName = match.domain
+	}
+	d, _, _ := r.routeDecision(p, now, newFlow)
+	ev := r.startEvent(p, src.Port(), d, d.Route, d.Fallback)
+	ev.since = now
+	if !started.IsZero() {
+		ev.since = started
+		ev.details["websiteCheckMs"] = now.Sub(started).Milliseconds()
+		ev.details["policyAt"] = now.UnixMilli()
+		if readFailure != "" {
+			ev.details["websiteIncomplete"] = true
+		} else if len(client.Initial) == 0 {
+			ev.details["appSilent"] = true
+		}
+	}
+	journal.attach(ev, nil)
+	ev.noteLookup(match)
+	if readFailure != "" && d.Route != "block" {
+		r.mu.RUnlock()
+		ev.failure = readFailure
+		ev.end("failed")
+		return nil, errOffline
+	}
+	if d.Route == "block" || !r.approveLocked(ctx, ev, d.Route, match, client) {
+		r.mu.RUnlock()
+		ev.end("blocked")
+		return nil, errOffline
+	}
+	routes := r.attempts(p, d)
+	device := pr.usesDevice
+	r.mu.RUnlock()
+	var failure error
+	var last attempt
+	var change string
+	for i, a := range routes {
+		if session.Err() != nil || ctx.Err() != nil {
+			break
+		}
+		timeout := min(8*time.Second, 18*time.Second/time.Duration(len(routes)))
+		if i > 0 || a.alternate {
+			state := p.deviceState
+			if device {
+				state = r.readDevice()
+			}
+			r.mu.RLock()
+			change = r.routeChange(p, d, a)
+			if epoch == r.epoch && change == "" && (!r.stateAllows(ev, state, d.Route, match) || !r.stillApproved(ev, ev.p, d)) {
+				change = "policy"
+			}
+			r.mu.RUnlock()
+			if change != "" {
+				break
+			}
+		}
+		if d.tailBackup && !a.alternate && len(routes) > 1 && proto == "tcp" {
+			timeout = min(timeout, 2*time.Second)
+		}
+		ev.details["attempts"] = i + 1
+		last = a
+		start := time.Now()
+		wait, cancel := context.WithTimeout(ctx, timeout)
+		c, err := r.openAt(wait, epoch, a.id, proto, dst)
+		if err != nil && wait.Err() == context.DeadlineExceeded {
+			err = context.DeadlineExceeded
+		}
+		cancel()
+		ev.noteAttempt(a, start, err)
+		if err != nil {
+			failure = err
+			continue
+		}
+		state := p.deviceState
+		if device {
+			state = r.readDevice()
+		}
+		r.mu.RLock()
+		change = r.routeChange(p, d, a)
+		if epoch == r.epoch && change == "" && !r.stateAllows(ev, state, d.Route, match) {
+			change = "policy"
+		}
+		if r.epoch != epoch || session.Err() != nil || ctx.Err() != nil || change != "" || !r.stillApproved(ev, ev.p, d) {
+			r.mu.RUnlock()
+			c.Close()
+			break
+		}
+		ev.routed(r.metadata(a.id), a.alternate)
+		ev.noteTailnet(r.claims[a.id])
+		conn := ev.track(c)
+		r.mu.RUnlock()
+		return conn, nil
+	}
+	r.mu.RLock()
+	if session.Err() != nil || ctx.Err() != nil || r.epoch != epoch {
+		// The old account may no longer exist. Only use the labels captured
+		// when the rule was evaluated, never the replacement network's map.
+		if d.tailBackup && last.alternate {
+			name, _ := ev.details["fallbackName"].(string)
+			ev.routed(connection{ID: last.id, Name: name, Kind: "tail"}, false)
+		}
+		ev.failure = "The connection was interrupted before it opened."
+	} else if change == "policy" {
+		ev.failure = "The rule conditions changed while the connection was opening."
+	} else if change != "" {
+		ev.failure = "The Tailscale route changed while the connection was opening."
+		if d.tailBackup {
+			ev.details["tailBackupReason"] = change
+		}
+		if last.id == "" {
+			ev.details["attempts"] = 0
+		}
+	} else if failure != nil {
+		c := r.metadata(last.id)
+		ev.routed(c, false)
+		ev.noteTailnet(r.claims[last.id])
+		ev.failure = p.dialFailure(c, failure)
+		if last.alternate && (last.id == "direct" || last.id == "lan") {
+			ev.failure = "Direct backup · " + ev.failure
+		}
+	}
+	r.mu.RUnlock()
+	ev.end("failed")
+	return nil, errOffline
+}

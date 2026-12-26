@@ -1,0 +1,187 @@
+package com.lunanet.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+
+private enum class RuleSection(val label: String) {
+    USER("Your rules"), FIREWALL("Firewall"), LISTS("Filter lists"), REVIEW("Review")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
+    var path by rememberSaveable { mutableStateOf(listOf(RuleSection.USER)) }
+    val section = path.last()
+    val positions = rememberSaveableStateHolder()
+    var editing by rememberMenuState<Doc?>(null, p.id)
+    var newRuleGroup by rememberMenuState<String?>(null, p.id)
+    var savedRuleId by remember(p.id) { mutableStateOf<String?>(null) }
+    val rules = remember(p) { p.rows("rules") }
+    BackHandler(path.size > 1) { path = path.dropLast(1) }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        SecondaryTabRow(selectedTabIndex = section.ordinal, modifier = Modifier.widthIn(max = pageWidth())) {
+            for (tab in RuleSection.entries) {
+                Tab(selected = section == tab, onClick = {
+                    // Back visits the previous section before leaving Rules.
+                    val prior = path.indexOf(tab)
+                    path = if (prior < 0) path + tab else path.take(prior + 1)
+                }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(tab.label, Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                }
+            }
+        }
+        positions.SaveableStateProvider("${p.id}/${section.name}") {
+            when (section) {
+                RuleSection.USER -> RulesPage(app, cfg, p, rules, view, savedRuleId, { savedRuleId = null },
+                    edit = { editing = it }, add = { newRuleGroup = it })
+                RuleSection.LISTS -> FilterLists(app, cfg, p)
+                RuleSection.FIREWALL -> key(p.id) { FirewallPage(app, cfg, p) }
+                RuleSection.REVIEW -> RuleReview(cfg, p, rules) { editing = it }
+            }
+        }
+    }
+    val rule = editing
+    val group = newRuleGroup
+    if (rule == null && group == null) return
+    val close: () -> Unit = { if (editing == null) newRuleGroup = null else editing = null }
+    val recipe = remember(group, p.id) { SheetVisit() }
+    // Keep the Android window while switching pages. Each form starts at the
+    // top, and Back restores the picker at the chosen rule type.
+    SheetWindow(close) {
+        if (rule != null) {
+            RuleEditorPage(app, cfg, p, rule, onSaved = { folder ->
+                if (group != null || rule.ruleGroup != folder) savedRuleId = rule.id
+                editing = null
+                newRuleGroup = null
+            }, close = close)
+        } else if (group != null) RulePage("Add rule", close, recipe) {
+            fun begin(task: String, route: String? = "block") {
+                editing = newRule().withRuleGroup(group).change("task" to task, "route" to route)
+            }
+            PageColumns(first = {
+                Panel {
+                    Line("Choose a connection", "Use a VPN, Tailscale or regular internet",
+                        Icons.AutoMirrored.Outlined.AltRoute, { begin("targets", null) })
+                    Line("Change DNS only", "Choose where website names are looked up",
+                        Icons.Outlined.Dns, { begin("", "") })
+                }
+            }, second = {
+                Panel {
+                    Line("Block an app", icon = Icons.Outlined.Block, onClick = { begin("app") })
+                    Line("Block a website", icon = Icons.Outlined.Language, onClick = { begin("site") })
+                    Line("Block IP addresses", "Single addresses, ranges or subnets", Icons.Outlined.Lan, { begin("ip") })
+                    Line("Block a category or company", "Ads, analytics and other services", Icons.Outlined.Category, { begin("category") })
+                    Line("Block by country", "Based on the destination IP", Icons.Outlined.Public, { begin("country") })
+                }
+            }, belowFirst = {
+                Panel {
+                    Line("Custom rule", "Combine apps, destinations and conditions", Icons.Outlined.Tune, { begin("") })
+                }
+            })
+        }
+    }
+}
+
+@Composable
+private fun FilterLists(app: NetApplication, cfg: Doc, p: Doc) {
+    val docs = LocalDocuments.current
+    var edit by remember { mutableStateOf<Doc?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val lists = remember(p) { p.rows("lists") }
+    fun importList() {
+        docs.read { uri ->
+            importing = true
+            error = ""
+            scope.launch {
+                try {
+                    edit = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        doc("id" to newId(), "name" to app.fileName(uri), "enabled" to true,
+                            "text" to app.readDocument(uri, 4_000_000).decodeToString())
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    error = "Couldn’t read the list. Choose a text file up to 4 MB."
+                } finally { importing = false }
+            }
+        }
+    }
+    Page {
+        if (lists.isEmpty()) Caption("Allow or block groups of websites and IP addresses.")
+        else Section("${lists.count { it.optBoolean("enabled") }} of ${lists.size} on")
+        PageColumns(first = {
+            MainButton("Create a list", icon = Icons.Outlined.Add) { edit = doc("id" to newId(), "enabled" to true) }
+        }, second = {
+            OutlinedButton(onClick = ::importList, modifier = Modifier.fillMaxWidth(), enabled = !importing) {
+                Text(if (importing) "Reading…" else "Import a file")
+            }
+        })
+        if (error.isNotEmpty()) RuleWarning(error)
+        lists.forEach { item ->
+            Panel {
+                val mode = if (item.optBoolean("allow")) "Allow exceptions" else "Block matches"
+                Line(item.name, if (item.optBoolean("auto")) "$mode · Updates daily" else mode, onClick = { edit = item }) {
+                    Switch(item.optBoolean("enabled"), { enabled ->
+                        app.save { it.updateProfile(p.id) { cur -> cur.withPolicyEnabled("lists", item.id, enabled) } }
+                    })
+                }
+            }
+        }
+    }
+    edit?.let { item -> ListEditor(app, cfg, p, item) { edit = null } }
+}
+
+@Composable
+private fun ListEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Doc, close: () -> Unit) {
+    var draft by remember { mutableStateOf(initial) }
+    var remove by remember { mutableStateOf(false) }
+    val exists = remember(initial) { p.rows("lists").any { it.id == initial.id } }
+    val large = draft.text("text").length >= 12000
+    val phase by app.phase.collectAsStateWithLifecycle()
+    Sheet(if (exists) "Edit list" else "New filter list", close) {
+        Field("List name", draft.name) { draft = draft.change("name" to it) }
+        Pick("What to do with matches", if (draft.optBoolean("allow")) "allow" else "block",
+            mapOf("block" to "Block", "allow" to "Allow through list filters")) { draft = draft.change("allow" to (it == "allow")) }
+        if (draft.optBoolean("allow")) Caption("Overrides other lists. Block rules still apply.")
+        if (large) {
+            Line("Loaded list", "${draft.text("text").length} characters · Too large to edit here")
+        } else {
+            Field("Sites or IP addresses", draft.text("text"), 8, trailingIcon = { FilterListHelp() }) {
+                draft = draft.change("text" to it)
+            }
+        }
+        Disclosure("Download from a website", "Automatic updates", initiallyOpen = draft.text("url").isNotBlank()) {
+            DownloadOptions(cfg, p, phase == Phase.ON, draft) { draft = it }
+        }
+        val submitted = draft
+        SavePolicy(app, p, close, submitted.name.isNotBlank() && submitted.text("text").isNotBlank(), "Save list") { cur ->
+            cur.checkPolicyEdit("lists", initial, exists)
+            cur.replace("lists", submitted)
+        }
+        if (exists) TextButton(onClick = { remove = true }) { Text("Remove list", color = MaterialTheme.colorScheme.error) }
+    }
+    if (remove) HistoryConfirm("Remove ${initial.name}?", "Remove", { remove = false }) {
+        app.save { cfg ->
+            cfg.updateProfile(p.id) { cur ->
+                cur.checkPolicyEdit("lists", initial, exists)
+                cur.without("lists", initial.id)
+            }
+        }
+        close()
+    }
+}

@@ -1,0 +1,178 @@
+package com.lunanet.app
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForwardIos
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+internal enum class NetworkSetting { DNS, BACKUP, PRIVATE_DEVICES, PROTECTION }
+
+@Composable
+internal fun NetworkDefaults(
+    app: NetApplication, cfg: Doc, p: Doc, defaults: () -> Unit, switchVpn: (() -> Unit)?,
+    open: (NetworkSetting) -> Unit,
+) {
+    Panel {
+        val connection = when {
+            p.internet == "block" && !p.awaitingMode() -> cfg.accessDescription(p)
+            p.internet == "direct" && !p.optBoolean("noDirect") -> "Regular internet · no VPN"
+            else -> cfg.defaultDescription(p, includeFailure = false)
+        }
+        val exit = LocalExitLabels.current[p.internet]
+        DefaultConnectionLine(if (exit == null) connection else "$connection · $exit", defaults, switchVpn)
+        HorizontalDivider()
+        if (p.internet != "block") {
+            NetworkRow("If it fails", cfg.defaultFailure(p)) { open(NetworkSetting.BACKUP) }
+        }
+        NetworkRow("DNS", cfg.ruleDnsDescription(p)) { open(NetworkSetting.DNS) }
+        if (cfg.hasTailRule(p)) {
+            TailRuleRow(app, cfg, p) { open(NetworkSetting.PRIVATE_DEVICES) }
+        }
+        NetworkRow("Extra protection", p.protectionSummary()) { open(NetworkSetting.PROTECTION) }
+    }
+}
+
+@Composable
+internal fun NetworkRow(label: String, value: String, modifier: Modifier = Modifier, open: () -> Unit) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = open)
+        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleSmall)
+            if (value.isNotEmpty()) Caption(value)
+        }
+        Icon(Icons.AutoMirrored.Outlined.ArrowForwardIos, null, Modifier.size(13.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit) {
+    when (setting) {
+        NetworkSetting.DNS -> DnsSettings(app, cfg, p, close)
+        NetworkSetting.BACKUP -> {
+            // Review the selected backup with the same safeguards and activation options as the default.
+            var choice by remember(p.id, p.internet) { mutableStateOf<String?>(null) }
+            if (choice == null) {
+                RoutePickerSheet(cfg, "If the default connection fails", p.text("fallback"),
+                    cfg.failureChoices() - p.internet, close = close) { choice = it }
+            } else {
+                AccessSettings(app, cfg, p, initialBackup = choice, close = close)
+            }
+        }
+        NetworkSetting.PRIVATE_DEVICES -> {
+            val env by app.environment.collectAsStateWithLifecycle()
+            TailRuleSheet(app, cfg, p, close, env)
+        }
+        NetworkSetting.PROTECTION -> {
+            var draft by remember(p.id) { mutableStateOf(p) }
+            Sheet("Extra protection", close) {
+                Panel { ProtectionOptions(draft) { draft = it } }
+                val protection = draft
+                SavePolicy(app, p, close) { current -> current.withProtection(protection) }
+            }
+        }
+    }
+}
+
+private fun Doc.protectionSummary() = when {
+    optBoolean("noDirect") && optBoolean("requireOwner") -> "Direct access and unidentified apps blocked"
+    optBoolean("noDirect") -> "Direct access blocked"
+    optBoolean("requireOwner") -> "Unidentified apps blocked"
+    else -> "Off"
+}
+
+private fun Doc.withProtection(draft: Doc) = change(
+    "noDirect" to draft.optBoolean("noDirect"), "requireOwner" to draft.optBoolean("requireOwner"),
+)
+
+@Composable
+internal fun CustomModeNotice(cfg: Doc, current: Doc, proposed: Doc) {
+    if (!proposed.awaitingMode() && cfg.modeOf(proposed) == NetMode.CUSTOM &&
+        (current.awaitingMode() || cfg.modeOf(current) != NetMode.CUSTOM)) {
+        Caption("Saving switches Home to Custom mode.")
+    }
+}
+
+@Composable
+private fun ProtectionOptions(draft: Doc, update: (Doc) -> Unit) {
+    val direct = when {
+        draft.internet.directRoute -> "Blocks your default connection and all direct and local access rules."
+        draft.text("fallback").directRoute -> "Blocks your backup connection and all direct and local access rules."
+        else -> "Overrides direct and local access rules."
+    }
+    Toggle("Block direct access", direct, draft.optBoolean("noDirect")) { update(draft.change("noDirect" to it)) }
+    Toggle("Block unidentified apps", "May also block DNS lookups.",
+        draft.optBoolean("requireOwner")) { update(draft.change("requireOwner" to it)) }
+}
+
+@Composable
+internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup: String? = null, close: () -> Unit) {
+    var draft by remember { mutableStateOf(if (initialBackup == null) p else p.change("fallback" to initialBackup)) }
+    var add by remember { mutableStateOf(emptySet<String>()) }
+    val route = draft.text("route")
+    val fallback = draft.text("fallback")
+    val routeChanged = route != p.text("route")
+    val activate = routeChanged && cfg.connections.any { it.id == route } && route !in p.activeIds
+    val previous = cfg.connection(p.internet)?.takeIf { routeChanged && it.id in p.activeIds }
+    var keep by remember(route) { mutableStateOf(true) }
+    val phase by app.phase.collectAsStateWithLifecycle()
+    Sheet("Internet access", close) {
+        Caption("Apps use the default connection when no rule matches.")
+        Panel {
+            RoutePick(cfg, "Default connection", route, cfg.accessChoices()) {
+                draft = draft.withDefault(it)
+            }
+            if (route != "block") RoutePick(cfg, "If that fails", fallback, cfg.failureChoices() - route) {
+                draft = draft.change("fallback" to it)
+            }
+        }
+        if (route == "block") Caption(if (draft.optBoolean("tailRoutes"))
+            "Only Tailscale routes and rule exceptions can connect."
+            else "Only apps allowed by a rule can connect.")
+        if (activate) Caption("Saving turns on ${cfg.routeName(route)} for this profile.")
+        if (previous != null) KeepPrevious(previous, draft, phase != Phase.OFF, keep) { keep = it }
+        if (route != "block" && routeChanged) {
+            val preview = if (activate) draft.toggleLink(route, true) else draft
+            Line("Website lookups (DNS)", cfg.ruleDnsDescription(preview), Icons.Outlined.Dns)
+        }
+        if (route != "block" && fallback == "direct" && !draft.optBoolean("noDirect"))
+            RuleWarning("Apps can go online without a VPN if this fails.")
+        if (cfg.tailBackupName(route, fallback) != null && !draft.optBoolean("noDirect")) {
+            TailBackupAdvice(cfg, draft, fallback)
+        } else {
+            RouteAdvice(cfg, draft, route)
+            if (fallback != "direct" || draft.optBoolean("noDirect")) RouteAdvice(cfg, draft, fallback)
+        }
+        InactiveConnections(cfg, p, if (activate) listOf(fallback) else listOf(route, fallback), add) { add = it }
+        if (cfg.hasTailRule(draft)) {
+            TailRuleSetting(app, cfg, draft) { draft = draft.change("tailRoutes" to it) }
+        }
+        Disclosure("Extra protection", draft.protectionSummary(),
+            initiallyOpen = draft.optBoolean("noDirect") || draft.optBoolean("requireOwner")) {
+            ProtectionOptions(draft) { draft = it }
+        }
+        val submitted = draft
+        val requested = if (activate) add + route else add
+        val keepPrevious = keep
+        val applyChanges: (Doc) -> Doc = { cur ->
+            val next = cur.change("route" to route, "fallback" to fallback,
+                "explicitRoute" to submitted.optBoolean("explicitRoute"), "tailRoutes" to submitted.optBoolean("tailRoutes"))
+                .withProtection(submitted)
+            val enabled = next.connectChosen(requested, listOf(route, fallback))
+            if (!keepPrevious && previous != null && enabled.canRelease(previous)) enabled.toggleLink(previous.id, false)
+            else enabled
+        }
+        CustomModeNotice(cfg, p, applyChanges(p))
+        SavePolicy(app, p, close, edit = applyChanges)
+    }
+}

@@ -1,0 +1,129 @@
+package com.lunanet.app
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+internal class RulePreviewTest {
+    private val sample = HistoryEntry("one", 1_800_000_000_000L, app = "example.reader", ip = "192.0.2.8",
+        destPort = 443, protocol = "tcp", network = "wifi", ssid = "Lab", background = false, status = "closed")
+
+    // The edited profile can be active through automation, even when the
+    // selected fallback profile is entirely different.
+    private fun plan(rule: Doc): RulePreviewPlan {
+        val profile = doc("id" to newId(), "name" to "Lab", "trigger" to "wifi", "route" to "direct", "dns" to "route")
+        val cfg = initial().withProfile(profile).change("automatic" to true)
+        val proposed = cfg.withProfile(profile.change("rules" to JSONArray().put(rule)))
+        return RulePreviewPlan(cfg, profile, proposed, Native.app.ipDatabases.value)
+    }
+
+    @Test fun keepsBatchesAlignedWithStartTimesAndReportsProgressOnTheCaller() = runBlocking {
+        val preview = plan(newRule().change("name" to "Reader", "apps" to sample.app, "ips" to sample.ip,
+            "ports" to "443", "protocol" to "tcp", "phase" to "foreground", "network" to "wifi", "ssid" to sample.ssid))
+        val history = List(660) { i ->
+            sample.copy(id = i.toString(), time = sample.time + i, background = i % 2 == 0)
+        } + sample.copy(id = "summary", status = "total", time = sample.time + 500)
+        val caller = Thread.currentThread()
+        val progress = mutableListOf<Int>()
+        val rows = preview.previewRules(history, sample.time + 50, sample.time + 650) { done, total ->
+            assertSame(caller, Thread.currentThread())
+            assertEquals(600, total)
+            progress.add(done)
+        }
+        assertEquals(0, progress.first())
+        assertEquals(600, progress.last())
+        assertTrue(progress.any { it in 1..599 })
+        assertEquals((649 downTo 50).map { it.toString() }, rows.map { it.event.id })
+        assertTrue(rows.all { it.unknown == null })
+        assertTrue(rows.all { ("blocked" in it.changes) == (it.event.background == false) })
+        val detail = preview.previewRuleDetails(rows.first().event)
+        assertEquals(rows.first().changes, detail.values("changes").toSet())
+        assertEquals(listOf("#1 · Reader"), detail.getJSONObject("proposed").values("matches"))
+        assertTrue(detail.getJSONObject("current").values("matches").isEmpty())
+    }
+
+    @Test fun dnsOnlyResolverChangeUsesQuestionsAndLeavesConnectionsAlone() = runBlocking {
+        val preview = plan(newRule().change("name" to "Local DNS", "route" to "", "dns" to "direct",
+            "resolver" to "192.0.2.53", "domains" to "reader.example"))
+        val query = sample.copy(id = "dns", destPort = 53, protocol = "udp", dns = true,
+            domain = "reader.example", ip = "10.111.0.2", visibility = "query")
+        val rows = preview.previewRules(listOf(query, sample.copy(domain = query.domain, visibility = "tls")))
+        assertNull(rows.first().unknown)
+        assertTrue("dns" in rows.first().changes)
+        assertFalse("route" in rows.first().changes)
+        assertFalse("dns" in rows.last().changes)
+        val detail = preview.previewRuleDetails(query)
+        assertEquals(rows.first().changes, detail.values("changes").toSet())
+        val fields = detail.getJSONObject("proposed").previewDecisionFields(initial(), dns = true)
+        assertEquals("#1 · Local DNS", fields["Decision"])
+        assertEquals("192.0.2.53", fields["DNS server"])
+    }
+
+    @Test fun listExceptionNeedsEvidenceFromTheOpeningDecision() = runBlocking {
+        val base = initial()
+        val list = doc("enabled" to true, "name" to "Local list", "text" to sample.ip)
+        val profile = base.profiles.single().withDefault("direct").change("lists" to JSONArray().put(list))
+        val cfg = base.withProfile(profile)
+        val rule = newRule().change("name" to "Exception", "route" to "default",
+            "domains" to "reader.example", "bypass" to true)
+        val preview = RulePreviewPlan(cfg, profile, cfg.withProfile(profile.replace("rules", rule)),
+            Native.app.ipDatabases.value)
+        val late = sample.copy(domain = "reader.example", visibility = "tls")
+        val early = late.copy(id = "two", time = late.time + 1, details = doc(
+            "websiteSource" to "tls", "policyDomain" to late.domain, "websiteCheckMs" to 1,
+        ).toString())
+        val rows = preview.previewRules(listOf(late, early))
+        assertTrue(rows.first().changes.containsAll(listOf("allowed", "direct")))
+        assertTrue(rows.last().changes.isEmpty())
+        assertNotNull(rows.last().unknown)
+        val detail = preview.previewRuleDetails(early)
+        assertEquals("Local list", detail.getJSONObject("current").text("list"))
+        assertTrue(detail.getJSONObject("proposed").getBoolean("bypass"))
+    }
+
+    @Test fun changingAGroupUsesTheSameOfflineOwnerInTheSimulatorAndPreview() = runBlocking {
+        val cfg = initial()
+        val event = sample.copy(ip = "8.8.8.8")
+        val databases = Native.app.ipDatabases.value
+        val owner = databases.policyNetworkOwner(event.ip)
+        assertEquals("15169", owner.number)
+        assertNotEquals("?", owner.name)
+        val group = doc("id" to newId(), "name" to "Office", "ips" to sample.ip)
+        val rule = newRule().change("name" to "Office access", "destinationGroup" to group.id,
+            "operators" to owner.name.lowercase(), "asns" to owner.number)
+        val profile = cfg.profiles.single().withDefault("direct").saveSharedGroup(SharedGroup.DESTINATIONS, null, group).saveRule(rule, true)
+        val draft = profile.saveSharedGroup(SharedGroup.DESTINATIONS, group, group.change("ips" to event.ip))
+        val trace = Native.request("trace", doc("settings" to cfg.payload(draft, doc()),
+            "packet" to doc("ip" to event.ip, "port" to 443, "protocol" to "tcp")))
+        assertEquals(owner.name, trace.text("operator"))
+        assertEquals(owner.number, trace.text("asn"))
+        assertEquals("block", trace.getJSONObject("decision").text("Route"))
+        val plan = RulePreviewPlan(cfg.withProfile(profile), profile, cfg.withProfile(draft), databases)
+        val rows = plan.previewRules(listOf(event, sample.copy(id = "other")))
+        assertEquals(listOf(event.id), rows.filter { "blocked" in it.changes }.map { it.event.id })
+        assertTrue(rows.all { it.unknown == null })
+    }
+
+    @Test fun cancellationStopsTheBatchAndTheNextPreviewUsesOfflineCountries() = runBlocking {
+        val preview = plan(newRule().change("name" to "Country", "countries" to "US"))
+        try {
+            preview.previewRules(List(600) { sample.copy(id = it.toString()) }) { done, total ->
+                if (done in 1 until total) throw CancellationException()
+            }
+            fail("Preview ignored cancellation")
+        } catch (_: CancellationException) { }
+        val public = sample.copy(ip = "8.8.8.8")
+        val rows = preview.previewRules(listOf(public, sample.copy(id = "lan", ip = "192.168.1.1")))
+        assertEquals(listOf(public.id), rows.filter { "blocked" in it.changes }.map { it.event.id })
+        assertEquals(rows.first().changes, preview.previewRuleDetails(public).values("changes").toSet())
+    }
+}

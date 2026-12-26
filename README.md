@@ -1,0 +1,65 @@
+# Luna Net
+
+Luna Net is an Android VPN client, firewall and traffic monitor. Use WireGuard and Tailscale together, choose a route for each app or destination, and see which rules handled a connection.
+
+[Download an APK](https://github.com/LunaFOSS/lunanet/releases) · [User guide](GUIDE.md) · [Traffic protections](PROTECTIONS.md) · [Build from source](#build-and-verify) · [Contribute](CONTRIBUTING.md)
+
+<p>
+  <img src=".github/images/home.png" width="32%" alt="Home with a WireGuard VPN for internet traffic and Tailscale for private devices">
+  <img src=".github/images/network.png" width="32%" alt="Network in dark mode showing the default VPN, backup, DNS and a folder of servers">
+  <img src=".github/images/activity.png" width="31%" alt="Activity grouped by country with a map and data totals">
+</p>
+
+## Get started
+
+Luna Net supports **Android 10 or later** on arm64 and x86_64. It uses Android’s VPN interface in every mode, including Firewall only. Starting it can replace another VPN app in the same Android profile.
+
+1. Install `LunaNet-<version>.apk` from [GitHub Releases](https://github.com/LunaFOSS/lunanet/releases). Each release includes a SHA-256 checksum and a signing certificate report.
+2. On **Home**, tap **Mode** and choose a setup below. Follow the prompts in the status panel to add any servers or accounts you need.
+3. Start Luna Net from the same panel and approve Android’s VPN request. Open **Activity** to check the route and DNS used by your apps. Tap the status panel again to stop.
+
+| Mode | What it does |
+| --- | --- |
+| Firewall only | Filters and monitors traffic over your regular internet connection. |
+| VPN | Sends internet traffic through a WireGuard server. Import a `.conf` file or a ZIP from your provider or server administrator. |
+| Tailscale | Connects to your private devices and shared subnets. Sign in through your browser. Choose how to handle other traffic. |
+| VPN + Tailscale | Uses WireGuard for the internet and Tailscale for private devices. |
+| Custom | Keeps your own combination of default route, DNS and backups. |
+
+To use several servers at once, turn them on in **Network** and add [rules](GUIDE.md#rules) for the traffic each one should handle. You can also [choose a Tailscale exit node](GUIDE.md#tailscale-exit-nodes). Luna Net does not provide VPN service or commercial VPN accounts.
+
+**Switching from a differently signed build?** Android requires the same signing certificate for an in-place update. Before uninstalling, [export your settings](GUIDE.md#privacy-and-storage) and keep any activity you need separately. Uninstalling erases local data. Restored Tailscale accounts require a new sign-in.
+
+## Control and inspect traffic
+
+- **Network** sets the default route, DNS, private networks and what happens if a connection fails. Switch between [profiles](GUIDE.md#profiles) manually or by network and schedule.
+- **Rules** can combine apps, websites, IP ranges, network operators, ports, protocols and device conditions. [Preview a change](GUIDE.md#preview-a-rule-change) against recorded activity or have the [interactive firewall](GUIDE.md#interactive-firewall) ask about unfamiliar traffic.
+- **Activity** shows DNS lookups alongside open, completed and blocked connections. Inspect a decision, create a rule, [compare periods](GUIDE.md#compare-activity) or [save a view and set an alert](GUIDE.md#saved-views-and-alerts).
+- **Tools** includes rule testing, network details, DNS and WHOIS lookups, [offline databases](GUIDE.md#offline-databases) and packet capture.
+
+## Privacy and protection
+
+Android’s VPN icon means Luna Net is handling traffic. Direct routes still use regular internet. To keep apps offline during interruptions, enable **Always-on VPN** and **Block connections without VPN** in Android. Review [the profile and DNS checklist](GUIDE.md#leak-protection) separately. [Traffic protections](PROTECTIONS.md) covers startup, network changes, failures and exceptions.
+
+Luna Net forwards IPv4 and IPv6 TCP and UDP. A website rule needs a name the engine can identify in time. Encrypted DNS, hidden names and shared addresses can limit matching. See [website rules](GUIDE.md#website-rules) and [Android limits](GUIDE.md#android-limits).
+
+**Saving new activity is off by default.** You can still inspect the current session, including captured bytes. Temporary data can use encrypted disk space with a key kept in memory. Settings and retained activity use app-private storage protected by Android Keystore. [Pausing, cleanup and deletion](GUIDE.md#saving-and-clearing) are separate controls. Traffic exports are unencrypted and can contain sensitive content.
+
+There are no analytics or crash uploads. Tunnel software contacts its endpoints and coordination services. See [Android permissions](GUIDE.md#android-permissions) and [optional lookups and updates](GUIDE.md#tools-and-external-requests) for what each feature uses.
+
+## Build and verify
+
+Use Linux or macOS with JDK 25, the Go version in [engine/go.mod](engine/go.mod), a C compiler, Bash, Python 3, `jq` and `sha256sum`. Install Android SDK Platform 37, Build Tools 36.0.0, platform tools and the NDK version in [app/build.gradle.kts](app/build.gradle.kts). Set `ANDROID_HOME` to the SDK directory. The first build downloads dependencies.
+
+```sh
+bash .github/scripts/check-engine.sh
+./gradlew :check :app:assembleDebug :app:assembleRelease -PsignReleaseWithDebugKey=false
+python3 tools/notices.py --check --apk app/build/outputs/apk/release/app-release-unsigned.apk
+bash .github/scripts/release-apk.sh check app/build/outputs/apk/release app/build/outputs/mapping/release/mapping.txt
+```
+
+Install the debug build on a test device with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Gradle produces an unsigned, optimized release by default. See [Contributing](CONTRIBUTING.md) for focused tests, local signing and draft releases, [Android validation](DEVICE_TESTS.md) for device checks and [AGENTS.md](AGENTS.md) for the architecture.
+
+## License
+
+Luna Net is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependencies, the [AdGuard domain directory](https://github.com/AdguardTeam/companiesdb) and IP location and network data by [DB-IP.com](https://db-ip.com/).

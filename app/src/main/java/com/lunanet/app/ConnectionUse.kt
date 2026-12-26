@@ -1,0 +1,129 @@
+package com.lunanet.app
+
+import org.json.JSONArray
+
+// Only WireGuard connections participate in provider and group selection.
+internal fun Doc.matchesConnection(route: String): Boolean = when {
+    route.isBlank() -> false
+    route == id -> true
+    route == TAIL_BACKUP -> isTail
+    !isVpn -> false
+    route.startsWith("provider:") -> text("provider").isNotBlank() && route == "provider:" + text("provider")
+    route.startsWith("group:") -> text("group").isNotBlank() && route == "group:" + text("group")
+    else -> false
+}
+
+private class ConnectionUse(p: Doc, c: Doc) {
+    val default = c.matchesConnection(p.internet)
+    val privateDevices = c.isTail && p.optBoolean("tailRoutes")
+    val dns = c.matchesConnection(p.text("dns"))
+    val backup = c.matchesConnection(p.text("fallback"))
+    val dnsBackup = c.matchesConnection(p.text("dnsFallback"))
+    val updates = p.rows("lists").any {
+        it.optBoolean("enabled") && it.text("via") == c.id && it.text("url").startsWith("https://")
+    }
+    private val now = System.currentTimeMillis()
+    val rules = p.rows("rules").filter { rule ->
+        val expiry = rule.optLong("expires")
+        rule.optBoolean("enabled") && (expiry == 0L || expiry > now) &&
+            (c.matchesConnection(rule.text("route")) || c.matchesConnection(rule.text("dns")) ||
+                c.matchesConnection(rule.text("fallback")) || c.id == rule.text("tunnelId"))
+    }
+    val ruleCount get() = if (rules.size == 1) "1 rule" else "${rules.size} rules"
+}
+
+internal fun Doc.connectionUse(p: Doc, c: Doc): String = with(ConnectionUse(p, c)) {
+    buildList {
+        if (default) add(if (p.internet == c.id) "Default" else "Default group")
+        if (privateDevices) add("Private devices")
+        if (dns) add("DNS")
+        if (backup) add("Backup")
+        if (dnsBackup) add("DNS backup")
+        if (rules.isNotEmpty()) add(ruleCount)
+        if (updates) add("List updates")
+    }.joinToString(" · ")
+}
+
+internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
+    val use = ConnectionUse(p, c)
+    val remaining = p.activeIds.toSet() - c.id
+    val alternatives = connections.filter { it.id in remaining }
+    fun available(route: String) = when (route) {
+        "direct", "lan" -> !p.optBoolean("noDirect")
+        "", "block" -> false
+        else -> alternatives.any { it.matchesConnection(route) }
+    }
+    val lostDefault = use.default && !available(p.internet)
+    val dns = p.text("dns", "route")
+    val fallback = p.text("fallback")
+    val dnsFallback = p.text("dnsFallback")
+    val effects = buildList {
+        if (use.default) add(when {
+            !lostDefault -> "Luna will try another selected server in the default group."
+            !available(fallback) -> "Internet access will be blocked unless a rule allows it."
+            fallback == "direct" -> "Apps using the default connection may go online without a VPN."
+            fallback == "lan" -> "The backup only allows local traffic outside the VPN."
+            else -> "Apps using the default connection will try ${routeName(fallback)}."
+        })
+        if (use.privateDevices) add("Private devices on ${c.name} may become unreachable.")
+        // DNS has its own fallback even when it follows the default connection.
+        val followsDefault = dns == "route" && lostDefault
+        val ruleDnsBackup = available(dnsFallback) && use.rules.any { rule ->
+            val lookup = rule.text("dns").ifBlank { if (rule.text("resolver").isBlank()) dns else "route" }
+            val target = if (lookup == "route") rule.text("route") else lookup
+            c.matchesConnection(target) && !available(target)
+        }
+        if (use.dns || ruleDnsBackup || followsDefault && (available(fallback) || available(dnsFallback))) add(when {
+            use.dns && available(dns) && !ruleDnsBackup -> "DNS lookups can use another selected server in the group."
+            !available(dnsFallback) -> "DNS lookups using this connection may fail."
+            dnsFallback == "direct" || dnsFallback == "lan" -> "DNS lookups may go outside the VPN."
+            else -> "DNS lookups will try ${routeName(dnsFallback)}."
+        })
+        if (use.backup || use.dnsBackup) add("This connection won’t be available as a backup.")
+        if (use.rules.isNotEmpty()) {
+            val direct = !p.optBoolean("noDirect") && use.rules.any {
+                c.matchesConnection(it.text("route")) && it.text("fallback") in listOf("direct", "lan")
+            }
+            val effect = if (direct) "Some traffic may go outside the VPN."
+                else "Affected traffic may stop or use a backup."
+            add("${use.ruleCount} ${if (use.rules.size == 1) "uses" else "use"} this connection. $effect")
+        }
+        if (use.updates) add("Filter lists using this connection won’t update.")
+    }
+    if (effects.isEmpty()) return null
+    return effects.joinToString(" ", postfix = if (running) "" else " This applies the next time Luna Net starts.")
+}
+
+internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signingIn: Boolean): String {
+    val action = when {
+        signingIn -> "Cancel sign-in and remove this network"
+        disconnect -> "Disconnect and remove this ${if (c.isTail) "network" else "VPN"}"
+        else -> "Remove this ${if (c.isTail) "network" else "VPN"}"
+    }
+    val scope = if (profiles.size > 1) "from all profiles" else "from Luna Net"
+    val data = if (c.isTail) "This deletes its Tailscale sign-in from this phone."
+        else "This deletes its WireGuard keys from this phone."
+    val impact = if (c.id in profile.activeIds) disconnectWarning(profile, c, running = disconnect) else null
+    val status = profiles.any { p -> p.rows("rules").any { it.text("tunnelId") == c.id } }
+    return listOfNotNull("$action $scope? $data", impact,
+        if (status) "Rules that check its status will block matching traffic until you change or remove the condition." else null,
+        if (impact == null && profiles.any { c.matchesConnection(it.internet) || it.refersTo(c) })
+            "Routes that need it will use their configured backup or block traffic." else null
+    ).joinToString("\n\n")
+}
+
+// Never replace an unavailable route with direct access. Keep rule, DNS and
+// fallback targets so the engine continues enforcing the user's failure policy.
+internal fun Doc.removeConnection(c: Doc): Doc {
+    if (connection(c.id) !== c) throw InvalidSettings("This entry changed. Reopen it and try again.")
+    val updated = profiles.map { p ->
+        var next = if (c.id in p.activeIds) p.toggleLink(c.id, false) else p
+        p.optJSONObject("customPlan")?.takeIf { c.id in it.activeIds }?.let {
+            next = next.change("customPlan" to it.toggleLink(c.id, false))
+        }
+        if (p.text("lastVpn") == c.id) next = next.change("lastVpn" to null)
+        if (c.id in p.values("lastTails")) next = next.change("lastTails" to JSONArray(p.values("lastTails") - c.id))
+        next
+    }
+    return without("connections", c.id).change("profiles" to JSONArray(updated))
+}

@@ -1,0 +1,215 @@
+package main
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Snapshot only the labels needed for the history entry. Do not hold an
+// entire profile, provider configuration or changing network map in history.
+// The router's read lock covers this call and the corresponding decision.
+func (r *router) startEvent(p packet, src uint16, d decision, route, fallback string) *event {
+	e := r.stats.start(p, src, d)
+	if r.conf.Protection != "" && d.Route == "block" && d.Reason == "Default" {
+		e.reason = eventLabel(r.conf.Protection)
+	}
+	info := e.details
+	p.noteState(info)
+	if sample := r.lastTunnels.Load(); len(p.TunnelStates) > 0 && sample != nil {
+		info["tunnelNames"] = sample.names
+	}
+	d.log.write(info, true)
+	// Replay must never borrow today's time zone or a different tailnet's
+	// network map. An empty match is distinct from an unrecorded match.
+	info["policyOffset"] = p.Offset
+	if r.conf.Profile.TailRoutes {
+		info["policyTail"] = d.automatic
+	}
+	if p.websiteSource != "" {
+		info["websiteSource"] = p.websiteSource
+		info["policyDomain"] = p.Domain
+		if p.otherName != "" {
+			info["websiteDNS"] = p.otherName
+		}
+	}
+	if p.source.IsValid() {
+		info["sourceIp"] = p.source.String()
+	}
+	if p.UID != nil && *p.UID >= 0 {
+		info["uid"] = *p.UID
+	}
+	if name := r.conf.Profile.Name; name != "" {
+		info["profile"] = eventLabel(name)
+	}
+	if p.Query && d.DNSRule != "" {
+		info["dnsRule"] = eventLabel(d.DNSRule)
+	}
+	if d.Bypass {
+		info["bypassFilters"] = true
+	}
+	saveRoute := func(id, key string) {
+		if id == "" {
+			return
+		}
+		info[key+"Route"] = eventLabel(id)
+		if id != "direct" && id != "block" && id != "lan" {
+			if name := r.metadata(id).Name; name != "" && name != id {
+				info[key+"Name"] = eventLabel(name)
+			}
+		}
+	}
+	saveRoute(route, "requested")
+	saveRoute(fallback, "fallback")
+	if d.directSkipped {
+		info["directSkipped"] = true
+	}
+	if d.lanMatch.IsValid() {
+		info["lanMatch"] = d.lanMatch.String()
+	}
+	if d.lanUnknown {
+		info["lanUnknown"] = true
+	}
+	if d.tailBlock != "" {
+		info["tailBlock"] = d.tailBlock
+	}
+	if d.backupIssue != "" {
+		info["tailBackupReason"] = d.backupIssue
+	}
+	return e
+}
+
+// Bound repeated copies of labels from imported profiles and peer maps.
+func eventLabel(name string) string {
+	if len(name) <= 256 {
+		return name
+	}
+	end := 256
+	for end > 0 && !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end] + "…"
+}
+
+func (e *event) noteAttempt(a attempt, start time.Time, err error) {
+	if !e.d.tailBackup {
+		return
+	}
+	elapsed := time.Since(start).Milliseconds()
+	if a.alternate {
+		e.details["tailAttemptMs"] = elapsed
+		return
+	}
+	e.details["directAttemptMs"] = elapsed
+	if err != nil {
+		e.details["directFailure"] = e.p.dialFailure(connection{ID: a.id}, err)
+	}
+}
+
+func (e *event) noteLookup(match association) {
+	if match.domain == "" {
+		if match.hint == "" || !time.Now().Before(match.hintExpires) {
+			return
+		}
+		e.details["lookupMultiple"] = true
+		e.details["dnsHint"] = match.hint
+		match.expires = match.hintExpires
+	} else {
+		e.details["dnsHint"] = match.domain
+	}
+	scope := "app"
+	if match.shared {
+		scope = "shared"
+	}
+	e.details["lookupScope"] = scope
+	e.details["lookupId"] = match.id
+	e.details["lookupTime"] = match.replyMs
+	e.details["lookupExpires"] = match.expires.UnixMilli()
+	e.details["lookupTtl"] = match.ttl
+}
+
+// The original packet describes the app-facing side. Capture the actual
+// upstream separately, including if the final attempt itself fails.
+func (e *event) noteResolver(server string) {
+	ip, tlsName, encrypted := strings.Cut(server, "#")
+	e.details["dnsResolver"] = ip
+	if encrypted {
+		e.details["dnsTransport"] = "tls"
+		e.details["dnsPort"] = 853
+		e.details["dnsServerName"] = tlsName
+	} else {
+		e.details["dnsTransport"] = e.p.Protocol
+		e.details["dnsPort"] = 53
+		delete(e.details, "dnsServerName")
+	}
+}
+
+func (e *event) noteReply(status string, reply []byte) {
+	if len(reply) < 12 {
+		return
+	}
+	if status != "closed" || e.details["dnsTransport"] == "magic" {
+		e.details["dnsLocalReply"] = true
+		if e.details["dnsTransport"] == nil {
+			e.details["dnsTransport"] = "local"
+		}
+	}
+	e.details["dnsCount"] = binary.BigEndian.Uint16(reply[6:8])
+	bits := binary.BigEndian.Uint16(reply[2:4])
+	var flags []string
+	for _, flag := range [...]struct {
+		mask uint16
+		key  string
+	}{{0x400, "AA"}, {0x200, "TC"}, {0x100, "RD"}, {0x80, "RA"}, {0x20, "AD"}, {0x10, "CD"}} {
+		if bits&flag.mask != 0 {
+			flags = append(flags, flag.key)
+		}
+	}
+	if len(flags) > 0 {
+		e.details["dnsFlags"] = flags
+	}
+}
+
+// Build these indexes alongside each immutable peer snapshot. Never poll a
+// tailnet for diagnostic data or search an account other than the one used.
+type tailLabels struct {
+	devices map[netip.Addr]string
+	subnets map[netip.Prefix]string
+}
+
+func notePeer[K comparable](labels map[K]string, key K, name string) {
+	if old, ok := labels[key]; ok && old != name {
+		labels[key] = "" // no unique device name
+		return
+	}
+	labels[key] = name
+}
+
+func (e *event) noteTailnet(c *tailClaims) {
+	if c == nil || e.tunnel.ID == "" || e.details["kind"] != "tail" {
+		return
+	}
+	c.mu.Lock()
+	labels := c.labels
+	c.mu.Unlock()
+	if labels == nil {
+		return
+	}
+	name, direct := labels.devices[e.p.IP]
+	if !direct && !isTailIP(e.p.IP) {
+		var best netip.Prefix
+		for prefix, candidate := range labels.subnets {
+			if prefix.Bits() > best.Bits() && prefix.Contains(e.p.IP) {
+				best, name = prefix, candidate
+			}
+		}
+		if best.IsValid() {
+			e.details["viaSubnet"] = best.String()
+		}
+	}
+	if name != "" {
+		e.details["peer"] = eventLabel(name)
+	}
+}

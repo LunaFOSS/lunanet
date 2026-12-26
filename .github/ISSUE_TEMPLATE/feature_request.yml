@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to Luna Net.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Give a concrete example using invented apps, hosts and networks. Keep credentials and real activity private.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How should it work?
+      description: Describe the expected result and any existing workaround. For routing changes, include what should happen if the connection fails.
+    validations:
+      required: true
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Privacy and compatibility
+      description: Mention any new permissions, external requests, retained data or Android restrictions you anticipate.

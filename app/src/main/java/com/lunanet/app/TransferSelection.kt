@@ -1,0 +1,138 @@
+package com.lunanet.app
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+private data class SettingItem(val id: String, val title: String, val detail: String)
+
+private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
+    val routes = file.data.routes()
+    if (file.profiles.isNotEmpty()) put("Profiles", file.profiles.map {
+        val rules = it.rows("rules").size
+        val lists = it.rows("lists").size
+        SettingItem(it.id, it.name, listOf(routes[it.internet] ?: "Unavailable",
+            if (rules == 1) "1 rule" else "$rules rules",
+            if (lists == 1) "1 list" else "$lists lists").joinToString(" · "))
+    })
+    if (file.links.isNotEmpty()) put("VPNs and Tailscale", file.links.map {
+        SettingItem(it.id, it.name, listOf(it.infoLine(), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
+    })
+    if (file.views.isNotEmpty()) put("Activity views", file.views.map {
+        val suffix = if (importing && it.alert != null) " · Alert off on import" else ""
+        SettingItem(it.id, it.name, it.source.title + suffix)
+    })
+    if (file.appearance.isNotEmpty()) put("Appearance", file.appearance.map { id ->
+        fun display(data: Doc): String {
+            if (id == SIZE) return "${(data.appearancePreferences().scaleFactor() * 100).roundToInt()}%"
+            val mode = data.text("theme", "SYSTEM").lowercase().replaceFirstChar(Char::uppercase)
+            val accent = data.text("accent", "TEAL").lowercase().replaceFirstChar(Char::uppercase)
+            return if (mode == "Custom") "Custom palette" else "$mode · $accent"
+        }
+        val next = display(file.data)
+        val before = display(current)
+        SettingItem(id, if (id == SIZE) "Interface size" else "Theme and colors",
+            if (importing && before != next) "$before → $next" else next)
+    })
+}
+
+@Composable
+internal fun TransferSelection(review: TransferReview, running: Boolean) {
+    val groups = remember(review) { review.groups() }
+    val file = review.file
+    val selected = review.selected
+    val required = review.required
+    val hasNetwork = selected.any { it in file.network }
+    val keys = file.links.count { it.isVpn && it.id in selected }
+    val hasTails = file.links.any { it.isTail && it.id in selected }
+    fun choose(ids: Set<String>) {
+        review.picked = ids
+        if (!file.complete(review.selected)) review.replace = false
+    }
+    ScrollList(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${selected.size} of ${file.all.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { choose(file.all) }) { Text("All") }
+                TextButton(onClick = { choose(emptySet()) }) { Text("None") }
+            }
+        }
+        if (review.error.isNotBlank()) item { RuleWarning(review.error) }
+        if (file.views.any { it.id in selected && it.query.appGroup?.let { group -> group.profileId !in selected } == true })
+            item { Caption("Views without their profile keep a fixed list of apps from the group.") }
+        if (review.replace && review.current.activityViews().any { it.query.appGroup != null })
+            item { Caption("Existing views keep their current app lists when you replace profiles.") }
+        if (running) item { RuleWarning("Stop Luna Net and finish any Tailscale sign-in to import network settings.") }
+        for ((title, rows) in groups) {
+            val open = title in review.expanded
+            val count = rows.count { it.id in selected }
+            item("header:$title") {
+                val state = when (count) {
+                    0 -> ToggleableState.Off
+                    rows.size -> ToggleableState.On
+                    else -> ToggleableState.Indeterminate
+                }
+                Panel {
+                    Line(title, when (title) {
+                        "Profiles" -> "$count of ${rows.size} · Rules and filter lists"
+                        "VPNs and Tailscale" -> "$count of ${rows.size}" +
+                            if (required.isEmpty()) "" else " · ${required.size} required by profiles"
+                        else -> "$count of ${rows.size}"
+                    }, onClick = {
+                        review.expanded = if (open) review.expanded - title else review.expanded + title
+                    }, leading = {
+                        TriStateCheckbox(state, enabled = rows.any { it.id !in required },
+                            modifier = Modifier.semantics { contentDescription = "Select $title" },
+                            onClick = {
+                                val ids = rows.map { it.id }.toSet()
+                                choose(if (count == rows.size) review.picked - ids else review.picked + ids)
+                            })
+                    }) { Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null) }
+                }
+            }
+            if (open) items(rows, key = { it.id }) { row ->
+                val checked = row.id in selected
+                val needed = row.id in required
+                Row(Modifier.fillMaxWidth().toggleable(checked, enabled = !needed, role = Role.Checkbox) {
+                    choose(if (it) review.picked + row.id else review.picked - row.id)
+                }.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked, null, enabled = !needed, modifier = Modifier.padding(12.dp))
+                    Line(row.title, if (needed) "${row.detail} · Required by a profile" else row.detail)
+                }
+            }
+        }
+        if (review.importing && hasNetwork) {
+            val copyInfo = if (file.profiles.any { it.id in selected }) {
+                "Add copies without automatic triggers. Keep the current profile."
+            } else "Add copies without changing your profiles."
+            if (file.complete(selected)) item {
+                Toggle("Replace network setup", if (review.replace) "Replace profiles, VPNs and automation. Remove existing Tailscale sign-ins."
+                    else copyInfo, review.replace) {
+                    review.replace = it
+                }
+            }
+            else item { Caption(copyInfo) }
+            if (hasTails) item { Caption("Sign in to imported Tailscale networks again.") }
+            if (file.profiles.any { it.id in selected && it.rows("lists").any { list -> list.optBoolean("auto") } }) {
+                item { Caption("Automatic list updates will be off.") }
+            }
+        }
+        if (!review.importing && keys > 0) item {
+            Caption(if (keys == 1) "Includes 1 WireGuard private key." else "Includes $keys WireGuard private keys.")
+        }
+    }
+}

@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a reproducible problem with Luna Net.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Use made-up hosts and addresses such as service.example and 192.0.2.17. Leave out keys, login links, backups, configurations, raw captures, personal network details and private security reports.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include Luna Net version and build from About, device model and Android version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the smallest set of actions that triggers the problem and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: For traffic problems, include the expected route and the decision displayed in Activity.
+    validations:
+      required: true
+  - type: textarea
+    id: network
+    attributes:
+      label: Relevant network settings
+      description: Include the mode, Wi-Fi or mobile data, DNS choice, Android VPN switches and rule order where relevant. Replace identifying details and check any screenshots carefully.

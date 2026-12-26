@@ -1,0 +1,152 @@
+package com.lunanet.app
+
+import android.net.InetAddresses
+import java.time.Instant
+import java.time.ZoneId
+
+internal enum class HistoryField(val title: String, val detailed: Boolean = false, val source: DatabaseSource? = null) {
+    ROW("Records"), APP("App"), DESTINATION("Destination", true), IP("IP", true), DOMAIN("Domain", true),
+    COUNTRY("Country", true), CATEGORY("Category", true), COMPANY("Company", true), SERVICE("Service", true),
+    TUNNEL("Route"), PROVIDER("Provider"), NETWORK("Network"), SSID("Wi-Fi name", true),
+    PHASE("App activity"), DAY("Day"), RULE("Rule", true), LIST("Blocklist", true),
+    PORT("Port", true), PROTOCOL("Transport", true), APPLICATION_PROTOCOL("Application protocol", true),
+    NAME_SOURCE("Name source", true), STATUS("Status", true), TYPE("Type", true), DNS_RESPONSE("DNS response", true),
+    OPERATOR("Network operator", true, DatabaseSource.ASN), ASN("AS number", true, DatabaseSource.ASN),
+    CITY("City", true, DatabaseSource.CITY), REGION("Region", true, DatabaseSource.CITY),
+    GHOSTERY_SERVICE("Ghostery service", true, DatabaseSource.GHOSTERY),
+    GHOSTERY_OWNER("Ghostery company", true, DatabaseSource.GHOSTERY),
+    GHOSTERY_CATEGORY("Ghostery category", true, DatabaseSource.GHOSTERY),
+    RADAR_SAMPLE("Tracker Radar sample", true, DatabaseSource.RADAR),
+    RADAR_OWNER("Tracker Radar company", true, DatabaseSource.RADAR),
+    RADAR_CATEGORY("Tracker Radar category", true, DatabaseSource.RADAR),
+    RADAR_FINGERPRINT("Tracker Radar fingerprinting", true, DatabaseSource.RADAR),
+    RADAR_COOKIES("Tracker Radar cookies", true, DatabaseSource.RADAR);
+
+    val usesCatalog get() = this == CATEGORY || this == COMPANY || this == SERVICE
+
+    fun value(entry: HistoryEntry, zone: ZoneId, match: DomainMatch? = null, country: String = "",
+        data: ActivityValues? = null): String = with(entry) {
+        when (this@HistoryField) {
+            ROW -> id
+            APP -> app
+            DESTINATION -> destination
+            IP -> ip
+            DOMAIN -> domain
+            COUNTRY -> country
+            CATEGORY -> match?.category?.title ?: unmatchedName
+            COMPANY -> match?.company ?: unmatchedName
+            SERVICE -> match?.service ?: unmatchedName
+            TUNNEL -> connection
+            PROVIDER -> provider
+            NETWORK -> network
+            SSID -> ssid
+            PHASE -> when (background) {
+                true -> "Background"
+                false -> "Foreground"
+                null -> ""
+            }
+            DAY -> Instant.ofEpochMilli(time).atZone(zone).toLocalDate().toString()
+            RULE -> rule
+            LIST -> list
+            PORT -> if (destPort == 0) "" else destPort.toString()
+            PROTOCOL -> protocol
+            APPLICATION_PROTOCOL -> applicationProtocol
+            NAME_SOURCE -> nameSource
+            STATUS -> status
+            TYPE -> if (dns) HistoryFilter.DNS.title else HistoryFilter.CONNECTIONS.title
+            DNS_RESPONSE -> dnsResponse?.name.orEmpty()
+            else -> data?.value(this@HistoryField, entry).orEmpty()
+        }
+    }
+}
+
+internal const val UNCLASSIFIED = "Unclassified"
+private val HistoryEntry.unmatchedName get() = if (domain.isBlank()) "" else UNCLASSIFIED
+
+internal enum class HistoryOrder(val title: String) {
+    RECENT("Newest first"), BYTES("Most data used"), SENT("Most uploaded"), RECEIVED("Most downloaded"),
+    COUNT("Most events"), BLOCKED("Most blocked"), FAILED("Most failed"), DURATION("Longest duration")
+}
+
+internal enum class HistoryTab(val title: String) {
+    APPS("Apps"), STATUS("Status"), CATEGORY("Category"), COUNTRY("Country"), NETWORK("Networks"), TYPE("Type"),
+    DNS_RESPONSE("DNS response"), PERIOD("Time period"),
+    GROUP("Group by"), SORT("Sort by"), PHASE("App activity"), ROUTE("Route"), CAPTURE("Capture"),
+    TRANSPORT("Transport"), PACKETS("Packets"), NAME("Connection name"), IP_VERSION("IP version"), DATABASE("Domain databases"),
+    ADDRESS("Destination address"), FAILOVER("Failover"), TRANSFER("Data transferred"),
+}
+
+internal enum class HistoryFilter(val title: String, val detailed: Boolean = false, val source: DatabaseSource? = null) {
+    WIFI("Wi-Fi"), MOBILE("Mobile data"), ETHERNET("Ethernet"), BACKGROUND("Background"),
+    FOREGROUND("Foreground"), DIRECT("Direct only"), DNS("DNS lookups", true), CONNECTIONS("Other connections", true),
+    CAPTURED("Captured data", true), ACTIVE("Active now", true), BLOCKED("Blocked", true),
+    FAILED("Failed", true), ALLOWED("Allowed", true), TCP("TCP", true), UDP("UDP", true),
+    PACKETS("Saved packets", true), OBSERVED("From connection", true), INFERRED("DNS match", true),
+    IP_ONLY("IP only", true), IPV4("IPv4", true), IPV6("IPv6", true),
+    ADGUARD("AdGuard CompaniesDB", true), GHOSTERY("Ghostery TrackerDB", true, DatabaseSource.GHOSTERY),
+    RADAR("DuckDuckGo Tracker Radar", true, DatabaseSource.RADAR),
+    DIRECT_PUBLIC("Direct to public IPs", true), LAN("Local addresses", true), PUBLIC("Public addresses", true),
+    BACKUP("Backup used", true), UPLOAD("Has uploads"), DOWNLOAD("Has downloads");
+
+    val category: HistoryTab get() = when (this) {
+        WIFI, MOBILE, ETHERNET -> HistoryTab.NETWORK
+        FOREGROUND, BACKGROUND -> HistoryTab.PHASE
+        DIRECT, DIRECT_PUBLIC -> HistoryTab.ROUTE
+        LAN, PUBLIC -> HistoryTab.ADDRESS
+        BACKUP -> HistoryTab.FAILOVER
+        UPLOAD, DOWNLOAD -> HistoryTab.TRANSFER
+        DNS, CONNECTIONS -> HistoryTab.TYPE
+        CAPTURED -> HistoryTab.CAPTURE
+        ACTIVE, BLOCKED, FAILED, ALLOWED -> HistoryTab.STATUS
+        TCP, UDP -> HistoryTab.TRANSPORT
+        OBSERVED, INFERRED, IP_ONLY -> HistoryTab.NAME
+        IPV4, IPV6 -> HistoryTab.IP_VERSION
+        PACKETS -> HistoryTab.PACKETS
+        ADGUARD, GHOSTERY, RADAR -> HistoryTab.DATABASE
+    }
+
+    fun matches(row: HistoryEntry, match: DomainMatch? = null, data: ActivityValues? = null) = when (this) {
+        WIFI -> row.network == "wifi"
+        MOBILE -> row.network == "mobile"
+        ETHERNET -> row.network == "ethernet"
+        BACKGROUND -> row.background == true
+        FOREGROUND -> row.background == false
+        DIRECT -> row.route == "direct" || row.route == "lan"
+        DIRECT_PUBLIC -> row.route == "direct" && (row.status == "active" || row.status == "closed") &&
+            row.destinationAddress()?.address?.publicIP() == true
+        LAN -> row.destinationAddress()?.let { address ->
+            address.isSiteLocalAddress || address.isLinkLocalAddress || address.isMCLinkLocal ||
+                (address.address.size == 16 && (address.address[0].toInt() and 0xfe) == 0xfc)
+        } == true
+        PUBLIC -> row.destinationAddress()?.address?.publicIP() == true
+        BACKUP -> row.detailFields("backupUsed")?.optBoolean("backupUsed") == true
+        UPLOAD -> row.up > 0
+        DOWNLOAD -> row.down > 0
+        DNS -> row.dns
+        CONNECTIONS -> !row.dns
+        CAPTURED -> row.hasPayload
+        ACTIVE -> row.status == "active"
+        BLOCKED -> row.status == "blocked"
+        FAILED -> row.status == "failed"
+        ALLOWED -> row.status == "active" || row.status == "closed"
+        TCP -> row.protocol == "tcp"
+        UDP -> row.protocol == "udp"
+        PACKETS -> row.hasPackets
+        OBSERVED -> row.observed
+        INFERRED -> row.inferred
+        IP_ONLY -> !row.dns && row.domain.isBlank() && row.ip.isNotBlank()
+        IPV4 -> row.ip.isNotBlank() && ':' !in row.ip
+        IPV6 -> ':' in row.ip
+        ADGUARD -> match != null
+        GHOSTERY, RADAR -> row.domain.isNotBlank() && data?.listed(requireNotNull(source), row.domain) == true
+    }
+}
+
+private fun HistoryEntry.detailFields(key: String): Doc? =
+    if (key !in details) null else try { Doc(details) } catch (_: org.json.JSONException) { null }
+
+// System DNS reaches Luna at a synthetic IP. Only the recorded upstream
+// resolver can establish whether the lookup went to a public or LAN address.
+private fun HistoryEntry.destinationAddress() = numericIP(
+    if (dns) detailFields("dnsResolver")?.text("dnsResolver").orEmpty() else ip
+)?.let(InetAddresses::parseNumericAddress)

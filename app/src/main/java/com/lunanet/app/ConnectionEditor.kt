@@ -1,0 +1,199 @@
+package com.lunanet.app
+
+import android.content.Intent
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@Composable
+internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Doc, status: Doc?, start: () -> Unit, forMode: ((String) -> Unit)?, close: () -> Unit) {
+    val phase by app.phase.collectAsStateWithLifecycle()
+    val existing = cfg.connection(initial.id)
+    val enrolling by app.enrolling.collectAsStateWithLifecycle()
+    val registered by app.registered.collectAsStateWithLifecycle()
+    val signInIssue by app.signInIssue.collectAsStateWithLifecycle()
+    val waiting = enrolling == initial.id
+    var draft by remember(initial.id) { mutableStateOf(initial) }
+    var delete by remember { mutableStateOf(false) }
+    val fresh = existing == null
+    val connected = phase != Phase.OFF
+    val active = initial.id in p.activeIds
+    val tail = initial.isTail
+    val firstTail = fresh && cfg.connections.none { it.isTail }
+    var privateAccess by remember { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
+    val chooseInternet = fresh && p.awaitingMode() && !connected && forMode == null
+    var internet by remember { mutableStateOf(if (chooseInternet) "" else p.internet) }
+    val context = LocalContext.current
+    var browser by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var issue by remember { mutableStateOf("") }
+    val url = status?.optJSONObject("Tail")?.text("URL").orEmpty()
+    val validUrl = url.startsWith("https://") && url.toUri().host?.let { it == "tailscale.com" || it.endsWith(".tailscale.com") } == true
+    val nameOk = draft.name.isNotBlank()
+    val hostOk = !tail || draft.text("host").matches(Regex("[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"))
+    val valid = nameOk && hostOk && !saving && !waiting && internet.isNotEmpty()
+    fun update(key: String, value: String) { draft = draft.change(key to value) }
+    fun openBrowser() {
+        if (!validUrl) return
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+        catch (_: Exception) { issue = "Couldn’t open the browser. Check your default browser and try again." }
+    }
+    LaunchedEffect(url, browser) {
+        if (browser && validUrl) {
+            browser = false
+            openBrowser()
+        }
+    }
+    fun persist(signIn: Boolean) {
+        if (!valid) return
+        issue = ""
+        val c = draft
+        saving = true
+        val signingInOffline = signIn && !connected
+        app.save(onSaved = {
+            saving = false
+            forMode?.invoke(c.id)
+            if (signIn) {
+                browser = true
+                if (signingInOffline) app.register(c)
+            } else close()
+        }, onError = { issue = it; saving = false }) { old ->
+            val next = if (existing != null && existing.vpnGroup != c.vpnGroup) {
+                if (old.connection(c.id) !== existing || old.profiles != cfg.profiles || old.vpnGroupNames() != cfg.vpnGroupNames())
+                    throw InvalidSettings("VPNs or rules changed. Reopen the editor to try again.")
+                old.moveToVpnGroup(setOf(c.id), c.vpnGroup).replace("connections", c)
+            } else if (existing == null && c.vpnGroup.isNotBlank()) {
+                old.replace("connections", c.change("group" to null)).moveToVpnGroup(setOf(c.id), c.vpnGroup)
+            } else old.replace("connections", c)
+            if (!tail || forMode != null) next else next.updateProfile(p.id) { cur ->
+                var result = cur.change("tailRoutes" to privateAccess)
+                if (chooseInternet) {
+                    if (!cur.untouched() || app.serviceStarted) throw InvalidSettings("This profile changed. Close and reopen setup.")
+                    result = result.change("route" to internet, "explicitRoute" to true)
+                    if (old.connection(internet) != null) result = result.toggleLink(internet, true)
+                }
+                if (signIn) result.toggleLink(c.id, true) else result
+            }
+        }
+    }
+
+    Sheet(when { fresh -> "Connect to Tailscale"; tail -> "Tailscale"; else -> "VPN details" }, close) {
+        if (tail) {
+            val node = status?.optJSONObject("Tail")
+            val signedIn = registered == initial.id || status?.isReady() == true
+            if (fresh) Field("Network name in Luna Net", draft.name) { update("name", it) }
+            if (fresh && forMode != null && connected) Caption("Switch modes on Home to finish signing in.")
+            if (!fresh) {
+                Panel {
+                    Line(draft.name, when {
+                        validUrl -> "Sign-in pending"
+                        status?.text("State") == "NeedsMachineAuth" -> "Ask your administrator to approve this phone."
+                        signedIn && !connected -> "Signed in"
+                        waiting -> "Contacting Tailscale…"
+                        status != null -> status.linkState()
+                        active -> "Connects on start"
+                        else -> "Off"
+                    }, Icons.Outlined.Hub)
+                    if (validUrl) MainButton("Open Tailscale sign-in") { openBrowser() }
+                    if (validUrl && connected) Caption("If your browser is blocked, stop Luna Net to sign in.")
+                    if (waiting) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        TextButton(onClick = { app.login?.cancel() }) { Text("Cancel sign-in") }
+                    } else if (signedIn && !connected && forMode != null) MainButton("Back to Home", onClick = close)
+                    else if (signedIn && !connected && active) MainButton("Start Luna Net") { close(); start() }
+                    if (!connected && !waiting) signInIssue?.takeIf { it.first == initial.id }?.let {
+                        Text(it.second, color = MaterialTheme.colorScheme.error)
+                    }
+                    TailPeerSettings(node, draft.text("exit"), initial.text("exit")) { update("exit", it) }
+                }
+            }
+            if (chooseInternet) {
+                Section("Other internet traffic")
+                Panel {
+                    val choices = cfg.connections.filter { it.isVpn }.associate { it.id to it.name }
+                    if (choices.isNotEmpty()) RoutePick(cfg, "Use a saved VPN", internet.takeIf(choices::containsKey).orEmpty(), mapOf("" to "Choose a VPN") + choices) { internet = it }
+                    Line("Use Wi-Fi or mobile data", "Outside the VPN", onClick = { internet = "direct" }) {
+                        RadioButton(internet == "direct", null)
+                    }
+                    Line("Block other traffic", "Most websites and apps won’t work.", onClick = { internet = "block" }) {
+                        RadioButton(internet == "block", null)
+                    }
+                }
+            } else if (fresh && forMode == null) {
+                Line("Other internet traffic", cfg.routeDescription(p), Icons.Outlined.Language)
+            }
+            if (forMode == null && !fresh) {
+                TailRuleSetting(app, cfg, p.change("tailRoutes" to privateAccess)) { privateAccess = it }
+            } else if (forMode == null) {
+                Panel {
+                    Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL, privateAccess) { privateAccess = it }
+                }
+            }
+            if (forMode == null && privateAccess && p.text("dns") == "block")
+                Caption("DNS is blocked. Use device IPs or allow lookups in Network → DNS.")
+            if (fresh && chooseInternet && cfg.connection(internet) != null) {
+                cfg.planWarning(p.toggleLink(internet, true).change("route" to internet))?.let { RuleWarning(it) }
+            }
+            if (!waiting && !validUrl && (fresh || !connected && !signedIn || connected && !active)) {
+                if (connected && forMode != null) MainButton("Add network", valid) { persist(false) }
+                else MainButton(if (connected) "Save and connect" else "Sign in to Tailscale", valid && enrolling.isEmpty()) { persist(true) }
+            }
+            Disclosure("Names and advanced settings", "Device name · ${draft.text("host")}") {
+                if (!fresh) Field("Network name in Luna Net", draft.name) { update("name", it) }
+                VpnGroupField(cfg, draft) { update("group", it) }
+                Field("Device name", draft.text("host")) { update("host", it) }
+                if (!hostOk) Caption("Use up to 63 letters, numbers or hyphens. Start and end with a letter or number.")
+                node?.text("Suffix")?.takeIf { it.isNotEmpty() }?.let { Line("MagicDNS domain", it) }
+            }
+        } else {
+            Panel {
+                Line(initial.name, status?.linkState() ?: if (active) "Starts with Luna Net" else "Saved on this phone", Icons.Outlined.VpnKey)
+                Line("DNS in this file", initial.values("dns").joinToString().ifBlank { "None" }, Icons.Outlined.Dns)
+            }
+            Section("Organize this VPN")
+            Field("Name", draft.name) { update("name", it) }
+            for ((key, title) in mapOf("provider" to "Provider", "country" to "Country or region", "city" to "City"))
+                Field(title, draft.text(key)) { update(key, it) }
+            VpnGroupField(cfg, draft) { update("group", it) }
+            Disclosure("WireGuard details") {
+                Line("Endpoint", draft.text("endpoint"))
+                val endpoints = status?.values("Endpoints").orEmpty().ifEmpty { listOf(draft.text("endpoint")) }
+                AddressLocations("VPN server locations", endpoints)
+                AddressLocations("DNS server locations", draft.values("dns"))
+                Line("Addresses", draft.values("addresses").joinToString())
+                Line("Allowed IPs", draft.values("allowed").joinToString())
+                status?.optLong("Handshake")?.takeIf { it > 0 }?.let {
+                    Line("Last handshake", Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm:ss")))
+                }
+            }
+        }
+        if (issue.isNotEmpty()) Text(issue, color = MaterialTheme.colorScheme.error)
+        if (!nameOk) Caption("Enter a connection name.")
+        if (!waiting && !validUrl && !fresh) MainButton("Save changes", valid) { persist(false) }
+        if (fresh && (forMode == null || !connected)) TextButton(onClick = { persist(false) }, enabled = valid) { Text("Save and sign in later") }
+        if (!fresh) TextButton(onClick = { delete = true }, enabled = !saving) {
+            Text(if (tail) "Remove Tailscale network" else "Remove VPN", color = MaterialTheme.colorScheme.error)
+        }
+    }
+    if (delete && existing != null) {
+        val disconnect = connected && active || status != null
+        val detail = cfg.removalDetails(p, existing, disconnect, waiting)
+        DecisionDialog("Remove ${existing.name}?", detail, "Remove", { delete = false }) {
+            delete = false
+            saving = true
+            issue = ""
+            app.save(onSaved = close, onError = { saving = false; issue = it }) { current ->
+                current.removeConnection(existing)
+            }
+        }
+    }
+}

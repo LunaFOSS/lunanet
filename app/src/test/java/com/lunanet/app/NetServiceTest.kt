@@ -1,0 +1,148 @@
+package com.lunanet.app
+
+import android.app.Service
+import android.content.Intent
+import android.os.Looper
+import android.os.Process
+import android.provider.Settings
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class NetServiceTest {
+    @Before fun prepareRecovery() {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, 17)
+        app.vault.useTestKey()
+        assertNull(app.vault.read("update-session"))
+    }
+
+    private suspend fun assertSessionSaved(app: NetApplication) {
+        withTimeout(5_000) {
+            while (app.vault.read("update-session") == null) delay(10)
+        }
+        val session = Doc(requireNotNull(app.vault.read("update-session")))
+        assertEquals(17, session.getInt("boot"))
+        assertEquals(Process.myPid(), session.getInt("pid"))
+    }
+
+    @Test fun repeatedStopDuringStartupShutsDownBeforeDestroy() = checkShutdown { service ->
+        val stop = Intent(service, NetService::class.java).setAction(NetService.STOP)
+        assertEquals(Service.START_NOT_STICKY, service.onStartCommand(stop, 0, 2))
+        assertEquals(Service.START_NOT_STICKY, service.onStartCommand(stop, 0, 3))
+    }
+
+    @Test fun revocationFromAnotherThreadShutsDownBeforeDestroy() = checkShutdown { service ->
+        withContext(Dispatchers.IO) { service.onRevoke() }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test fun reconnectBeforeTheServiceIsUnbound() = runBlocking {
+        val controller = Robolectric.buildService(NetService::class.java).create()
+        val service = controller.get()
+        val app = service.application as NetApplication
+        try {
+            repeat(2) { i ->
+                val release = CountDownLatch(1)
+                app.control.launch { release.await(10, TimeUnit.SECONDS) }
+                fun start() {
+                    assertEquals(Service.START_STICKY, service.onStartCommand(Intent(), 0, 2 * i + 1))
+                    assertEquals(Phase.STARTING, app.phase.value)
+                }
+                fun stop() {
+                    service.onStartCommand(Intent().setAction(NetService.STOP), 0, 2 * i + 2)
+                }
+                try {
+                    if (i == 0) {
+                        start()
+                        assertSessionSaved(app)
+                        stop()
+                    } else synchronized(app.vault) {
+                        // Hold the vault so Stop arrives before the session can reach disk.
+                        start()
+                        stop()
+                    }
+                } finally {
+                    release.countDown()
+                }
+                withTimeout(10_000) { app.control.coroutineContext.job.children.toList().joinAll() }
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(Phase.OFF, app.phase.value)
+                assertNull(app.vault.read("update-session"))
+                withTimeout(10_000) { app.worker.coroutineContext.job.children.toList().joinAll() }
+                assertNull(app.vault.read("update-session"))
+            }
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    private fun checkShutdown(request: suspend (NetService) -> Unit) = runBlocking {
+        val controller = Robolectric.buildService(NetService::class.java).create()
+        val service = controller.get()
+        val app = service.application as NetApplication
+        val shadow = shadowOf(service)
+        // Hold the serial controller so a stop can arrive before Android opens the VPN.
+        val ready = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        app.control.launch {
+            ready.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(ready.await(10, TimeUnit.SECONDS))
+            assertEquals(Service.START_STICKY, service.onStartCommand(Intent(), 0, 1))
+            assertEquals(Phase.STARTING, app.phase.value)
+            assertSessionSaved(app)
+            val notification = requireNotNull(shadow.lastForegroundNotification)
+            assertEquals(CONNECTION_CHANNEL, notification.channelId)
+            assertTrue(notification.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0)
+            app.links.value = listOf(doc("State" to "Starting"))
+            app.serviceFault.value = "Previous error"
+            app.history.drain(eventPage(doc("id" to "sample", "status" to "active", "up" to 12)))
+            withTimeout(10_000) { app.history.totals.first { it.up == 12L } }
+
+            request(service)
+            assertEquals(Phase.STOPPING, app.phase.value)
+            assertFalse(shadow.isStoppedBySelf)
+            release.countDown()
+            // A service task can suspend to flush the last history page on its own dispatcher.
+            withTimeout(10_000) { app.control.coroutineContext.job.children.toList().joinAll() }
+            assertEquals(Phase.STOPPING, app.phase.value)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(Phase.OFF, app.phase.value)
+            assertNull(app.vault.read("update-session"))
+            assertTrue(shadow.isStoppedBySelf)
+            assertTrue(shadow.isForegroundStopped)
+            assertNull(shadow.lastForegroundNotification)
+            assertTrue(app.links.value.isEmpty())
+            assertEquals("", app.serviceFault.value)
+            withTimeout(10_000) { app.history.totals.first { it == TrafficTotals() } }
+            assertTrue(app.history.state.value.events.isEmpty())
+        } finally {
+            release.countDown()
+            controller.destroy()
+        }
+    }
+}

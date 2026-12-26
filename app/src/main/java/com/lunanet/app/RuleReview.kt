@@ -1,0 +1,235 @@
+package com.lunanet.app
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+internal enum class RuleCheck(val title: String) {
+    SKIPPED("Skipped by an earlier rule"), IMPOSSIBLE("Conflicting conditions"),
+    MISSING("Missing connections"), DUPLICATE("Duplicate rules"),
+    ROUTES("Competing routes"), DNS("Competing DNS settings"),
+    REDUNDANT("Redundant website names"), DIRECT("Outside the default VPN"), SEPARATE_DNS("Separate DNS routes"),
+}
+
+internal data class RuleFinding(val check: RuleCheck, val index: Int, val detail: String, val earlier: Int? = null)
+
+private val listFields = RuleList.entries.map { it.field } + listOf("countries", "exceptDomains")
+private val reviewTargets = ruleTargetFields + "exceptDomains"
+
+// Compare whole selectors. A shared app, website or address alone cannot
+// establish that a stop covers another rule, especially with OR targets.
+private data class ScopeKey(
+    val targets: Map<String, String>, val conditions: Map<String, String>, val any: Boolean = false,
+)
+private val allTraffic = ScopeKey(emptyMap(), emptyMap())
+
+private fun Doc.reviewFields(fields: List<String>) = buildMap {
+    for (field in fields) {
+        val raw = text(field)
+        if (raw.isEmpty()) continue
+        if (field == "operators") put(field, operatorNames().map { it.lowercase() }.sorted().joinToString("\n"))
+        else if (field == "asns") put(field, networkNumbers().sorted().joinToString(","))
+        else if (field !in listFields) put(field, raw)
+        else {
+            val items = ruleItems(if (field == "domains" || field == "exceptDomains") raw.lowercase() else raw)
+            put(field, items.sorted().joinToString(","))
+        }
+    }
+}
+
+private data class ActionKey(
+    val route: String, val backup: String, val dns: String, val server: String,
+    val stop: String, val bypass: Boolean, val expires: Long,
+)
+
+private class EarlierChoices {
+    val actions = mutableMapOf<ActionKey, Int>()
+    var route: Int? = null
+    var dns: Int? = null
+    var stop: Int? = null
+}
+
+private fun Doc.until() = optLong("expires").takeIf { it != 0L } ?: Long.MAX_VALUE
+
+private fun ScopeKey.coveringStops(choices: Map<ScopeKey, EarlierChoices>, stopOnMiss: Boolean) = buildList<Int> {
+    choices[allTraffic]?.stop?.let(::add)
+    choices[copy(conditions = emptyMap())]?.stop?.let(::add)
+    if (!stopOnMiss) choices[this@coveringStops]?.stop?.let(::add)
+    // For an AND match each app, IP or website list must match independently.
+    // A stop on that entire list therefore covers this narrower rule too.
+    if (!any && targets.size > 1) for ((field, value) in targets) {
+        if (field in listOf("apps", "ips", "domains", "destinationGroup")) {
+            choices[ScopeKey(mapOf(field to value), emptyMap())]?.stop?.let(::add)
+        }
+    }
+}
+
+private fun redundantWebsite(domains: String): String? {
+    val items = ruleItems(domains.lowercase())
+    if (items.size < 2) return null
+    val parents = items.filterNot { it.startsWith("=") || it.startsWith("*.") }
+        .mapTo(mutableSetOf()) { it.removePrefix(".").removeSuffix(".") }
+    for (item in items) {
+        val base = item.removePrefix("=").removePrefix("*.").removePrefix(".").removeSuffix(".")
+        var suffix = if (item.startsWith("=") || item.startsWith("*.")) base else base.substringAfter('.', "")
+        while (suffix.isNotEmpty()) {
+            if (suffix in parents) return "$suffix already includes $item."
+            suffix = suffix.substringAfter('.', "")
+        }
+    }
+    return null
+}
+
+internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: Long): List<RuleFinding> =
+    withContext(Dispatchers.Default) {
+        val findings = mutableListOf<RuleFinding>()
+        val seen = mutableMapOf<ScopeKey, EarlierChoices>()
+        val routes = cfg.routes()
+        val hasTail = cfg.connections.any { it.isTail }
+        val vpnDefault = profile.internet in routes && !profile.internet.directRoute && profile.internet != "block"
+        fun missing(target: String) = when (target) {
+            "", "route", "default" -> false
+            TAIL_BACKUP -> !hasTail
+            else -> target !in routes
+        }
+
+        for ((index, rule) in rules.withIndex()) {
+            if (index % 64 == 0) ensureActive()
+            if (!rule.optBoolean("enabled") || rule.until() <= now) continue
+            fun add(check: RuleCheck, detail: String, earlier: Int? = null) {
+                findings += RuleFinding(check, index, detail, earlier)
+            }
+            // A group and explicit apps are a union. Compare that whole set before checking stops.
+            val expanded = if (rule.text("appGroup").isEmpty()) rule else rule.change(
+                "apps" to rule.selectedPackages(profile).joinToString(), "appGroup" to null)
+            val scope = ScopeKey(expanded.reviewFields(reviewTargets), rule.reviewFields(ruleConditionFields + "exceptNetworkGroup"),
+                rule.optBoolean("matchAnyTarget"))
+            val action = ActionKey(rule.text("route"), rule.text("fallback"), rule.text("dns"),
+                rule.text("resolver"), rule.text("stop"), rule.optBoolean("bypass"), rule.until())
+            val choices = seen.getOrPut(scope) { EarlierChoices() }
+            val duplicate = choices.actions[action]
+            if (duplicate != null) {
+                add(RuleCheck.DUPLICATE, "Both rules have the same targets, conditions and actions.", duplicate)
+                continue
+            }
+            // A stop on a match does not cover the other rule's stop on a miss.
+            // A shorter-lived stop cannot make a longer-lived rule unreachable.
+            val stop = scope.coveringStops(seen, action.stop == "miss")
+                .filter { rules[it].until() >= action.expires }.minOrNull()
+            if (stop != null) {
+                add(RuleCheck.SKIPPED, "The first rule stops checking before the second can apply. Review Later rules or change the priority.", stop)
+                continue
+            }
+            val conflict = rule.sharedReferenceProblem(profile)
+            if (conflict != null || rule.text("ssid").isNotEmpty() && rule.text("network") !in listOf("", "wifi")) {
+                val note = if (action.stop == "miss") " This still skips later rules when the targets match." else ""
+                add(RuleCheck.IMPOSSIBLE, (conflict ?: "A Wi-Fi name can only match on Wi-Fi.") + note)
+                continue
+            }
+            choices.actions[action] = index
+            if (action.stop == "match" && action.expires > (choices.stop?.let { rules[it].until() } ?: 0L)) {
+                choices.stop = index
+            }
+            redundantWebsite(rule.text("domains"))?.let { add(RuleCheck.REDUNDANT, it) }
+            val missingFields = buildList {
+                if (missing(action.route)) add("route")
+                if (missing(action.backup)) add("backup")
+                if (missing(action.dns)) add("DNS")
+                if (rule.text("tunnelId").isNotEmpty() && cfg.connection(rule.text("tunnelId")) == null) add("VPN status")
+            }
+            if (missingFields.isNotEmpty()) add(RuleCheck.MISSING, "Choose a saved connection for " + missingFields.joinToString() + ".")
+            val route = choices.route
+            val dns = choices.dns
+            if (action.route.isNotEmpty()) {
+                if (route == null) choices.route = index
+                else if (rules[route].text("route") != action.route || rules[route].text("fallback") != action.backup) {
+                    add(RuleCheck.ROUTES, "Same targets and conditions, different routes or backups. The earlier choice has priority. A block wins.", route)
+                }
+            }
+            if (action.dns.isNotEmpty() || action.server.isNotEmpty()) {
+                if (dns == null) choices.dns = index
+                else if (rules[dns].text("dns") != action.dns || rules[dns].text("resolver") != action.server) {
+                    add(RuleCheck.DNS, "These rules choose different DNS settings for the same traffic. The earlier choice has priority. A DNS block wins.", dns)
+                }
+            }
+            if (vpnDefault && !profile.optBoolean("noDirect") && action.route != "block") {
+                val outside = buildList {
+                    if (route == null && action.route.directRoute) add(if (action.route == "lan") "Local access" else "Regular internet")
+                    if (route == null && action.backup.directRoute) add("Backup")
+                    if (dns == null && action.dns.directRoute) add("DNS")
+                }
+                if (outside.isNotEmpty()) add(RuleCheck.DIRECT, outside.joinToString(" · ") + " selected outside the VPN.")
+            }
+            // Compare explicit settings on this rule. Other matches can still
+            // control each choice independently on an individual lookup.
+            val path = if (action.route == "default") profile.internet else action.route
+            if (route == null && dns == null && path in routes && action.dns in routes &&
+                path != "block" && action.dns != "block" && path != action.dns &&
+                !(profile.optBoolean("noDirect") && (path.directRoute || action.dns.directRoute))) {
+                add(RuleCheck.SEPARATE_DNS, "This rule selects ${routes[path]} for traffic and ${routes[action.dns]} for DNS.")
+            }
+        }
+        findings
+    }
+
+@Composable
+internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) -> Unit) {
+    val list = rememberLazyListState()
+    var groups by remember(cfg, profile) { mutableStateOf<Map<RuleCheck, List<RuleFinding>>?>(null) }
+    var checked by remember(cfg, profile) { mutableIntStateOf(0) }
+    LaunchedEffect(cfg, profile) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            checked = rules.count { it.optBoolean("enabled") && it.until() > now }
+            groups = reviewRules(cfg, profile, rules, now).groupBy { it.check }
+            val next = rules.asSequence().filter { it.optBoolean("enabled") }.map { it.optLong("expires") }
+                .filter { it > now }.minOrNull() ?: break
+            delay(next - System.currentTimeMillis())
+        }
+    }
+    val results = groups
+    if (results == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    ScrollList(Modifier.widthIn(max = pageWidth()).fillMaxSize(), state = list,
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Line("$checked of ${rules.size} rules checked", "Enabled and unexpired · All folders") {
+                HelpButton("What Review checks") {
+                    Line("Rule priority", "Checks for duplicates, conflicting choices with the same targets and conditions, and earlier stops that always skip another rule.")
+                    Line("Connections", "Checks for missing routes and backups, direct exceptions to a default VPN and conflicting Wi-Fi settings.")
+                    Line("Website names", "Flags names already included by a broader website entry.")
+                    Caption("Partial overlaps may still matter. Open a rule and choose Preview changes to test it against History.")
+                }
+            }
+            if (results.isEmpty()) Section(when {
+                rules.isEmpty() -> "No rules yet"
+                checked == 0 -> "No active rules to check"
+                else -> "No issues found in these checks"
+            })
+        }
+        for (check in RuleCheck.entries) {
+            val findings = results[check] ?: continue
+            item { Section("${check.title} · ${findings.size}") }
+            items(findings, key = { "${check.name}/${rules[it.index].id}" }) { finding ->
+                Panel {
+                    Caption(finding.detail)
+                    for (position in listOfNotNull(finding.earlier, finding.index)) {
+                        val rule = rules[position]
+                        RuleLine(cfg, profile, rule, position + 1, { edit(rule) }, compact = true)
+                    }
+                }
+            }
+        }
+    }
+}

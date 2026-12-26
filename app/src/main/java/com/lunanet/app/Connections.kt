@@ -1,0 +1,346 @@
+package com.lunanet.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+
+// Providers may use the same code for a country, state or other region.
+private fun Doc.location() = listOf(text("country"), text("city")).filter(String::isNotBlank).joinToString(" · ")
+internal fun Doc.infoLine() = listOf(if (isTail) "Saved Tailscale network" else text("provider", "WireGuard").ifBlank { "WireGuard" },
+    location(), text("group")).filter(String::isNotBlank).joinToString(" · ")
+
+internal fun String.vpnSearchTerms() = trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+
+internal fun Doc?.matchesVpnQuery(terms: List<String>, exit: String? = null, label: String? = null): Boolean {
+    if (terms.isEmpty()) return true
+    val details = this?.infoLine()
+    return terms.all { term ->
+        label?.contains(term, true) == true || exit?.contains(term, true) == true ||
+            details?.contains(term, true) == true || this != null && (name.contains(term, true) ||
+            text("endpoint").contains(term, true) || text("host").contains(term, true))
+    }
+}
+
+internal class ServerFilters {
+    var query by mutableStateOf("")
+    var searching by mutableStateOf(false)
+    var filter by mutableStateOf(ServerFilter.ALL)
+    val folders = VpnFolders()
+
+    fun reset() {
+        closeSearch()
+        filter = ServerFilter.ALL
+    }
+
+    fun closeSearch() {
+        searching = false
+        query = ""
+    }
+}
+
+@Composable
+internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links: List<Doc>, filters: ServerFilters, import: () -> Unit, tail: () -> Unit,
+    edit: (Doc) -> Unit, favorite: (Doc) -> Unit, select: (Doc, Boolean) -> Unit, toggle: (Doc, Boolean) -> Unit,
+    defaults: () -> Unit, start: () -> Unit, addRule: (Doc) -> Unit, switchVpn: (() -> Unit)?, swap: (Doc) -> Unit) {
+    val on = phase != Phase.OFF
+    val query = filters.query
+    val filter = filters.filter
+    val exits = LocalExitLabels.current
+    var setting by remember(p.id) { mutableStateOf<NetworkSetting?>(null) }
+    setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
+    val connections = remember(cfg) { cfg.connections }
+    var add by remember(connections.size) { mutableStateOf(false) }
+    if (connections.isEmpty() && (filters.searching || filter != ServerFilter.ALL)) {
+        LaunchedEffect(Unit) {
+            filters.reset()
+        }
+    }
+    var folderAction by remember { mutableStateOf<FolderAction?>(null) }
+    val folders = remember(cfg) { cfg.vpnGroupNames() }
+    var deleting by remember { mutableStateOf("") }
+    var rename by remember { mutableStateOf("") }
+    var manage by remember(p, cfg) { mutableStateOf("") }
+    val available = phase != Phase.STOPPING && phase != Phase.STARTING
+    val ids = remember(p) { p.activeIds.toSet() }
+    val first = p.awaitingMode()
+    val library = rememberLazyListState()
+    val list = if (filters.searching) rememberLazyListState() else library
+    var focusSearch by remember { mutableStateOf(false) }
+    val newFolder = { folderAction = FolderAction.Create }
+    var revealFolder by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = filters.searching || filter != ServerFilter.ALL) {
+        if (filters.searching) filters.closeSearch() else filters.filter = ServerFilter.ALL
+    }
+    val ordered = remember(cfg, p, query, filter, exits) {
+        val terms = query.vpnSearchTerms()
+        connections.filter { c ->
+            when (filter) {
+                ServerFilter.FAVORITES -> c.optBoolean("favorite")
+                ServerFilter.RECENT -> c.optLong("recent") > 0
+                ServerFilter.SELECTED -> c.id in ids
+                ServerFilter.TAILSCALE -> c.isTail
+                ServerFilter.WIREGUARD -> c.isVpn
+                ServerFilter.ALL -> true
+            } && c.matchesVpnQuery(terms, exits[c.id])
+        }.sortedWith(if (filter == ServerFilter.RECENT) compareByDescending { it.optLong("recent") }
+            else compareBy({ it.id != p.internet }, { it.id !in ids }, { it.text("provider") }, { it.text("country") }, { it.name }))
+    }
+    if (rename.isNotEmpty()) FolderNameDialog(rename, { rename = "" }, cfg::vpnFolderNameError) { name ->
+        val from = rename
+        rename = ""
+        app.save(onSaved = { filters.folders.forget(from); filters.folders.show(name) }) { it.renameVpnGroup(from, name) }
+    }
+    if (deleting.isNotEmpty()) DecisionDialog("Delete empty folder?", "Delete the folder “$deleting”?", "Delete",
+        { deleting = "" }) {
+        val name = deleting
+        deleting = ""
+        app.save(onSaved = { filters.folders.forget(name) }) { it.deleteVpnFolder(name) }
+    }
+    cfg.connection(manage)?.let { c ->
+        Sheet(c.name, { manage = "" }) {
+            Caption(c.infoLine())
+            Panel {
+                Line(if (c.isTail) "Tailscale settings" else "VPN details", if (c.isTail)
+                    "Sign-in, devices and exit node" else "Name, folder and WireGuard settings", Icons.Outlined.Settings, {
+                    edit(c)
+                })
+                Line("Move to folder", c.vpnGroup.ifEmpty { "No folder" }, Icons.AutoMirrored.Outlined.DriveFileMove,
+                    { folderAction = FolderAction.MoveOne(c) })
+                Line("Route apps through ${c.name}", "Choose apps and create a rule", Icons.Outlined.Widgets, { addRule(c) })
+                if (c.id == p.internet) Line("Change default connection", icon = Icons.Outlined.Language, onClick = defaults)
+                else if (available && (c.isVpn || c.text("exit").isNotEmpty()))
+                    Line("Use as default", "For traffic without a matching rule", Icons.Outlined.Language, { select(c, false) })
+            }
+            if (c.isVpn && !c.canCarryInternet()) Caption("This VPN only covers some addresses. Choose them in Rules.")
+            else if (c.isVpn && c.values("dns").isEmpty()) Caption("No DNS server in this file. Choose one in Network → DNS.")
+        }
+    }
+    if (add) Sheet("Add to Network", { add = false }, titleAction = {
+        HelpButton("Using multiple VPNs") {
+            Text("Turn on the VPNs and Tailscale networks you want to use together. Your default connection stays the same.")
+            Spacer(Modifier.height(8.dp))
+            Text("Assign apps or destinations in Rules.")
+        }
+    }) {
+        AddConnections(import, tail, newFolder)
+    }
+    folderAction?.let { action ->
+        FolderManager(app, cfg, action, { folderAction = null }) { folder ->
+            folderAction = null
+            add = false
+            manage = ""
+            if (action == FolderAction.Create) {
+                filters.reset()
+                filters.folders.show(folder)
+                revealFolder = folder
+            }
+        }
+    }
+    @Composable
+    fun defaultsPanel() {
+        NetworkDefaults(app, cfg, p, defaults, switchVpn) { setting = it }
+        if (!on && !first) {
+            Spacer(Modifier.height(10.dp))
+            MainButton("Start Luna Net", onClick = start)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val wide = canSplitPage(maxWidth)
+        val compact = (if (wide) maxWidth / 2 else maxWidth) < 345.dp * LocalDensity.current.fontScale
+        LaunchedEffect(revealFolder, folders, wide) {
+            val name = revealFolder ?: return@LaunchedEffect
+            if (name !in folders) return@LaunchedEffect
+            // Wide layouts keep defaults outside the list. Each expanded folder
+            // contributes one toolbar and a row for each member.
+            val before = folders.takeWhile { it != name }
+            val expanded = before.filter { filters.folders.expanded("group:$it") }.toSet()
+            val headers = if (wide) 1 else 2
+            val index = headers + before.size + expanded.size + connections.count { it.vpnGroup in expanded }
+            if (index > headers && list.layoutInfo.visibleItemsInfo.none { it.key == "tools:group:$name" }) list.scrollToItem(index)
+            revealFolder = null
+        }
+        Row(Modifier.widthIn(max = pageWidth()).fillMaxSize()) {
+            if (wide) Box(Modifier.weight(1f)) { Page { defaultsPanel() } }
+            ScrollList(Modifier.weight(1f).fillMaxHeight(), state = list,
+                contentPadding = PaddingValues(start = if (wide) 0.dp else 18.dp, end = 18.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!wide && !filters.searching) item("default-connection") { defaultsPanel() }
+                if (connections.isEmpty() && folders.isEmpty()) {
+                    item("add-first") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Section("No VPNs or Tailscale networks")
+                            AddConnections(import, tail, newFolder)
+                        }
+                    }
+                    return@ScrollList
+                }
+                item("vpn-actions") {
+                    val showFilters = connections.size > 1 || filter != ServerFilter.ALL || filters.searching
+                    if (filters.searching) {
+                        val focus = remember { FocusRequester() }
+                        OutlinedTextField(query, {
+                            filters.query = it
+                            list.requestScrollToItem(0)
+                        }, Modifier.fillMaxWidth().focusRequester(focus),
+                            label = { Text("Search by name, provider or location") }, singleLine = true,
+                            leadingIcon = {
+                                CompactAction("Close search", Icons.AutoMirrored.Outlined.ArrowBack) { filters.closeSearch() }
+                            },
+                            trailingIcon = if (query.isEmpty()) null else ({
+                                CompactAction("Clear search", Icons.Outlined.Clear) {
+                                    filters.query = ""
+                                    list.requestScrollToItem(0)
+                                    focus.requestFocus()
+                                }
+                            }),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+                        if (focusSearch) LaunchedEffect(Unit) {
+                            focus.requestFocus()
+                            focusSearch = false
+                        }
+                    } else {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Section(if (on || connections.isEmpty()) "VPNs & Tailscale" else "Connect on start")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (showFilters) CompactAction("Search VPNs", Icons.Outlined.Search) {
+                                    filters.searching = true
+                                    focusSearch = true
+                                }
+                                if (connections.isNotEmpty()) FolderMenu(compact = compact) { folderAction = it }
+                                FilledTonalButton(onClick = { add = true }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add")
+                                }
+                            }
+                        }
+                    }
+                    if (showFilters) VpnFilterBar(filter) { filters.filter = it }
+                }
+                val filtered = filter != ServerFilter.ALL || filters.searching
+                if (ordered.isEmpty() && filtered) item {
+                    val empty = when {
+                        query.isNotBlank() -> "No matches"
+                        filter == ServerFilter.FAVORITES -> "No favorites yet. Tap a star to add one."
+                        filter == ServerFilter.SELECTED -> "No connections selected in this profile."
+                        filter == ServerFilter.RECENT -> "No recent connections."
+                        filter == ServerFilter.TAILSCALE -> "No saved Tailscale networks."
+                        else -> "No saved WireGuard VPNs."
+                    }
+                    Caption(empty)
+                    TextButton(onClick = { filters.reset() }) { Text("Show all") }
+                }
+                val card: @Composable (Doc) -> Unit = { c ->
+                    val selected = c.id in ids
+                    val state = links.status(c.id)
+                    val inUse = selected && on
+                    ConnectionCard(c, state, exits[c.id], cfg.connectionUse(p, c), selected, on, available, compact,
+                        edit, favorite, toggle, options = { manage = c.id }) {
+                        when {
+                            inUse && state?.needsLogin() == true -> FilledTonalButton(onClick = { edit(c) }) { Text("Sign in") }
+                            first && !on && c.isVpn -> FilledTonalButton(onClick = { select(c, true) }) {
+                                Text(if (c.readyForQuickConnect) "Connect VPN" else "Review and connect")
+                            }
+                            on && switchVpn != null && c.isVpn && c.id != p.internet && !cfg.needsSwitchReview(p, c) ->
+                                TextButton(onClick = { swap(c) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("Switch here")
+                                }
+                            c.id != p.internet && (c.isVpn || c.text("exit").isNotEmpty()) ->
+                                TextButton(onClick = { select(c, false) }, enabled = available,
+                                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Use as default") }
+                            c.isTail && inUse && state?.isReady() == true -> TextButton(onClick = { edit(c) },
+                                contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Devices & exit") }
+                        }
+                    }
+                }
+                // Search and filters show matches immediately, even in closed folders.
+                // A flat list also keeps Recent in time order across the whole library.
+                if (filtered) items(ordered, key = { "vpn:" + it.id }) { card(it) }
+                else vpnRows(ordered, filters.folders, false, ids, savedFolders = folders, tools = { name ->
+                    FolderTools(cfg, name, add = { folderAction = FolderAction.AddTo(name) },
+                        rename = { rename = name }, delete = { deleting = name })
+                }, row = card)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionCard(
+    c: Doc, state: Doc?, exit: String?, use: String, selected: Boolean, on: Boolean,
+    available: Boolean, compact: Boolean, edit: (Doc) -> Unit, favorite: (Doc) -> Unit,
+    toggle: (Doc, Boolean) -> Unit, options: () -> Unit, action: @Composable () -> Unit,
+) {
+    val inUse = selected && on
+    val saved = c.optBoolean("favorite")
+    val star: @Composable () -> Unit = {
+        CompactAction(if (saved) "Remove ${c.name} from favorites" else "Add ${c.name} to favorites",
+            if (saved) Icons.Outlined.Star else Icons.Outlined.StarOutline, active = saved) { favorite(c) }
+    }
+    val label = when {
+        !selected -> "Off"
+        !on -> "On at start"
+        state?.needsLogin() == true -> "Sign in required"
+        else -> state?.linkState() ?: "Connecting…"
+    }
+    Panel {
+        val subtitle = when {
+            !c.isTail -> c.infoLine()
+            c.name.equals("Tailscale", ignoreCase = true) -> "Saved network"
+            else -> "Tailscale"
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.weight(1f)) {
+                Line(c.name, if (c.isTail) joinFields(subtitle, c.vpnGroup) else subtitle,
+                    onClick = { edit(c) })
+            }
+            if (!compact) star()
+            Switch(checked = selected, enabled = available, onCheckedChange = { toggle(c, it) },
+                modifier = Modifier.semantics {
+                    contentDescription = if (on) "Connection to ${c.name}" else "Connect ${c.name} on start"
+                })
+        }
+        if (exit != null) Caption(exit)
+        val timing = state?.optLong("Latency")?.takeIf { inUse && it > 0 }?.let { " · $it ms" }.orEmpty()
+        val role = use.ifEmpty { if (selected) "No traffic assigned" else "" }
+        val status: @Composable () -> Unit = {
+            Text(listOf(label + timing, role).filter(String::isNotBlank).joinToString(" · "),
+                style = MaterialTheme.typography.labelLarge,
+                color = when {
+                    !selected -> MaterialTheme.colorScheme.onSurfaceVariant
+                    inUse && state != null && !state.isReady() && !state.isConnecting() ->
+                        MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
+                })
+        }
+        if (compact) status()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                if (!compact) status()
+                action()
+            }
+            if (compact) star()
+            CompactAction("Options for ${c.name}", Icons.Outlined.MoreVert, onClick = options)
+        }
+        if (c.isVpn && !c.canCarryInternet()) Caption("Only covers some addresses")
+        else if (c.isVpn && c.values("dns").isEmpty()) Caption("No DNS server in this file")
+    }
+}
