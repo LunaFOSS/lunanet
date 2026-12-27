@@ -51,6 +51,29 @@ func TestBlockedEventsKeepServiceReasonAfterProfileLoads(t *testing.T) {
 	}
 }
 
+func TestHistoryDistinguishesSplitTunnelingFromKeepingDirectDefault(t *testing.T) {
+	p := packet{Protocol: "tcp", App: "reader", IP: target.Addr(), Port: 443}
+	for _, tc := range []struct {
+		base, action string
+		pinned       bool
+	}{
+		{"vpn", "direct", true},
+		{"direct", "direct", true},
+		{"direct", "default", false},
+	} {
+		r := testRouter(t, profile{Route: tc.base, Rules: []rule{
+			{Enabled: true, Name: "Split Tunneling", Apps: "reader", Route: tc.action},
+		}})
+		d := r.choose(p)
+		r.startEvent(p, source.Port(), d, d.Route, d.Fallback).end("closed")
+		row := r.stats.poll()[0]
+		if row["route"] != "direct" || row["rule"] != "Split Tunneling" ||
+			row["details"].(map[string]any)["routePinned"] != tc.pinned {
+			t.Fatalf("profile %s, action %s: wrong source of direct route: %v", tc.base, tc.action, row)
+		}
+	}
+}
+
 func TestEventDetailsLinkedLookup(t *testing.T) {
 	qb, q := dnsQuery(t, "www.example.org", dnsmessage.TypeA)
 	alias := dnsmessage.MustNewName("cdn.example.org.")
@@ -68,6 +91,7 @@ func TestEventDetailsLinkedLookup(t *testing.T) {
 	}
 
 	r := testRouter(t, profile{Name: "Personal", Route: "vpn"})
+	r.conf.RuleRevision = 2
 	const secret = "not-for-history"
 	var opens int
 	path := addTestLink(r, connection{ID: "vpn", Name: "Example", Kind: "wg", Config: secret},
@@ -102,6 +126,9 @@ func TestEventDetailsLinkedLookup(t *testing.T) {
 	}
 	lookup := r.stats.poll()[0]
 	info := lookup["details"].(map[string]any)
+	if info["ruleRevision"] != uint64(2) || info["dnsSource"] != "route" {
+		t.Fatalf("missing policy snapshot: %v", info)
+	}
 	if info["sourceIp"] != source.Addr().String() || info["uid"] != 10100 || info["profile"] != "Personal" ||
 		info["kind"] != "wg" || info["requestedName"] != "Example" || info["requestedRoute"] != "vpn" ||
 		info["dnsPort"] != 53 || info["dnsTransport"] != "udp" || info["dnsResolver"] != "10.0.0.2" ||
@@ -203,6 +230,11 @@ func TestEventDetailsResolverFailoverAndLocalRefusal(t *testing.T) {
 		return s.r.stats.poll()[0]["details"].(map[string]any)
 	}
 	info := run()
+	misses := info["dnsPrevious"].([]resolverMiss)
+	if len(misses) != 1 || misses[0].Server != "10.1.0.2#dns.example" || misses[0].Route != "a" ||
+		info["dnsBackupRoute"] != true || info["dnsSource"] != "profile" {
+		t.Fatalf("missing resolver attempts: %v", info)
+	}
 	if info["attempts"] != 2 || info["requestedName"] != "A" || info["fallbackName"] != "B" ||
 		info["backupUsed"] != true || info["dnsServerName"] != nil || info["dnsTransport"] != "udp" ||
 		info["dnsResolver"] != "10.2.0.1" || info["dnsLocalReply"] != nil {
@@ -247,4 +279,24 @@ func TestEventDetailsTailnetLabels(t *testing.T) {
 	test("100.64.0.8", "nas.home", nil)
 	test("10.0.1.8", "router.home", "10.0.1.0/24")
 	test("10.0.2.8", "nas.home", "10.0.0.0/8")
+}
+
+func TestResolverRetryWithinOneTunnel(t *testing.T) {
+	wire, q := dnsQuery(t, "service.example.org", dnsmessage.TypeA)
+	s := testDNS(t, profile{Route: "a", DNSFallback: "direct"})
+	s.r.links["a"].conf.DNS = []string{"10.1.0.1", "10.1.0.2"}
+	s.open = func(_ context.Context, _ uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
+		if id != "a" {
+			t.Fatal("unexpected backup")
+		}
+		if dst.Addr().String() == "10.1.0.1" {
+			return nil, errOffline
+		}
+		return dnsPeer(proto, func([]byte) []byte { return answer(q, nil, dnsmessage.RCodeSuccess) }), nil
+	}
+	s.resolve(packet{IP: dnsV4, Protocol: "udp", Port: 53}, source.Port(), wire)
+	info := s.r.stats.poll()[0]["details"].(map[string]any)
+	if info["attempts"] != 2 || info["dnsBackupRoute"] != false || info["backupUsed"] != nil || info["dnsResolver"] != "10.1.0.2" {
+		t.Fatalf("resolver retry mistaken for direct backup: %v", info)
+	}
 }

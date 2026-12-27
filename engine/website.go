@@ -57,6 +57,9 @@ func (pr *profile) websiteCheck(p *packet, at time.Time) (bool, *rule) {
 	if pr.RequireOwner && p.App == "" {
 		return false, nil
 	}
+	if pr.protectedWebsite(p.App) {
+		return true, nil
+	}
 	w := &pr.websites
 	interactive := pr.Interactive.modeFor(p.App) != ""
 	lists := w.lists

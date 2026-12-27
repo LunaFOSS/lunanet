@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,7 +36,7 @@ private fun HistoryQuery.automaticIcon() = selectedApps.firstOrNull()
 internal fun SavedViewIcon(view: SavedActivityView, size: Dp = 28.dp) {
     val icon = view.icon.customIcon() ?: view.query.automaticIcon()
     if (icon != null) RuleIconImage(icon, size)
-    else Icon(if (view.source == HistorySource.EVENTS) Icons.Outlined.BookmarkBorder else Icons.Outlined.BarChart,
+    else Icon(if (view.source == HistorySource.EVENTS) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.BarChart,
         null, Modifier.size(size), tint = MaterialTheme.colorScheme.primary)
 }
 
@@ -118,7 +119,7 @@ internal fun SavedViews(
                             navigation.exitSaved()
                         })
                     }
-                    Line("Save current view", joinFields(source.title, view.query.period.title), Icons.Outlined.BookmarkAdd, {
+                    Line("Save current view", joinFields(source.title, view.query.period.title), Icons.Outlined.Save, {
                         editing = EditView(null, SavedActivityView(newId(), "", source, view.query))
                     })
                     if (current != null && current.query != view.query) {

@@ -11,32 +11,41 @@ internal fun JSONArray.entries(start: Int = 0, end: Int = length()) = sequence {
     }
 }
 
-internal fun Doc.historyEntry(): HistoryEntry? {
-    val status = text("status")
+internal fun Doc.historyEntry(
+    diskId: Long = 0, diskSize: Long = 0, captureSize: Long = 0, labels: MutableMap<String, String>? = null,
+): HistoryEntry? {
+    // Share repeated labels within a batch without keeping a process-wide
+    // dictionary of apps, domains or private addresses.
+    fun label(key: String): String {
+        val value = text(key)
+        return if (labels == null || value.isEmpty()) value else labels.getOrPut(value) { value }
+    }
+    val status = label("status")
     if (status !in entryStatuses) return null
-    val capture = if (status != "total") CapturedBytes.read(this, MAX_INLINE_CAPTURE_KIB) else null
+    val capture = if (diskId == 0L && status != "total") CapturedBytes.read(this, MAX_INLINE_CAPTURE_KIB) else null
     return HistoryEntry(
+        diskId = diskId, diskSize = diskSize, captureSize = captureSize,
         id = text("id"), time = optLong("time"), duration = optLong("duration"),
-        app = text("app"), network = text("network"), ssid = text("ssid"),
-        background = opt("background") as? Boolean, ip = text("ip"), domain = text("domain"),
-        visibility = text("visibility").ifEmpty { "unknown" },
+        app = label("app"), network = label("network"), ssid = label("ssid"),
+        background = opt("background") as? Boolean, ip = label("ip"), domain = label("domain"),
+        visibility = label("visibility").ifEmpty { "unknown" },
         sourcePort = optInt("sourcePort"), destPort = optInt("destPort"),
-        protocol = text("protocol"), route = text("route"), tunnel = text("tunnel"),
-        provider = text("provider"), rule = text("rule"), list = text("list"), reason = text("reason"),
+        protocol = label("protocol"), route = label("route"), tunnel = label("tunnel"),
+        provider = label("provider"), rule = label("rule"), list = label("list"), reason = label("reason"),
         failure = text("failure"),
-        details = optJSONObject("details")?.toString().orEmpty(),
+        details = text("details"),
         status = status, dns = optBoolean("dns"), up = optLong("up"), down = optLong("down"),
         count = optInt("count", 1), blocked = optInt("blocked", if (status == "blocked") 1 else 0),
         failed = optInt("failed", if (status == "failed") 1 else 0),
-        dnsType = text("dnsType"), dnsCode = text("dnsCode"), dnsResult = text("dnsResult"),
+        dnsType = label("dnsType"), dnsCode = label("dnsCode"), dnsResult = label("dnsResult"),
         dnsAnswers = values("dnsAnswers").take(16),
         storedPayload = optBoolean("hasPayload"),
-        payload = capture, applicationProtocol = text("applicationProtocol"),
+        payload = capture, applicationProtocol = label("applicationProtocol"),
         hasPackets = optBoolean("hasPackets") || capture?.pcap?.isNotEmpty() == true,
         captureRemoved = optBoolean("dataPurged"),
-        appVersion = text("appVersion"), appBuild = (opt("appBuild") as? Number)?.toLong(),
+        appVersion = label("appVersion"), appBuild = (opt("appBuild") as? Number)?.toLong(),
         appUpdated = (opt("appUpdated") as? Number)?.toLong(), screenOn = opt("screenOn") as? Boolean,
-        recordingSegment = text("recordingSegment"), recordingIndex = optLong("recordingIndex"),
+        recordingSegment = label("recordingSegment"), recordingIndex = optLong("recordingIndex"),
     )
 }
 
@@ -50,7 +59,7 @@ internal fun HistoryEntry.withoutCapture(): HistoryEntry {
         details = diagnostics, diskSize = historySize, captureSize = 0)
 }
 
-internal fun HistoryEntry.metadata(): Doc = Doc().apply {
+internal fun HistoryEntry.metadata(forStorage: Boolean = false): Doc = Doc().apply {
     val row = this@metadata
     fun field(key: String, text: String) { if (text.isNotEmpty()) put(key, text) }
     put("id", row.id)
@@ -91,7 +100,9 @@ internal fun HistoryEntry.metadata(): Doc = Doc().apply {
         field("list", row.list)
         field("reason", row.reason)
         field("failure", row.failure)
-        if (row.details.isNotEmpty()) put("details", Doc(row.details))
+        // Keep diagnostics opaque on disk so loading the timeline doesn't
+        // parse and re-encode every nested object. Exports expose structured JSON.
+        if (row.details.isNotEmpty()) put("details", if (forStorage) row.details else Doc(row.details))
         if (row.dns) {
             put("dns", true)
             field("dnsType", row.dnsType)

@@ -44,6 +44,7 @@ internal class ReportEvidence(
     val events: List<HistoryEntry>,
     val query: HistoryQuery? = null,
     val summary: TrafficSummary? = null,
+    val showRoute: Boolean = false,
 )
 
 // A stable, metadata-only view keeps the two sides of a comparison and its drilldowns in sync.
@@ -55,6 +56,7 @@ internal class ReportSnapshot(
     val zone: ZoneId,
     private val databases: IpDatabases,
     private val trackers: ActivityTrackers,
+    val partial: Boolean,
 ) {
     fun lookups() = ActivityLookups(databases, trackers)
 
@@ -71,10 +73,11 @@ internal suspend fun reportSnapshot(
     state: HistoryState, databases: IpDatabases, trackers: ActivityTrackers, now: Long = System.currentTimeMillis(),
 ): ReportSnapshot {
     class Segment(var highest: Long = 0, var count: Long = 0)
+    val context = currentCoroutineContext()
     val segments = mutableMapOf<String, Segment>()
     val rows = state.events.mapIndexed { i, event ->
-        if (i % 256 == 0) currentCoroutineContext().ensureActive()
-        if (event.recordingSegment.isNotEmpty() && event.recordingIndex > 0) {
+        if (i % 256 == 0) context.ensureActive()
+        if (!state.restoring && event.recordingSegment.isNotEmpty() && event.recordingIndex > 0) {
             val segment = segments.getOrPut(event.recordingSegment) { Segment() }
             segment.highest = maxOf(segment.highest, event.recordingIndex)
             segment.count++
@@ -82,22 +85,28 @@ internal suspend fun reportSnapshot(
         if (event.payload == null) event else event.copy(payload = null, storedPayload = event.hasPayload)
     }
     return ReportSnapshot(rows, now, state.sessionStart, segments.filterValues { it.highest > it.count }.keys,
-        ZoneId.systemDefault(), databases, trackers)
+        ZoneId.systemDefault(), databases, trackers, partial = state.restoring)
 }
 
 internal class NetworkReportData(
     val result: HistoryResult,
     val statistics: ActivityStatistics,
+)
+
+internal suspend fun HistoryResult.reportData(query: HistoryQuery, zone: ZoneId, sessionStart: Long): NetworkReportData {
+    val context = currentCoroutineContext()
+    val stats = statistics(query, HistorySource.EVENTS, HistoryOrder.BYTES, zone, sessionStart, context::ensureActive)
+    return NetworkReportData(this, stats)
+}
+
+internal class ReportFindings(
     val highlights: Map<String, ReportEvidence>,
     val rules: List<ReportEvidence>,
     val decisions: List<ReportEvidence>,
 )
 
-internal suspend fun HistoryResult.reportData(
-    query: HistoryQuery, zone: ZoneId, sessionStart: Long, catalog: DomainCatalog = DomainCatalog.bundled,
-): NetworkReportData {
+internal suspend fun HistoryResult.reportFindings(catalog: DomainCatalog = DomainCatalog.bundled): ReportFindings {
     val context = currentCoroutineContext()
-    val stats = statistics(query, HistorySource.EVENTS, HistoryOrder.BYTES, zone, sessionStart, context::ensureActive)
     val rules = mutableMapOf<String, MutableList<HistoryEntry>>()
     val decisions = mutableMapOf<String, MutableList<HistoryEntry>>()
     val groups = linkedMapOf(
@@ -123,10 +132,9 @@ internal suspend fun HistoryResult.reportData(
         }
         val metadata = if (event.details.contains("\"matches\"") || event.details.contains("\"interactive\""))
             try { Doc(event.details) } catch (_: org.json.JSONException) { null } else null
-        val recordedRules = metadata?.values("matches").orEmpty()
         // The deciding rule can be outside a long, truncated list of matches.
         if (event.rule.isNotEmpty()) rules.getOrPut(event.rule) { mutableListOf() }.add(event)
-        for (name in recordedRules.distinct()) if (name.isNotEmpty() && name != event.rule)
+        for (name in metadata?.values("matches")?.distinct().orEmpty()) if (name.isNotEmpty() && name != event.rule)
             rules.getOrPut(name) { mutableListOf() }.add(event)
         val decision = metadata?.text("interactive").orEmpty()
         if (decision.isNotEmpty()) {
@@ -144,7 +152,7 @@ internal suspend fun HistoryResult.reportData(
     }
     fun Map<String, List<HistoryEntry>>.rank() = map { ReportEvidence(it.key, it.value) }
         .sortedByDescending { it.events.size }
-    return NetworkReportData(this, stats, entries.mapValues { (title, events) ->
+    return ReportFindings(entries.mapValues { (title, events) ->
         ReportEvidence(title, events, groups.getValue(title), totals.getValue(title))
     }, rules.rank(), decisions.rank())
 }

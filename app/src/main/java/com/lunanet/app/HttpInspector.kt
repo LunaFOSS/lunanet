@@ -5,39 +5,35 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun HttpInspector(entry: HistoryEntry, history: History) = key(entry.id) {
+internal fun HttpInspector(entry: HistoryEntry, capture: DetailCapture) = key(entry.id) {
     Disclosure("HTTP requests") {
-        var loading by remember { mutableStateOf(true) }
-        val result by produceState<HttpTransactions?>(null, entry.up, entry.down, entry.status, entry.payload) {
-            val data = entry.payload ?: history.loadPayload(entry.id)
-            value = data?.let { withContext(Dispatchers.Default) { readHttp(entry, it) } }
-            loading = false
-        }
-        val log = result
-        when {
-            loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            log == null -> Caption("Couldn’t load the captured data.")
-            log.exchanges.isEmpty() -> Caption("No complete HTTP/1 request line")
-            else -> {
-                HttpRequestList(log)
-                if (log.frames.isNotEmpty()) FrameList(log.frames)
-                log.notes.forEach { HistoryCaption(it) }
-            }
+        HttpList(entry, capture)
+    }
+}
+
+@Composable
+internal fun HttpList(entry: HistoryEntry, capture: DetailCapture) {
+    capture.http.Display { (source, log) ->
+        if (log.exchanges.isEmpty()) Caption("No complete HTTP/1 request line")
+        else {
+            HttpRequestList(log, entry, source)
+            if (log.frames.isNotEmpty()) FrameList(log.frames)
+            log.notes.forEach { HistoryCaption(it) }
         }
     }
 }
 
 @Composable
-private fun HttpRequestList(log: HttpTransactions) {
-    var selected by remember { mutableStateOf<Int?>(null) }
-    var search by rememberSaveable { mutableStateOf("") }
+private fun HttpRequestList(log: HttpTransactions, entry: HistoryEntry, source: CaptureParts) {
+    var selected by rememberMenuState<Int?>(null)
+    var search by retain { mutableStateOf("") }
     val all = remember(log) { log.exchanges.indices.toList() }
     val matches by produceState(all, log, search) {
         value = withContext(Dispatchers.Default) {
@@ -72,28 +68,43 @@ private fun HttpRequestList(log: HttpTransactions) {
     }
     selected?.let { index ->
         val item = log.exchanges.getOrNull(index) ?: return@let
-        Sheet("HTTP request ${index + 1}", { selected = null }) { ExchangeDetails(item) }
+        Sheet("HTTP request ${index + 1}", { selected = null }) { ExchangeDetails(item, entry, source) }
     }
 }
 
 @Composable
-internal fun ExchangeDetails(item: HttpExchange) {
-    MessageDetails("Request", item.request)
-    if (item.interim.size == 1) MessageDetails("Interim reply", item.interim.single())
+internal fun ExchangeDetails(item: HttpExchange, entry: HistoryEntry, source: CaptureParts) {
+    var position by rememberMenuState<CaptureHit?>(null)
+    @Composable
+    fun message(title: String, data: HttpMessage, part: String) {
+        Section(title)
+        if (entry.protocol == "tcp" && source.count("pcap") > 0) {
+            TextButton(onClick = { position = data.lineHit(part) }) { Text("$title in TCP stream") }
+        }
+        MessageDetails(data)
+    }
+    message("Request", item.request, "sent")
+    if (item.interim.size == 1) message("Interim reply", item.interim.single(), "received")
     else if (item.interim.isNotEmpty()) Disclosure("Interim replies", item.interim.size.toString()) {
         CaptureList {
-            items(item.interim) { interim -> MessageDetails("Interim reply", interim) }
+            items(item.interim) { interim -> message("Interim reply", interim, "received") }
         }
     }
-    if (item.response != null) MessageDetails("Reply", item.response)
+    if (item.response != null) message("Reply", item.response, "received")
     else Caption("No final reply captured.")
+    position?.let { hit ->
+        TcpStreamSheet(source, entry.ip, entry.limitedPackets, match = hit) { position = null }
+    }
 }
+
+// The parser keeps byte offsets on the wire. Chunk headers, trailers and
+// interim replies all count even when the viewer shows a decoded response.
+internal fun HttpMessage.lineHit(part: String) = CaptureHit(0, part, offset.toLong(), minOf(lineBytes, MAX_MATCH))
 
 private fun String.shortLabel() = if (length > 90) take(89) + "…" else this
 
 @Composable
-private fun MessageDetails(title: String, message: HttpMessage) {
-    Section(title)
+private fun MessageDetails(message: HttpMessage) {
     Panel {
         ByteText(message.line)
         if (message.incomplete.isNotEmpty()) Caption(message.incomplete)
@@ -144,7 +155,7 @@ private fun BodyBytes(data: ByteArray, text: String?) {
 @Composable
 private fun FrameList(frames: List<WebSocketFrame>) {
     Section("WebSocket frames")
-    var sent by rememberSaveable { mutableStateOf(frames.any { it.sent }) }
+    var sent by retain { mutableStateOf(frames.any { it.sent }) }
     val items = remember(frames, sent) { frames.filter { it.sent == sent } }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(sent, { sent = true }, { Text("Sent") })

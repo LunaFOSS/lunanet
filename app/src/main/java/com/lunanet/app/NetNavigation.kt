@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 
 internal enum class Screen(val label: String, val icon: ImageVector) {
@@ -77,10 +78,13 @@ internal fun NetFrame(
     }
 }
 
-// Android can recreate the activity while a browser is in front. Keep these
-// visits in the task's memory only, never in a saved-state Bundle.
-internal class NetNavigation : ViewModel() {
-    private val visits = mutableStateListOf(Screen.Home)
+// If Android evicts the process while another app is in front, only the tab
+// names survive. Searches, drafts and inspected records stay in task memory.
+internal class NetNavigation(private val saved: SavedStateHandle) : ViewModel() {
+    private val visits = (saved.get<Any>("tabs") as? List<*>).orEmpty()
+        .mapNotNull { name -> Screen.entries.find { it.name == name } }.distinct()
+        .ifEmpty { listOf(Screen.Home) }.toMutableStateList()
+    private fun saveTabs() { saved["tabs"] = visits.mapTo(ArrayList()) { it.name } }
     val tab get() = visits.last()
     val canGoBack get() = visits.size > 1
     private val activityTab = HistoryNavigation()
@@ -90,11 +94,22 @@ internal class NetNavigation : ViewModel() {
     val rules = mutableMapOf<String, RuleView>()
     var lookup by mutableStateOf<LookupVisit?>(null)
     var databases by mutableStateOf<DatabaseVisit?>(null)
+    var captures by mutableStateOf<CaptureWorkspace?>(null)
+        private set
+    fun openCaptures(app: NetApplication) {
+        if (captures == null) captures = CaptureWorkspace(app)
+    }
+    fun closeCaptures() {
+        captures?.close()
+        captures = null
+    }
+    override fun onCleared() = closeCaptures()
+
     var transfer: TransferVisit? = null
     var homeRequest by mutableIntStateOf(0)
     var alertRequest by mutableStateOf<String?>(null)
     var firewallRequest by mutableStateOf<String?>(null)
-    var handledHomeRequest = 0
+    var handledHomeRequest by mutableIntStateOf(0)
 
     // The dashboard opens a fresh session view. Leaving it restores the
     // Activity tab's own filters, details and scroll position.
@@ -108,22 +123,27 @@ internal class NetNavigation : ViewModel() {
     fun navigate(next: Screen) {
         session = null
         if (tab == next) return
+        closeCaptures()
         lookup = null
         databases = null
         // Keep one visit per tab. Revisiting a tab moves it to the top.
         visits.remove(next)
         visits.add(next)
+        saveTabs()
     }
 
     fun back(from: Screen) {
         if (!canGoBack || tab != from) return
+        closeCaptures()
         session = null
         visits.removeAt(visits.lastIndex)
+        saveTabs()
     }
 
     // A launcher tap simply resumes the current visit. An explicit Android
     // destination supersedes any prompt or pending alert, even while locked.
     fun handle(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val home = intent.action == TileService.ACTION_QS_TILE_PREFERENCES
         val alert = intent.alertToken()
         val firewall = intent.firewallToken()

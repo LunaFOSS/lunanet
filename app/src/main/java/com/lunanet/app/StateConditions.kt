@@ -86,7 +86,7 @@ internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, S
 
 @Composable
 internal fun StateTestFields(
-    cfg: Doc, profile: Doc, packet: Doc, down: String, offline: Boolean, differentNetwork: Boolean, field: (String, Any) -> Unit
+    cfg: Doc, profile: Doc, packet: Doc, down: Set<String>, offline: Boolean, differentNetwork: Boolean, field: (String, Any) -> Unit
 ) {
     Disclosure("Device and network state", "Use current readings or choose test values") {
         for (state in SwitchState.entries) {
@@ -103,7 +103,7 @@ internal fun StateTestFields(
         }
         val overrides = packet.optJSONObject("tunnelStates") ?: Doc()
         for (vpn in vpns) {
-            if (offline || vpn.id == down) {
+            if (offline || vpn.id in down) {
                 Caption(if (offline) "${vpn.name} · Offline" else "${vpn.name} · Simulated failure")
                 continue
             }

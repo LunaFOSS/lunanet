@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.ensureActive
 
 @Composable
-internal fun DecisionComparison(cfg: Doc, plan: RulePreviewPlan, event: HistoryEntry) {
+internal fun DecisionComparison(plan: RulePreviewPlan, event: HistoryEntry, configuration: Boolean = false) {
     // Only the open record needs a full trace, which can include every rule in the profile.
     val detail by produceState<Doc?>(null, plan, event.id) {
         value = try {
@@ -35,7 +35,8 @@ internal fun DecisionComparison(cfg: Doc, plan: RulePreviewPlan, event: HistoryE
         result.text("unknown").isNotBlank() -> Panel { Line("Unknown", result.text("unknown")) }
         else -> {
             Section(previewOutcome(result.values("changes")))
-            CompareFields(cfg, event.dns, result.getJSONObject("current"), result.getJSONObject("proposed"))
+            if (result.has("expectation")) Caption(result.text("expectation").expectationLabel())
+            CompareFields(plan, configuration, event.dns, result.getJSONObject("current"), result.getJSONObject("proposed"))
         }
     }
     Disclosure("Recorded event") {
@@ -66,21 +67,56 @@ private fun Doc.routingReason() = when (val cause = text("reason")) {
     "Filter" -> "Filter · " + text("list")
     "Tailnet" -> TAIL_RULE_TITLE
     "Restricted route" -> "Profile restriction"
+    "Global protection" -> "Global protection · ${text("protection")}"
     "Unknown app" -> "Unidentified apps blocked"
     else -> cause
 }
 
-internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean) = buildMap {
+private fun Doc.selectedServers(profile: Doc, route: String): String? {
+    if (route.isBlank() || route.directRoute || route == "block") return null
+    val enabled = profile.activeIds.toSet()
+    val servers = connections.filter { it.id in enabled && it.matchesConnection(route) }
+    return when {
+        servers.isEmpty() -> "None enabled"
+        servers.first().id != route -> servers.joinToString(limit = 5, truncated = "…") { it.name }
+        servers.first().isTail -> servers.first().text("exit").takeIf { it.isNotEmpty() }?.let { "Exit node · $it" }
+            ?: "Private devices only"
+        else -> "Enabled"
+    }
+}
+
+internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = null) = buildMap {
     val route = text("route")
     val blocked = route == "block"
+    val outcome = optJSONObject("outcome")
+    if (outcome != null) {
+        val selected = outcome.text("route")
+        put("Test result", when {
+            selected.isEmpty() -> if (dns) "DNS lookup fails" else "No available connection"
+            outcome.optBoolean("backup") -> "Backup · ${cfg.previewRoute(selected)}"
+            else -> cfg.previewRoute(selected)
+        })
+        if (outcome.values("skipped").isNotEmpty()) put("DNS timeouts", outcome.values("skipped").joinToString(" → "))
+        if (outcome.text("server").isNotEmpty()) put("Selected server", outcome.text("server"))
+        if (outcome.optBoolean("directEligible") && !selected.directRoute) put("Direct backup", "Eligible")
+        if (outcome.values("candidates").size > 1)
+            put("Eligible paths", outcome.values("candidates").joinToString { cfg.previewRoute(it) })
+    }
+    if (text("protection").isNotEmpty()) {
+        put("Requirement", cfg.protectionLabel(text("restriction")))
+        if (text("deniedRoute").isNotEmpty()) put("Denied route", cfg.previewRoute(text("deniedRoute")))
+    }
+    if (text("protectedBackup").isNotEmpty()) put("Backup restricted by", text("protectedBackup"))
     put(if (dns) "DNS route" else "Route", cfg.previewRoute(route))
-    if (dns && !blocked) put("DNS server", when {
+    if (profile != null && outcome == null) cfg.selectedServers(profile, route)?.let { put("VPN selection", it) }
+    if (dns && !blocked && outcome == null) put("DNS server", when {
         optBoolean("magicDNS") -> "MagicDNS"
         text("resolver").isNotEmpty() -> text("resolver")
         else -> "From connection"
     })
     if (!blocked) put("If unavailable", text("fallback").takeUnless { it.isBlank() || it == "block" }
         ?.let { cfg.previewRoute(it) } ?: "Block")
+    if (profile != null && !blocked && outcome == null) cfg.selectedServers(profile, text("fallback"))?.let { put("Backup selection", it) }
     val dnsRule = text("dnsRule")
     val routingRule = text("rule")
     val reason = when (text("dnsDecision")) {
@@ -116,35 +152,45 @@ internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean) = buildMap {
 }
 
 @Composable
-private fun CompareFields(cfg: Doc, dns: Boolean, current: Doc, proposed: Doc) {
-    val left = remember(current) { current.previewDecisionFields(cfg, dns) }
-    val right = remember(proposed) { proposed.previewDecisionFields(cfg, dns) }
+private fun CompareFields(plan: RulePreviewPlan, configuration: Boolean, dns: Boolean, current: Doc, proposed: Doc) {
+    val left = remember(current) { current.previewDecisionFields(plan.cfg, dns, plan.profile.takeIf { configuration }) }
+    val right = remember(proposed) { proposed.previewDecisionFields(plan.proposed, dns, plan.draft.takeIf { configuration }) }
     val before = remember(current) { current.values("matches") }
     val after = remember(proposed) { proposed.values("matches") }
+    val headings = when {
+        plan.scenario.active -> "Before" to "Simulated"
+        configuration -> "Before" to "After"
+        else -> "Current" to "Proposed"
+    }
     val stacked = with(LocalDensity.current) { 260.dp * fontScale }
     Panel {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val narrow = maxWidth < stacked
             Column {
-                if (!narrow) PairOfValues("Current", "Proposed", narrow = false, heading = true)
+                if (!narrow) PairOfValues(headings, null, narrow = false)
+                if (configuration) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    HistoryCaption("Profile")
+                    PairOfValues(headings, plan.profile.name to plan.draft.name, narrow)
+                }
                 for (label in left.keys + right.keys) {
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     HistoryCaption(label)
-                    PairOfValues(left[label] ?: "—", right[label] ?: "—", narrow)
+                    PairOfValues(headings, (left[label] ?: "—") to (right[label] ?: "—"), narrow)
                 }
             }
         }
     }
     val length = maxOf(before.size, after.size)
-    if (length > 0) Disclosure("Matching rules", "${before.size} current · ${after.size} proposed") {
+    if (length > 0) Disclosure("Matching rules", "${before.size} ${headings.first.lowercase()} · ${after.size} ${headings.second.lowercase()}") {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val narrow = maxWidth < stacked
             Column {
-                if (!narrow) PairOfValues("Current", "Proposed", narrow = false, heading = true)
+                if (!narrow) PairOfValues(headings, null, narrow = false)
                 CaptureList {
                     items(length) { index ->
                         if (index > 0) HorizontalDivider()
-                        PairOfValues(before.getOrNull(index) ?: "—", after.getOrNull(index) ?: "—", narrow)
+                        PairOfValues(headings, (before.getOrNull(index) ?: "—") to (after.getOrNull(index) ?: "—"), narrow)
                     }
                 }
             }
@@ -153,14 +199,15 @@ private fun CompareFields(cfg: Doc, dns: Boolean, current: Doc, proposed: Doc) {
 }
 
 @Composable
-private fun PairOfValues(left: String, right: String, narrow: Boolean, heading: Boolean = false) {
+private fun PairOfValues(headings: Pair<String, String>, values: Pair<String, String>?, narrow: Boolean) {
+    val (left, right) = values ?: headings
     if (narrow) {
-        DetailField("Current", left)
-        DetailField("Proposed", right)
+        DetailField(headings.first, left)
+        DetailField(headings.second, right)
     } else Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val style = if (heading) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium
+        val style = if (values == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium
         Text(left, Modifier.weight(1f), style = style)
-        Text(right, Modifier.weight(1f), style = style, color = if (heading || left != right)
+        Text(right, Modifier.weight(1f), style = style, color = if (values == null || left != right)
             MaterialTheme.colorScheme.primary else LocalContentColor.current)
     }
 }

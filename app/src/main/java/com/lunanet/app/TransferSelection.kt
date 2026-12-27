@@ -31,6 +31,10 @@ private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
     if (file.links.isNotEmpty()) put("VPNs and Tailscale", file.links.map {
         SettingItem(it.id, it.name, listOf(it.infoLine(), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
     })
+    if (file.protections.isNotEmpty()) put("Global protections", file.protections.map {
+        val state = if (it.optBoolean("enabled")) "On" else "Off"
+        SettingItem(it.id, it.name, "$state · ${file.data.protectionLabel(it.text("requirement"))}")
+    })
     if (file.views.isNotEmpty()) put("Activity views", file.views.map {
         val suffix = if (importing && it.alert != null) " · Alert off on import" else ""
         SettingItem(it.id, it.name, it.source.title + suffix)
@@ -72,6 +76,10 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
             }
         }
         if (review.error.isNotBlank()) item { RuleWarning(review.error) }
+        if (review.importing && file.protections.any { it.id in selected })
+            item { Caption("Imported protections apply across all profiles. Your existing protections stay in effect.") }
+        if (review.replace && review.current.rows("protections").isNotEmpty())
+            item { Caption("Local protections still require their original VPNs. Review missing networks in Rules after import.") }
         if (file.views.any { it.id in selected && it.query.appGroup?.let { group -> group.profileId !in selected } == true })
             item { Caption("Views without their profile keep a fixed list of apps from the group.") }
         if (review.replace && review.current.activityViews().any { it.query.appGroup != null })
@@ -90,7 +98,7 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
                     Line(title, when (title) {
                         "Profiles" -> "$count of ${rows.size} · Rules and filter lists"
                         "VPNs and Tailscale" -> "$count of ${rows.size}" +
-                            if (required.isEmpty()) "" else " · ${required.size} required by profiles"
+                            if (required.isEmpty()) "" else " · ${required.size} required"
                         else -> "$count of ${rows.size}"
                     }, onClick = {
                         review.expanded = if (open) review.expanded - title else review.expanded + title
@@ -111,7 +119,7 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
                     choose(if (it) review.picked + row.id else review.picked - row.id)
                 }.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked, null, enabled = !needed, modifier = Modifier.padding(12.dp))
-                    Line(row.title, if (needed) "${row.detail} · Required by a profile" else row.detail)
+                    Line(row.title, if (needed) "${row.detail} · Required by selection" else row.detail)
                 }
             }
         }

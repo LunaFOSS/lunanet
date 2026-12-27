@@ -98,8 +98,9 @@ internal fun Dashboard(
     val issue by app.signInIssue.collectAsStateWithLifecycle()
     val importing by app.importing.collectAsStateWithLifecycle()
     val applied by app.appliedProfile.collectAsStateWithLifecycle()
+    val protections by app.appliedProtections.collectAsStateWithLifecycle()
     val fault by app.serviceFault.collectAsStateWithLifecycle()
-    val updating = phase == Phase.ON && applied !== p
+    val updating = phase == Phase.ON && (applied !== p || protections !== cfg.optJSONArray("protections"))
     val on = phase != Phase.OFF
     val working = phase == Phase.STOPPING || phase == Phase.STARTING || updating
     val mode = cfg.modeOf(p)
@@ -220,7 +221,7 @@ private fun StatusControl(
 @Composable
 private fun SessionPanel(history: History, activity: () -> Unit) {
     val state by history.state.collectAsStateWithLifecycle()
-    if (!state.ready) {
+    if (!state.recordingReady) {
         if (state.error != null) Panel {
             Line("Activity unavailable", "Review activity storage", Icons.Outlined.WarningAmber, activity)
         } else DelayedProgress()

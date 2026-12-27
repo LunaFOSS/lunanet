@@ -63,7 +63,7 @@ internal fun Doc.rulePreview(rule: Doc, appNames: String, p: Doc): String {
         "direct", "lan" -> {
             val backup = tailBackupName(route, rule.text("fallback"))
             when {
-                p.optBoolean("noDirect") -> "This profile blocks $traffic because direct access is off."
+                p.optBoolean("noDirect") -> "This profile blocks $traffic because traffic outside the VPN is off."
                 backup != null && route == "lan" -> "Allow only local $traffic, with $backup as backup."
                 backup != null -> "Send $traffic directly when possible, otherwise via $backup."
                 route == "direct" -> "Send $traffic outside the VPN."

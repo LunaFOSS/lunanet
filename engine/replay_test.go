@@ -10,8 +10,12 @@ import (
 func previewPlan(t *testing.T, current, proposed profile, tails ...string) *replayPlan {
 	t.Helper()
 	// Use the real JSON boundary so comparisons never share a rule slice.
+	var links []simulationLink
+	for _, id := range tails {
+		links = append(links, simulationLink{ID: id, Kind: "tail"})
+	}
 	wire, err := json.Marshal(map[string]any{
-		"op": "beginReplay", "current": current, "proposed": proposed, "tails": tails,
+		"op": "beginReplay", "current": current, "proposed": proposed, "links": links, "proposedLinks": links,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,6 +166,68 @@ func TestReplayDNSAndTailscale(t *testing.T) {
 	}
 }
 
+func TestReplayFilterReplacementUsesEachVersionsOwnRules(t *testing.T) {
+	row := replaySample()
+	deny := filterList{Name: "Blocked addresses", Text: row.IP, Enabled: true}
+	blocked := profile{Route: "vpn", Lists: []filterList{deny}}
+	clear := profile{Route: "vpn", Lists: []filterList{}}
+	got := previewPlan(t, blocked, clear).compare(&row, true)
+	if !slices.Contains(got.Changes, "allowed") || got.Proposed["list"] != "" || got.Current["list"] != deny.Name {
+		t.Fatalf("an explicitly empty selection inherited the earlier list: %+v", got)
+	}
+	if !slices.Contains(previewPlan(t, clear, blocked).compare(&row, false).Changes, "blocked") {
+		t.Fatal("ignored a newly enabled list")
+	}
+}
+
+func TestReplayIndependentTailnetsAndServerSelection(t *testing.T) {
+	row := replaySample()
+	before := profile{Route: "group:Office", DNS: "tail", Fallback: "vpn"}
+	after := before
+	cmd, err := beginReplay(replaySetup{Current: &before, Proposed: &after, Links: []simulationLink{{ID: "tail", Kind: "tail"}}, ChangedRoutes: []string{"group:Office"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replays.Delete(cmd["id"])
+	saved, _ := replays.Load(cmd["id"])
+	plan := saved.(*replayPlan)
+	if got := plan.compare(&row, false); !slices.Equal(got.Changes, []string{"route"}) {
+		t.Fatalf("same route name hid a different server selection: %+v", got)
+	}
+	row.DNS, row.IP, row.DestPort, row.Domain = true, dnsV4.String(), 53, "service.example"
+	got := plan.compare(&row, true)
+	if !slices.Equal(got.Changes, []string{"dns"}) || got.Current["magicDNS"] != true || got.Proposed["magicDNS"] != false {
+		t.Fatalf("MagicDNS identity carried across versions: %+v", got)
+	}
+}
+
+func TestReplayEnablingAutomaticRoutesNeedsHistoricalEvidence(t *testing.T) {
+	row := replaySample()
+	row.IP, row.Reason = "192.168.1.10", "Default"
+	before := profile{Route: "direct", Enabled: []string{"home"}}
+	after := before
+	after.TailRoutes = true
+	plan := previewPlan(t, before, after, "home")
+	if got := plan.compare(&row, false); got.Unknown != unknownTail {
+		t.Fatalf("assumed private destination had no route: %+v", got)
+	}
+	row.Details = `{"policyTail":"home"}`
+	if got := plan.compare(&row, true); got.Proposed["route"] != "home" || !slices.Equal(got.Changes, []string{"route"}) {
+		t.Fatalf("lost recorded private route: %+v", got)
+	}
+	before = after
+	after.Enabled = []string{"home", "work"}
+	plan = previewPlan(t, before, after, "home", "work")
+	if got := plan.compare(&row, false); got.Unknown != unknownTail {
+		t.Fatalf("assumed no new overlap with another tailnet: %+v", got)
+	}
+	after.Rules = []rule{{Name: "Block reader", Enabled: true, Apps: row.App, Route: "block"}}
+	before.Rules = after.Rules
+	if got := previewPlan(t, before, after, "home", "work").compare(&row, true); got.Proposed["route"] != "block" {
+		t.Fatalf("missing map hid an unconditional block: %+v", got)
+	}
+}
+
 func TestReplayBackupAndCountry(t *testing.T) {
 	row := replaySample()
 	row.IP, row.Country = "8.8.8.8", "CA"
@@ -183,10 +249,10 @@ func TestReplayBackupAndCountry(t *testing.T) {
 }
 
 func TestReplaySessionsAndBadData(t *testing.T) {
-	if _, err := beginReplay(&profile{}, &profile{Rules: []rule{{Ports: "99999"}}}, nil); err == nil {
+	if _, err := beginReplay(replaySetup{Current: &profile{}, Proposed: &profile{Rules: []rule{{Ports: "99999"}}}}); err == nil {
 		t.Fatal("invalid draft accepted")
 	}
-	cmd, err := beginReplay(&profile{Route: "vpn"}, &profile{Route: "block"}, nil)
+	cmd, err := beginReplay(replaySetup{Current: &profile{Route: "vpn"}, Proposed: &profile{Route: "block"}})
 	if err != nil {
 		t.Fatal(err)
 	}

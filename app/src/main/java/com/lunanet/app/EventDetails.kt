@@ -21,7 +21,7 @@ internal fun timestamp(time: Long) = stamp.format(Instant.ofEpochMilli(time).atZ
 private fun Doc.duration(key: String) = if (has(key)) "${optLong(key)} ms" else ""
 
 @Composable
-internal fun NameEvidence(entry: HistoryEntry, info: Doc, appLabel: String, history: History, inspect: (String) -> Unit) {
+internal fun NameEvidence(entry: HistoryEntry, info: Doc, appLabel: String, history: ActivityRecords, inspect: (String) -> Unit) {
     val hint = info.text("dnsHint")
     val id = info.text("lookupId")
     val time = info.optLong("lookupTime")
@@ -47,8 +47,10 @@ internal fun NameEvidence(entry: HistoryEntry, info: Doc, appLabel: String, hist
         if (info.has("lookupExpires")) DetailField("Match expires", timestamp(info.optLong("lookupExpires")))
         if (id.isNotBlank()) {
             val state by history.state.collectAsStateWithLifecycle()
-            val linked by produceState<HistoryEntry?>(null, id, state.events) {
-                value = withContext(Dispatchers.Default) { state.events.firstOrNull { it.id == id && it.dns } }
+            val linked by key(id, state.ready, state.removalRevision, state.sessionStart) {
+                produceState<HistoryEntry?>(null) {
+                    value = withContext(Dispatchers.Default) { history.links.lookup(history.state.value.events, id) }
+                }
             }
             linked?.let { dns ->
                 HorizontalDivider()
@@ -59,13 +61,8 @@ internal fun NameEvidence(entry: HistoryEntry, info: Doc, appLabel: String, hist
 }
 
 @Composable
-internal fun ResolverDetails(entry: HistoryEntry, info: Doc, history: History) {
-    val how = when (info.text("dnsTransport")) {
-        "tls" -> "DNS over TLS"
-        "magic" -> "Tailscale MagicDNS"
-        "local" -> "Luna Net"
-        else -> info.text("dnsTransport").uppercase()
-    }
+internal fun ResolverDetails(info: Doc, capture: DetailCapture?) {
+    val how = dnsTransportLabel(info.text("dnsTransport"))
     val resolver = info.text("dnsResolver")
     val fields = listOf(
         "DNS server" to resolver, "Transport" to how, "Server port" to info.text("dnsPort"),
@@ -75,11 +72,22 @@ internal fun ResolverDetails(entry: HistoryEntry, info: Doc, history: History) {
         "Answer count" to info.text("dnsCount"), "Aliases" to info.values("dnsAliases").joinToString("\n"),
         "Address lifetimes (TTL)" to info.values("dnsRecords").joinToString("\n"),
     ).filter { it.second.isNotBlank() }
-    if (fields.isEmpty() && !entry.hasPayload) return
+    if (fields.isEmpty() && capture == null) return
     Disclosure("DNS records", joinFields(resolver, how)) {
         NetworkOwner(resolver, "DNS server country")
         fields.forEach { (name, value) -> DetailField(name, value) }
-        if (entry.hasPayload) TrafficInspection(entry, history)
+        val previous = info.rows("dnsPrevious")
+        if (previous.isNotEmpty()) {
+            Caption("Earlier DNS attempts")
+            previous.forEachIndexed { index, miss ->
+                val name = miss.name.ifEmpty { activityRouteLabel(miss.text("route")) }
+                val result = if (miss.text("result") == "TIMEOUT") "Timed out" else "Failed"
+                DetailField("${index + 1} · $name", joinFields(miss.text("server"), result, miss.duration("ms")))
+            }
+            val omitted = info.optInt("attempts") - previous.size - 1
+            if (omitted > 0) Caption("$omitted more attempts before the last server")
+        }
+        if (capture != null) TrafficInspection(capture)
     }
 }
 
@@ -97,7 +105,11 @@ private fun Doc.routeDescription(prefix: String): String {
 
 @Composable
 internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
-    if (info.length() == 0) return@with
+    val routeChoice = if (route == "direct" && status != "blocked") when (directReason(info)) {
+        DirectReason.RULE -> "Routing rule"
+        DirectReason.DEFAULT -> "Profile default"
+        else -> ""
+    } else ""
     // History may also show names learned after choosing the route.
     val checkedName = if (observed && info.text("websiteSource") == visibility) joinFields(domain, nameSource) else ""
     val routeType = when (info.text("kind")) {
@@ -111,7 +123,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     val selected = activityRouteLabel(connection)
     val requested = info.routeDescription("requested")
     val skipped = info.optBoolean("directSkipped")
-    val failedBackup = !backup && info.has("tailAttemptMs")
+    val failedBackup = !backup && (info.has("tailAttemptMs") || info.optBoolean("directBackupAttempt"))
     val backupLabel = when {
         failedBackup -> "Backup failed"
         backup -> "Backup used"
@@ -126,6 +138,14 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     }
     val fields = listOf(
         "Profile" to info.text("profile"),
+        "Global protection" to info.text("protection"),
+        "Disallowed route" to info.routeDescription("denied"),
+        "Backup restricted by" to info.text("protectedBackup"),
+        "Route chosen by" to routeChoice,
+        "App route at lookup" to info.routeDescription("app"),
+        "DNS choice" to joinFields(dnsSourceLabel(dnsSource(info)),
+            if (info.optBoolean("dnsFollowsApp")) "Via the app route" else ""),
+        "DNS retry" to if (dns && info.dnsAttempt() == DnsAttempt.RETRY) DnsAttempt.RETRY.title else "",
         "Wait for approval" to info.duration("approvalMs"),
         "Name at rule check" to checkedName,
         "DNS name also checked" to info.text("websiteDNS"),
@@ -148,6 +168,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         skipped -> "No local route"
         info.has("tailBackupReason") -> "No Tailscale backup"
         failedBackup || backup -> backupLabel
+        dns && info.dnsAttempt() == DnsAttempt.RETRY -> "DNS retry"
         else -> ""
     }
     Disclosure("Routing and firewall", summary) {
@@ -260,7 +281,7 @@ internal fun TechnicalDetails(entry: HistoryEntry, info: Doc, daily: Boolean) = 
     }
 }
 
-internal class DestinationSummary(entry: HistoryEntry, rows: List<HistoryEntry>) {
+internal class DestinationSummary(entry: HistoryEntry, rows: Iterable<HistoryEntry>) {
     val usage = TrafficSummary()
     val apps = mutableMapOf<String, TrafficSummary>()
     val names = mutableMapOf<String, Int>()
@@ -282,14 +303,14 @@ internal class DestinationSummary(entry: HistoryEntry, rows: List<HistoryEntry>)
 }
 
 @Composable
-internal fun RelatedSummary(entry: HistoryEntry, history: History, related: (HistoryField, String) -> Unit) {
+internal fun RelatedSummary(entry: HistoryEntry, history: ActivityRecords, related: (HistoryField, String) -> Unit) {
     val target = if (entry.dns) entry.domain else entry.ip
     if (target.isBlank()) return
     Section(if (entry.dns) "History for this name" else "History for this IP")
-    key(target) {
-        // Snapshot once when expanded. Avoid re-scanning all history on every live tick.
+    val state by history.state.collectAsStateWithLifecycle()
+    key(target, state.ready, state.removalRevision, state.sessionStart) {
         val summary by produceState<DestinationSummary?>(null, entry.id) {
-            value = withContext(Dispatchers.Default) { DestinationSummary(entry, history.state.value.events) }
+            value = withContext(Dispatchers.Default) { history.links.summary(entry, history.state.value.events) }
         }
         val stats = summary
         if (stats == null) LinearProgressIndicator(Modifier.fillMaxWidth())

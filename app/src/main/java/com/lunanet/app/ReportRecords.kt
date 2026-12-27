@@ -84,6 +84,7 @@ internal suspend fun HistoryQuery.reportRule(
 internal fun ReportRecords(
     context: ReportContext, subject: ReportSubject?, title: String, evidence: ReportEvidence?, close: () -> Unit,
 ) {
+    context.visit.HoldEvidence()
     SheetFrame(title, close) {
         if (evidence == null) DelayedProgress()
         else RecordList(context, subject, evidence)
@@ -92,16 +93,14 @@ internal fun ReportRecords(
 
 @Composable
 private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubject?, evidence: ReportEvidence) {
-    val snapshot = context.snapshot ?: return
+    if (context.snapshot == null) return
     val app = context.app
     val state by app.history.state.collectAsStateWithLifecycle()
-    val deleting by app.history.deletion.collectAsStateWithLifecycle()
     val retained = remember(state.removalRevision) { state.events }
     val entries by retainedSelection(evidence.events, retained)
     val labels = historyAppNames(entries).ifEmpty { context.labels }
     val query = remember(subject, evidence) { evidence.query?.let { subject?.scope(it) ?: it } }
     val details = remember { mutableStateListOf<HistoryVisit>() }
-    var related by rememberMenuState<HistoryQuery?>(null)
     var watch by rememberMenuState<SavedActivityView?>(null)
     var report by rememberMenuState<ReportSubject?>(null)
     var chooseTarget by rememberMenuState(false)
@@ -118,6 +117,7 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
     }
     val groups = query?.reportScope(labels).orEmpty()
     @Composable fun Actions() {
+        if (context.snapshot.partial) Caption("Partial results from the events available when the report opened.")
         Caption(joinFields(requestCount(entries.size), groups))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (query != null) TextButton({
@@ -149,8 +149,9 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
                 if (entries.isNotEmpty()) item { Actions() }
                 if (entries.isEmpty()) item { Caption("These events are no longer in History.") }
                 items(entries, key = { it.id }) { event ->
+                    val note = if (evidence.showRoute) remember(event) { event.routeNote() } else ""
                     HistoryRow(event, HistorySource.EVENTS, HistoryField.APP.display(event.app, labels), stacked,
-                        open.takeUnless { subject?.app == true }) { details.add(HistoryVisit(event.id, HistorySource.EVENTS)) }
+                        open.takeUnless { subject?.app == true }, note) { details.add(HistoryVisit(event.id, HistorySource.EVENTS)) }
                 }
             }
         }
@@ -158,6 +159,23 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
     watch?.let { ActivityAlertEditor(app, it, creating = true) { watch = null } }
     if (chooseTarget) RuleFromDestination(entries, targetQuery, options?.second.orEmpty(),
         { chooseTarget = false }, context.edit)
+    ReportDetailPages(context, details, open.takeUnless { subject?.app == true })
+    report?.let {
+        var period by remember(it) { mutableStateOf(HistoryQuery()) }
+        SubjectReport(context, it, period, { period = it }, { report = null })
+    }
+}
+
+@Composable
+internal fun ReportDetailPages(
+    context: ReportContext, details: MutableList<HistoryVisit>, openReport: ((ReportSubject) -> Unit)?,
+) {
+    val snapshot = context.snapshot ?: return
+    val app = context.app
+    val state by app.history.state.collectAsStateWithLifecycle()
+    val deleting by app.history.deletion.collectAsStateWithLifecycle()
+    var related by rememberMenuState<HistoryQuery?>(null)
+    var investigating by rememberMenuState(false)
     details.lastOrNull()?.let { visit ->
         val row = state.events.firstOrNull { it.id == visit.id }
         fun back() {
@@ -168,8 +186,9 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
             HistoryDetail(row, visit.source, app.history, context.profile, visit.sheet, ::back,
                 related = { field, value -> related = groupSelector(field, value) },
                 inspect = { details.add(HistoryVisit(it, HistorySource.EVENTS)) },
-                delete = if (deleting?.running == true) null else ({ context.delete(row.id) }),
-                report = open.takeUnless { subject?.app == true },
+                delete = if (!state.ready || deleting?.running == true) null else ({ context.delete(row.id) }),
+                report = openReport,
+                openLibrary = { investigating = true },
                 onRule = { context.edit(RuleDraft(it, row.copy(payload = null))) })
         }
     }
@@ -181,10 +200,7 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
         }
         ReportRecords(context, null, "Related activity", data) { related = null }
     }
-    report?.let {
-        var period by remember(it) { mutableStateOf(HistoryQuery()) }
-        SubjectReport(context, it, period, { period = it }, { report = null })
-    }
+    if (investigating) InvestigationsSheet(app.history, context.profile, context.edit) { investigating = false }
 }
 
 @Composable

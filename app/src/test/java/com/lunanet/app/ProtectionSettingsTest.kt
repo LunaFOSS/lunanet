@@ -19,6 +19,53 @@ import org.robolectric.annotation.GraphicsMode
 class ProtectionSettingsTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun settingsAuditOpensTheDirectReportAndBackRestoresEachLevel() {
+        ui.awaitText("Import VPN file")
+        fun back() = ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Stay protected").performScrollTo().performClick()
+        ui.onNodeWithText("Protection audit").performScrollTo().performClick()
+        ui.awaitText("No enabled profile rules")
+        ui.onNodeWithText("Outside the VPN").performScrollTo().performClick()
+        ui.awaitText("Attempts only")
+        ui.onNodeWithText("Attempts only").performClick().assertIsSelected()
+        back()
+        ui.onNodeWithText("Attempts only").assertDoesNotExist()
+        ui.onNodeWithText("Outside the VPN").assertIsDisplayed()
+        back()
+        ui.onNodeWithText("Outside the VPN").assertDoesNotExist()
+        ui.onNodeWithText("Protection audit").assertIsDisplayed()
+    }
+
+    @Test fun auditOpensTheMatchingRuleAndKeepsItsPlaceWhenProtectionChanges() {
+        ui.awaitText("Tools")
+        val app = ui.activity.application as NetApplication
+        val cfg = initial().change("uiScale" to "1.2", "theme" to "DARK").replace("connections", exampleServer())
+        val rule = newRule().change("name" to "Local library", "ips" to "192.0.2.4", "route" to "direct")
+        val p = cfg.profiles.single().toggleLink("vpn", true).change("route" to "vpn", "dnsFallback" to "direct")
+            .replace("rules", rule)
+        fun back() = ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.runOnIdle { app.settings.value = cfg.withProfile(p) }
+        ui.onNodeWithText("Tools").performClick()
+        ui.onNodeWithText("Protection audit").performScrollTo().performClick()
+        ui.awaitText("Rules that skip the VPN")
+        ui.onNodeWithText("Unknown · Start Luna Net to check").assertExists()
+        ui.onNodeWithText("DNS backup without VPN", substring = true).assertExists()
+        ui.preview("protection-audit", dialogWithText("Protection audit"))
+        ui.onNodeWithText("Rules that skip the VPN").performScrollTo().performClick()
+        ui.onNodeWithText("1. Local library").performClick()
+        ui.awaitText("Edit rule")
+        back()
+        ui.onNodeWithText("1. Local library").assertIsDisplayed()
+        back()
+        ui.onNodeWithText("Rules that skip the VPN").assertIsDisplayed()
+        ui.runOnIdle { app.settings.value = cfg.withProfile(p.change("noDirect" to true)) }
+        ui.awaitText("Backup without VPN blocked")
+        ui.awaitText("Rules that skip the VPN")
+        ui.onNodeWithText("Rules that skip the VPN").performScrollTo().performClick()
+        ui.onNodeWithText("This profile blocks traffic outside the VPN", substring = true).assertIsDisplayed()
+    }
+
     @Test fun androidProtectionRefreshesIndependentlyOfTheRunningProfilesBackup() {
         ui.awaitText("Import VPN file")
         val app = ui.activity.application as NetApplication

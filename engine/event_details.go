@@ -44,6 +44,9 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 	if name := r.conf.Profile.Name; name != "" {
 		info["profile"] = eventLabel(name)
 	}
+	if r.conf.RuleRevision > 0 {
+		info["ruleRevision"] = r.conf.RuleRevision
+	}
 	if p.Query && d.DNSRule != "" {
 		info["dnsRule"] = eventLabel(d.DNSRule)
 	}
@@ -62,7 +65,25 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 		}
 	}
 	saveRoute(route, "requested")
+	if d.Protection != "" {
+		info["protection"] = eventLabel(d.Protection)
+		info["restriction"] = eventLabel(d.Restriction)
+		if validID.MatchString(d.Restriction) {
+			info["requiredName"] = eventLabel(r.metadata(d.Restriction).Name)
+		}
+		saveRoute(d.deniedRoute, "denied")
+	}
+	if d.ProtectedBackup != "" {
+		info["protectedBackup"] = eventLabel(d.ProtectedBackup)
+	}
 	saveRoute(fallback, "fallback")
+	if p.Query && d.Route != route {
+		saveRoute(d.Route, "app")
+	}
+	// A matching rule may explicitly keep the profile's route.
+	if isDirect(d.Route) || isDirect(d.Fallback) {
+		info["routePinned"] = d.pinned
+	}
 	if d.directSkipped {
 		info["directSkipped"] = true
 	}
@@ -94,15 +115,18 @@ func eventLabel(name string) string {
 }
 
 func (e *event) noteAttempt(a attempt, start time.Time, err error) {
-	if !e.d.tailBackup {
+	if !isDirect(a.id) {
+		if e.d.tailBackup && a.alternate {
+			e.details["tailAttemptMs"] = time.Since(start).Milliseconds()
+		}
 		return
 	}
-	elapsed := time.Since(start).Milliseconds()
 	if a.alternate {
-		e.details["tailAttemptMs"] = elapsed
-		return
+		e.details["directBackupAttempt"] = true
 	}
-	e.details["directAttemptMs"] = elapsed
+	if e.d.tailBackup || err != nil {
+		e.details["directAttemptMs"] = time.Since(start).Milliseconds()
+	}
 	if err != nil {
 		e.details["directFailure"] = e.p.dialFailure(connection{ID: a.id}, err)
 	}

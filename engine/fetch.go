@@ -155,7 +155,7 @@ func (f downloadRoute) lookup(ctx context.Context, host string, kind dnsmessage.
 
 func (f downloadRoute) dial(ctx context.Context, host string, port uint16) (net.Conn, error) {
 	open := func(ip netip.Addr) (net.Conn, error) {
-		if !publicAddress(ip) || ctx.Err() != nil {
+		if !publicAddress(ip) || ctx.Err() != nil || !f.allowsTool(packet{IP: ip, Domain: host}, "") {
 			return nil, errEndpoint
 		}
 		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -281,12 +281,12 @@ func downloadText(resp *http.Response, publicIP bool) (string, error) {
 	return text, nil
 }
 
-func (r *router) fetch(id, url string, publicIP bool) (any, error) {
+func (r *router) fetch(id, url string) (any, error) {
 	f, err := r.downloadRoute(id)
 	if err != nil {
 		return nil, errors.New("Connection unavailable")
 	}
-	text, err := f.download(url, publicIP, &tls.Config{MinVersion: tls.VersionTLS12})
+	text, err := f.download(url, false, &tls.Config{MinVersion: tls.VersionTLS12})
 	if err != nil {
 		return nil, err
 	}

@@ -151,7 +151,7 @@ internal fun RulePriority(app: NetApplication, cfg: Doc, profile: Doc, rules: Li
                 "If routes or DNS servers conflict, the earlier choice wins.")
             Spacer(Modifier.height(8.dp))
             Caption("Under More options → Later rules, a rule can skip the rest, including blocks, when it matches or when a condition fails. " +
-                "Only the selected apps and destinations are affected.")
+                "Only the selected apps and destinations are affected. Global protections always apply.")
         }
     }) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {

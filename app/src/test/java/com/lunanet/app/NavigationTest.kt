@@ -318,7 +318,7 @@ internal class NavigationTest {
         ui.onNodeWithText("Tools").performClick()
         ui.preview("tools")
         ui.onNodeWithText("Check public IP").performClick()
-        ui.onNodeWithText("IP check website (https://…)").assertIsDisplayed()
+        ui.onNodeWithText("Custom IP website (optional)").assertIsDisplayed()
         back()
         ui.onNodeWithText("Test a rule").performClick()
         ui.onNodeWithText("DNS lookup").assertIsDisplayed()

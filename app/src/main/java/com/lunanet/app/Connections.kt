@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -62,10 +63,10 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     val query = filters.query
     val filter = filters.filter
     val exits = LocalExitLabels.current
-    var setting by remember(p.id) { mutableStateOf<NetworkSetting?>(null) }
+    var setting by retain(p.id) { mutableStateOf<NetworkSetting?>(null) }
     setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
     val connections = remember(cfg) { cfg.connections }
-    var add by remember(connections.size) { mutableStateOf(false) }
+    var add by retain(connections.size) { mutableStateOf(false) }
     if (connections.isEmpty() && (filters.searching || filter != ServerFilter.ALL)) {
         LaunchedEffect(Unit) {
             filters.reset()
@@ -75,7 +76,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     val folders = remember(cfg) { cfg.vpnGroupNames() }
     var deleting by remember { mutableStateOf("") }
     var rename by remember { mutableStateOf("") }
-    var manage by remember(p, cfg) { mutableStateOf("") }
+    var manage by retain(p, cfg) { mutableStateOf("") }
     val available = phase != Phase.STOPPING && phase != Phase.STARTING
     val ids = remember(p) { p.activeIds.toSet() }
     val first = p.awaitingMode()

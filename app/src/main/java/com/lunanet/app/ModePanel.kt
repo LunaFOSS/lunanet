@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -25,7 +26,7 @@ private fun ModeSelector(
     current: NetMode, custom: Boolean, preview: Boolean, blockOther: Boolean, cancel: (() -> Unit)?,
     customize: () -> Unit, select: (NetMode) -> Unit,
 ) {
-    var expanded by remember(current) { mutableStateOf(false) }
+    var expanded by retain(current) { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
     val accessory = {
         expanded = false
@@ -102,14 +103,14 @@ internal fun ModePanel(
     val missingVpn = mode.vpn && selectedVpn == null
     val missingTails = mode.tailscale && (networks.isEmpty() || networks.size != choice.tails.size)
     val restricted = mode == NetMode.FIREWALL && p.optBoolean("noDirect")
-    var picker by remember(p.id, cfg.connections.size) { mutableStateOf<NetMode?>(null) }
-    var help by remember(p.id, cfg.connections.size) { mutableStateOf(false) }
+    var picker by retain(p.id, cfg.connections.size) { mutableStateOf<NetMode?>(null) }
+    var help by retain(p.id, cfg.connections.size) { mutableStateOf(false) }
     val hasVpn = cfg.connections.any { it.isVpn }
     val hasTails = cfg.connections.any { it.isTail }
     val action = when {
         missingVpn -> if (hasVpn) "Choose VPN server" else "Import VPN file"
         missingTails -> if (hasTails) "Choose Tailscale network" else "Add Tailscale"
-        restricted -> "Review direct access"
+        restricted -> "Review traffic outside the VPN"
         live && mode == current.mode -> "Apply changes"
         live -> "Switch to ${mode.title}"
         mode == NetMode.VPN -> "Connect VPN"
@@ -170,7 +171,7 @@ internal fun ModePanel(
                 }
                 if (mode == NetMode.TAILSCALE) {
                     if (!missingTails) HorizontalDivider()
-                    if (p.optBoolean("noDirect")) Line("Other internet traffic", "Blocked by your direct access setting", Icons.Outlined.Block)
+                    if (p.optBoolean("noDirect")) Line("Other internet traffic", "Blocked by Extra protection", Icons.Outlined.Block)
                     else Pick("Other internet traffic", if (choice.blockOther) "block" else "direct",
                         mapOf("direct" to "Wi-Fi or mobile data outside Tailscale", "block" to "Block unless a rule allows it")) {
                         change(choice.copy(blockOther = it == "block"))
@@ -196,7 +197,7 @@ internal fun ModePanel(
             mode == NetMode.TAILSCALE && missingTails ->
                 Caption("Connect to your private devices.")
         }
-        if (restricted) RuleWarning("Direct access is blocked. Use a VPN or change Extra protection.")
+        if (restricted) RuleWarning("Traffic outside the VPN is blocked. Use a VPN or change Extra protection.")
         if (!live && mode.tailscale && networks.size == 1) {
             val network = networks.single()
             TextButton(onClick = { edit(network) }) { Text("Tailscale settings") }

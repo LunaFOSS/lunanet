@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
@@ -22,16 +23,16 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
     val registered by app.registered.collectAsStateWithLifecycle()
     val signInIssue by app.signInIssue.collectAsStateWithLifecycle()
     val waiting = enrolling == initial.id
-    var draft by remember(initial.id) { mutableStateOf(initial) }
+    var draft by retain(initial.id) { mutableStateOf(initial) }
     var delete by remember { mutableStateOf(false) }
     val fresh = existing == null
     val connected = phase != Phase.OFF
     val active = initial.id in p.activeIds
     val tail = initial.isTail
     val firstTail = fresh && cfg.connections.none { it.isTail }
-    var privateAccess by remember { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
+    var privateAccess by retain(p.id) { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
     val chooseInternet = fresh && p.awaitingMode() && !connected && forMode == null
-    var internet by remember { mutableStateOf(if (chooseInternet) "" else p.internet) }
+    var internet by retain(p.id) { mutableStateOf(if (chooseInternet) "" else p.internet) }
     val context = LocalContext.current
     var browser by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }

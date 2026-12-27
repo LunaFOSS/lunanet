@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,11 +31,15 @@ internal fun HistoryScreen(
     onRule: (RuleDraft) -> Unit,
 ) {
     val state by history.state.collectAsStateWithLifecycle()
+    val library by history.investigations.library.collectAsStateWithLifecycle()
     val deletion by history.deletion.collectAsStateWithLifecycle()
-    val busy = deletion?.running == true
+    val busy = deletion?.running == true || !state.ready
     val source = navigation.source
-    var settings by remember { mutableStateOf(false) }
+    var settings by rememberMenuState(false)
+    var investigating by rememberMenuState(false)
+    var bookmarking by remember { mutableStateOf<List<HistoryEntry>?>(null) }
     var exporting by remember { mutableStateOf<List<HistoryEntry>?>(null) }
+    var searching by remember { mutableStateOf<List<HistoryEntry>?>(null) }
     var browsing by remember { mutableStateOf<List<HistoryEntry>?>(null) }
     val daily = source == HistorySource.DAILY
     val path = navigation.path
@@ -89,6 +94,10 @@ internal fun HistoryScreen(
             view.editor = null
         }
     }
+    searching?.let { selected ->
+        val records by retainedSelection(selected, state.events)
+        CaptureSearch(records, history) { searching = null }
+    }
     browsing?.let { selected ->
         val records by retainedSelection(selected, rows, httpOnly = true)
         if (records.isEmpty()) Sheet("HTTP requests", { browsing = null }) {
@@ -98,7 +107,7 @@ internal fun HistoryScreen(
     val result by activityResults(query, source, rows, labels, sessionStart, trackers)
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        ActivityTabs(source, state.events.isNotEmpty(), select = { navigation.source = it }) {
+        ActivityTabs(source, state.events.isNotEmpty(), select = { navigation.source = it }, investigations = { investigating = true }) {
             reports = ReportRequest(null, query.reportPeriod(daily), labels)
         }
         if (!settings) deletion?.let { result ->
@@ -119,15 +128,16 @@ internal fun HistoryScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (!daily) RecordingStatus(app.captureFiles)
-                        if (!daily && running && state.ready) SessionTotals(history, view, saving, openSettings)
+                        if (!daily && running && state.recordingReady) SessionTotals(history, view, saving, openSettings)
                         if (state.unsupportedVersion) {
                             Line("Activity settings", icon = Icons.Outlined.Settings, onClick = openSettings)
                         } else if (!state.ready) {
-                            if (state.error == null) DelayedProgress()
+                            if (state.error == null) HistoryProgress(state)
                         } else if (noRecords && !running) {
                             Panel {
                                 val title = if (daily) "No data usage yet" else "No activity yet"
-                                val hint = "Start Luna Net to monitor traffic."
+                                val hint = if (state.options.persistent) "Start Luna Net to monitor traffic."
+                                    else "Session-only activity clears when Luna Net stops. Turn on Save new activity to keep it."
                                 if (stacked) {
                                     Line(title, hint)
                                     FilledTonalButton(onClick = onHome, modifier = Modifier.fillMaxWidth()) { Text("Go to Home") }
@@ -137,7 +147,7 @@ internal fun HistoryScreen(
                             }
                         }
                         if (state.ready && !controls) {
-                            Line("Saved views", icon = Icons.Outlined.Bookmarks, onClick = openSaved)
+                            Line("Saved views", icon = Icons.AutoMirrored.Outlined.ViewList, onClick = openSaved)
                             PinnedViews(saved, view, navigation)
                             Line("Activity settings", saving, Icons.Outlined.Settings, onClick = openSettings)
                         }
@@ -151,6 +161,8 @@ internal fun HistoryScreen(
                     val matching = shown?.matching.orEmpty()
                     val browse: (() -> Unit)? = if (!daily && shown?.hasHttp == true)
                         ({ browsing = matching.filter { it.canInspectHttp } }) else null
+                    val searchCapture: (() -> Unit)? = if (!daily && state.ready && shown?.hasPayload == true)
+                        ({ searching = matching.filter { it.hasPayload } }) else null
                     val results = shown?.takeIf { it.matching.isNotEmpty() || it.groups.isNotEmpty() }
                     val trackers: (() -> Unit)? = if (daily || query.opensServices) null else ({
                         path.add(HistoryView(query.trackersByApp()))
@@ -158,14 +170,16 @@ internal fun HistoryScreen(
                     val map: (() -> Unit)? = if (daily || query.group == HistoryField.COUNTRY) null else ({
                         path.add(HistoryView(query.copy(group = HistoryField.COUNTRY, order = HistoryOrder.BYTES)))
                     })
-                    HistoryControls(source, running, view, labels, results, trackers, map, browse, export,
+                    HistoryControls(source, running, view, labels, results, trackers, map, browse, searchCapture, export,
                         openSettings.takeIf { state.ready && (!running || daily) },
                         delete = if (busy) null else ({ ids -> deleting = source to ids }),
                         saved = saved, showSaved = openSaved, navigation = navigation,
+                        bookmark = if (daily || busy || matching.isEmpty()) null else ({ bookmarking = matching }),
                         alerts = if (saved.any { it.alert != null }) ({ showAlerts = true }) else null)
                     if (!noRecords && daily && !view.filtering) UsageNetworks(query, view::change)
-                    if (shown != null && results == null && (!noRecords || query != source.defaultQuery)) {
-                        Text(if (query.appGroup?.available == false) "Choose an available app group"
+                    if (state.ready && shown != null && results == null && (!noRecords || query != source.defaultQuery)) {
+                        Text(if (sessionStart == 0L && query.period == HistoryPeriod.SESSION) "No current session"
+                        else if (query.appGroup?.available == false) "Choose an available app group"
                         else if (HistoryFilter.ACTIVE in query.filters && query.filters.size == 1 &&
                             query.exact.isEmpty() && query.selectedApps.isEmpty() && query.selectedCategories.isEmpty() && query.selectedCountries.isEmpty() &&
                             query.dnsResponses.isEmpty() && query.search.isEmpty()) "No active connections" else "No matches",
@@ -175,7 +189,8 @@ internal fun HistoryScreen(
                 }
                 if (shown != null && query.group == HistoryField.ROW) {
                     items(shown.matching, key = { it.id }) { entry ->
-                        HistoryRow(entry, source, HistoryField.APP.display(entry.app, labels), stacked, openReport) {
+                        HistoryRow(entry, source, HistoryField.APP.display(entry.app, labels), stacked, openReport,
+                            bookmarked = !daily && entry.id in library.bookmarks) {
                             details.add(HistoryVisit(entry.id, source))
                         }
                     }
@@ -216,6 +231,7 @@ internal fun HistoryScreen(
             HistoryDetail(
                 entry = row, source = visit.source, history = history, visit = visit.sheet, close = ::close, profile = profile,
                 report = openReport,
+                openLibrary = { investigating = true },
                 inspect = { details.add(HistoryVisit(it, visit.source)) },
                 related = { field, value ->
                     navigation.openQuery(visit.source, HistoryQuery(exact = mapOf(field to value)))
@@ -228,6 +244,11 @@ internal fun HistoryScreen(
     reports?.let { request ->
         NetworkReports(app, request, state, profile, trackers, onRule,
             { deleting = HistorySource.EVENTS to setOf(it) }) { reports = null }
+    }
+    if (investigating) InvestigationsSheet(history, profile, onRule) { investigating = false }
+    bookmarking?.let { selection ->
+        val records by retainedSelection(selection, state.events)
+        SaveToInvestigation(records, history) { bookmarking = null }
     }
     deleting?.let { (deletionSource, ids) ->
         val title = when {
@@ -245,18 +266,49 @@ internal fun HistoryScreen(
 }
 
 @Composable
+internal fun HistoryProgress(state: HistoryState) {
+    val (read, total, finishing) = state.progress
+    when {
+        !state.restoring -> DelayedProgress()
+        finishing -> {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Caption("Checking unfinished captures and applying cleanup limits…")
+        }
+        total != null && total > 0 -> {
+            LinearProgressIndicator(progress = { (read.toFloat() / total).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth())
+            Caption("Loading older activity · %,d of %,d records".format(read, total))
+        }
+        else -> {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Caption("Loading older activity…")
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun ActivityTabs(source: HistorySource, hasEvents: Boolean, select: (HistorySource) -> Unit, reports: () -> Unit) {
+private fun ActivityTabs(source: HistorySource, hasEvents: Boolean, select: (HistorySource) -> Unit,
+    investigations: () -> Unit, reports: () -> Unit) {
     BoxWithConstraints(Modifier.widthIn(max = pageWidth()).fillMaxWidth()) {
-        val compact = maxWidth < 348.dp * LocalDensity.current.fontScale
+        val scale = LocalDensity.current.fontScale
+        val compact = maxWidth < 348.dp * scale + 48.dp
+        val showBookmarkLabel = maxWidth >= 524.dp * scale
         Row(verticalAlignment = Alignment.CenterVertically) {
             SecondaryTabRow(selectedTabIndex = source.ordinal, modifier = Modifier.weight(1f)) {
                 for (page in HistorySource.entries) {
                     Tab(selected = page == source, onClick = { select(page) }, text = { Text(page.title) })
                 }
             }
+            VerticalDivider(Modifier.height(24.dp))
+            if (showBookmarkLabel) {
+                TextButton(onClick = investigations) {
+                    Icon(Icons.Outlined.Bookmarks, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Bookmarks")
+                }
+            } else CompactAction("Bookmarks", Icons.Outlined.Bookmarks, onClick = investigations)
             if (hasEvents) {
-                VerticalDivider(Modifier.height(24.dp))
                 if (compact) CompactAction("Network reports", Icons.Outlined.Assessment, onClick = reports)
                 else TextButton(onClick = reports, modifier = Modifier.padding(horizontal = 8.dp)) {
                     Icon(Icons.Outlined.Assessment, "Network reports", Modifier.size(18.dp))

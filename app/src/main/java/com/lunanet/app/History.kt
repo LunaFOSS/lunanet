@@ -3,6 +3,7 @@ package com.lunanet.app
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import java.time.ZoneId
 
@@ -21,11 +22,15 @@ internal class HistoryDeletion(
 
 internal class History(private val store: HistoryStore, private val alerts: ActivityAlerts? = null,
     private val release: ((String) -> InstalledRelease?)? = null,
-    private val applyCapture: () -> Unit = {}) {
+    private val reader: CoroutineDispatcher = Dispatchers.IO,
+    archive: (() -> HistoryStore)? = null,
+    private val applyCapture: () -> Unit = {}) : ActivityRecords {
+    override val investigations by lazy { Investigations(this, requireNotNull(archive)) }
+    override val links = ActivityLinks()
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mutableState = MutableStateFlow(HistoryState())
-    val state: StateFlow<HistoryState> = mutableState
+    override val state: StateFlow<HistoryState> = mutableState
     private val mutableTotals = MutableStateFlow(TrafficTotals())
     val totals: StateFlow<TrafficTotals> = mutableTotals
     private val mutableDeletion = MutableStateFlow<HistoryDeletion?>(null)
@@ -33,6 +38,7 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
     private fun monitoring() = if (alerts?.hasViews == true) ActivityChanges() else null
     private var needsBaseline = true
     private var book = HistoryBook()
+    private var progress = RestoreProgress()
     @Volatile private var loaded = false
     private var error: String? = null
     private var unsupportedVersion = false
@@ -40,15 +46,30 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
     init {
         scope.launch {
             try {
-                book = HistoryBook(store.open(), store, monitoring())
+                val start = store.prepare()
+                book = HistoryBook(HistoryState(options = start.options), store, monitoring())
                 loaded = true
+                if (start.through > 0) book.beginRestore()
+                publish()
                 applyCapture()
-                cleanUp()
+                if (book.restoring) {
+                    restore(start.through)
+                    book.finishRestore()
+                    // Cleanup can rewrite archived captures. Keep those IDs
+                    // out of the live poll used to seed alerts.
+                    val live = book.changes
+                    book.changes = null
+                    cleanUp()
+                    book.changes = live
+                }
             } catch (_: UnsupportedHistoryVersion) {
                 unsupportedVersion = true
                 error = "This version of Luna Net can’t read your saved history. Clear history in Activity settings to resume recording."
+            } catch (_: CancellationException) {
+                return@launch
             } catch (_: Exception) {
-                error = "Couldn’t open activity storage. Unlock your phone and reopen Luna Net."
+                if (loaded) stopRecording()
+                error = error ?: "Couldn’t open activity storage. Unlock your phone and reopen Luna Net."
             }
             publish()
             while (isActive) {
@@ -57,6 +78,49 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
                 publish()
             }
         }
+    }
+
+    private suspend fun restore(through: Long) {
+        // Read and decrypt outside the writer. The upper bound never moves,
+        // even if the service starts, stops or changes recording mode.
+        var publishedAt = 0L
+        suspend fun nextPage(cursor: Long, usage: Boolean): Long {
+            if (cursor <= 0) return 0
+            val first = cursor == through
+            val limit = if (first) 64 else 256
+            val rows = withContext(reader) { store.page(cursor, usage, limit) }
+            check(loaded)
+            if (rows.isEmpty()) return 0
+            val read = book.restore(rows, usage, System.currentTimeMillis(), ZoneId.systemDefault())
+            progress = progress.copy(read = progress.read + read)
+            val now = System.nanoTime()
+            val last = rows.size < limit
+            if (first || last || now - publishedAt >= 500_000_000L) {
+                publish()
+                publishedAt = now
+            }
+            return if (last) 0 else rows.last().diskId - 1
+        }
+        // A long usage archive shouldn't hold the first History screen behind it.
+        var usage = through
+        var events = through
+        while (usage > 0 || events > 0) {
+            usage = nextPage(usage, usage = true)
+            events = nextPage(events, usage = false)
+            if (progress.total == null && (usage > 0 || events > 0)) {
+                val remaining = withContext(reader) { store.remaining(usage, events) }
+                check(loaded)
+                // A daily total found while reading events can now also fall
+                // in the unread part of the usage index.
+                val overlap = state.value.daily.count { it.diskId in 1..usage }
+                progress = progress.copy(total = progress.read + remaining - overlap)
+                publish()
+            }
+        }
+        progress = progress.copy(finishing = true)
+        publish()
+        withContext(reader) { store.removeAbandoned(through) }
+        check(loaded)
     }
 
     fun refreshAlerts() {
@@ -70,19 +134,31 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
     }
 
     private fun publish(reset: Boolean = false) {
-        mutableState.value = book.snapshot().copy(ready = loaded, error = error, unsupportedVersion = unsupportedVersion)
+        mutableState.value = book.snapshot().copy(ready = loaded && !book.restoring, restoring = loaded && book.restoring,
+            progress = if (book.restoring) progress else RestoreProgress(),
+            error = error, unsupportedVersion = unsupportedVersion)
         mutableTotals.value = book.totals
-        if (alerts == null || !loaded) return
+        if (alerts == null || !loaded || book.restoring) return
         val changes = book.changes
         if (needsBaseline || reset || changes == null) {
             if (!needsBaseline && !reset && !alerts.hasViews) return
-            needsBaseline = !alerts.submit(mutableState.value, emptyList(), emptySet(), true)
+            // Seed from the complete archive. Only IDs received from live polls
+            // during restoration are new activity for the alert evaluator.
+            val live = if (needsBaseline) changes?.updated?.mapNotNull(book::find).orEmpty() else emptyList()
+            needsBaseline = !alerts.submit(mutableState.value, live, emptySet(), true)
             book.changes = monitoring()
         } else {
             needsBaseline = !alerts.submit(mutableState.value, changes.updated.mapNotNull(book::find), changes.removed, false)
             changes.updated.clear()
             changes.removed.clear()
         }
+    }
+
+    // A failed page can leave uncommitted mutations in the in-memory ledger.
+    // Keep the prepared store attached so stopping still drops temporary keys.
+    private fun stopRecording() {
+        loaded = false
+        book = HistoryBook(HistoryState(book.options, sessionStart = book.sessionStart), store)
     }
 
     private fun transaction(cleaning: Boolean = false, block: () -> Unit): Boolean {
@@ -92,16 +168,17 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
             return true
         } catch (_: Exception) {
             try {
+                check(!book.restoring)
                 needsBaseline = true
                 book = book.reload(store.readRows(book.options))
-            } catch (_: Exception) { loaded = false }
+            } catch (_: Exception) { stopRecording() }
             if (!cleaning || !loaded) error = "Some activity couldn’t be saved. Check free space on your phone."
             return false
         }
     }
 
     private fun cleanUp() {
-        if (book.sessionStart != 0L || book.hasRecords) transaction {
+        if (!book.restoring && (book.sessionStart != 0L || book.hasRecords)) transaction {
             book.trim(System.currentTimeMillis(), ZoneId.systemDefault())
         }
     }
@@ -150,7 +227,7 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
         store.appendChunk(id, part, index, data)
     }
 
-    suspend fun captureParts(row: HistoryEntry): CaptureParts? =
+    override suspend fun captureParts(row: HistoryEntry): CaptureParts? =
         row.payload?.let { CaptureParts.inline(it) } ?: partsFor(row.id)
 
     private suspend fun partsFor(id: String): CaptureParts? = withContext(dispatcher) {
@@ -173,13 +250,13 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
         } catch (_: Exception) { null }
     }
 
-    suspend fun loadPayload(id: String, limit: Int = HTTP_PREVIEW_BYTES): CapturedBytes? = withContext(Dispatchers.Default) {
+    override suspend fun loadPayload(id: String, limit: Int): CapturedBytes? = withContext(Dispatchers.Default) {
         partsFor(id)?.inspection(limit)
     }
 
     suspend fun endSession() = withContext(dispatcher + NonCancellable) {
         try {
-            if (loaded) book.reset() else book.sessionStart = 0
+            book.reset()
         } catch (_: Exception) {
             error = "Couldn’t remove the encrypted temporary file."
         }
@@ -281,6 +358,7 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
         mutableDeletion.value = HistoryDeletion(all, HistoryDeletion.Stage.RUNNING, change, capturesOnly)
         scope.launch {
             val stage = try {
+                state.first { !it.restoring }
                 action()
                 HistoryDeletion.Stage.SUCCEEDED
             } catch (e: CancellationException) {

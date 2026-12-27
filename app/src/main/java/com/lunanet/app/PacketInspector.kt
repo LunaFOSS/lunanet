@@ -8,19 +8,21 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.retain.retainManagedRetainedValuesStore
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PacketDetails(entry: HistoryEntry, info: Doc, history: History) {
+internal fun PacketDetails(entry: HistoryEntry, info: Doc, history: ActivityRecords) {
     val sent = info.optLong("packetsSent")
     val received = info.optLong("packetsReceived")
     val saved = info.optLong("packetsCaptured")
     val limited = info.optBoolean("packetsTruncated")
     val incomplete = info.optBoolean("captureFailed") || limited && info.optInt("limitKiB") == UNLIMITED_CAPTURE
-    var open by remember { mutableStateOf(false) }
+    var open by rememberMenuState(false)
     Disclosure("Packets", "$sent sent  ·  $received received") {
         Panel {
             DetailField("Sent", "$sent  ·  ${trafficBytes(info.optLong("packetBytesSent"))}")
@@ -41,17 +43,20 @@ internal fun PacketDetails(entry: HistoryEntry, info: Doc, history: History) {
             } else if (limited || incomplete) DetailField("Saved", summary)
         }
     }
-    if (open && entry.hasPackets) SheetFrame("Packet timeline", { open = false }) {
-        var loading by remember { mutableStateOf(true) }
-        val source by produceState<CaptureParts?>(null) {
-            value = history.captureParts(entry)
-            loading = false
-        }
-        val capture = source
-        when {
-            loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            capture == null -> Box(Modifier.padding(horizontal = 18.dp)) { Caption("Saved packets unavailable") }
-            else -> PacketTimeline(capture, entry.ip)
+    if (open && entry.hasPackets) PacketSheet(entry, rememberPacketRead(entry, history)) { open = false }
+}
+
+@Composable
+internal fun rememberPacketRead(entry: HistoryEntry, history: ActivityRecords): DetailRead<CaptureParts> {
+    val scope = rememberCoroutineScope()
+    return remember(history, entry.id, entry.time) { DetailRead(scope) { history.captureParts(entry) } }
+}
+
+@Composable
+internal fun PacketSheet(entry: HistoryEntry, read: DetailRead<CaptureParts>, close: () -> Unit) {
+    SheetFrame("Packet timeline", close) {
+        read.Display { source ->
+            PacketTimeline(source, entry.ip, entry.protocol == "tcp", entry.limitedPackets, entry)
         }
     }
 }
@@ -66,12 +71,19 @@ private class PacketPage(
 )
 
 @Composable
-internal fun ColumnScope.PacketTimeline(source: CaptureParts, ip: String) {
+internal fun ColumnScope.PacketTimeline(
+    source: CaptureParts, ip: String, tcp: Boolean = false, limited: Boolean = false, httpEntry: HistoryEntry? = null,
+) {
     val count = source.count("pcap")
-    var page by remember(source) { mutableStateOf(PacketPage()) }
+    var page by retain { mutableStateOf(PacketPage()) }
+    var analyzing by rememberMenuState(false)
+    var following by rememberMenuState(false)
+    if (analyzing) TcpAnalysisSheet(source, ip, limited, httpEntry) { analyzing = false }
+    if (following) TcpStreamSheet(source, ip, limited, httpEntry = httpEntry) { following = false }
     val current = page
-    key(source, current) {
-        val trace by produceState<Pair<ByteArray, List<PacketSlice>>?>(null) {
+    key(current) {
+        val list = retainManagedRetainedValuesStore()
+        val trace by produceState<Pair<ByteArray, List<PacketSlice>>?>(null, source) {
             value = withContext(Dispatchers.Default) {
                 val bytes = source.read("pcap", current.index) ?: ByteArray(0)
                 bytes to parsePackets(bytes)
@@ -103,10 +115,14 @@ internal fun ColumnScope.PacketTimeline(source: CaptureParts, ip: String) {
                     source.packetCount > 0 -> "${source.packetCount} saved"
                     else -> "${packets.size} on this page"
                 }
-                Box(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
                     Caption("$saved · Time since first packet")
+                    if (tcp) FlowRow {
+                        TextButton(onClick = { following = true }) { Text("Follow TCP stream") }
+                        TextButton(onClick = { analyzing = true }) { Text("TCP analysis") }
+                    }
                 }
-                PacketList(data.first, packets, ip, first, before)
+                list.Visit { PacketList(data.first, packets, ip, first, before, source.takeIf { tcp }, limited, httpEntry) }
             }
         }
     }
@@ -115,44 +131,80 @@ internal fun ColumnScope.PacketTimeline(source: CaptureParts, ip: String) {
 @Composable
 private fun ColumnScope.PacketList(
     data: ByteArray, packets: List<PacketSlice>, ip: String, first: Long, before: Long,
+    source: CaptureParts?, limited: Boolean, httpEntry: HistoryEntry?,
 ) {
-    var selected by remember { mutableStateOf<Int?>(null) }
+    var selected by rememberMenuState<Int?>(null)
+    val peerPort = LocalFileFlow.current?.entry?.destPort
     SheetList {
         itemsIndexed(packets) { i, slice ->
-            val packet = remember(slice) { PacketInfo(data, slice, ip) }
+            val packet = remember(slice) { PacketInfo(data, slice, ip, peerPort) }
+            val received = remember(packet) { packet.received }
             Line("#${before + i + 1}   ${packet.summary}",
-                "${(slice.micros - first) / 1000.0} ms  ·  ${slice.size} bytes", onClick = { selected = i },
+                "${packetOffset(slice.micros, first)}  ·  ${slice.size} bytes", onClick = { selected = i },
                 leading = {
-                    Icon(if (packet.received) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
-                        packet.direction, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(if (received) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
+                        if (received) "Received" else "Sent", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                 })
             HorizontalDivider()
         }
     }
-    selected?.let { index ->
+    selected?.takeIf { it in packets.indices }?.let { index ->
         val slice = packets[index]
-        val p = remember(index) { PacketInfo(data, slice, ip) }
-        Sheet("Packet ${before + index + 1}", { selected = null }) {
-            Panel {
-                DetailField("Direction", p.direction)
-                DetailField("Time", timestamp(slice.micros / 1000))
-                DetailField("Offset", "${slice.micros - first} µs")
-                DetailField("Source", joinFields(p.from.hostAddress.orEmpty(), if (p.srcPort > 0) "Port ${p.srcPort}" else ""))
-                DetailField("Destination", joinFields(p.to.hostAddress.orEmpty(), if (p.dstPort > 0) "Port ${p.dstPort}" else ""))
-                DetailField("Length", "${slice.size} bytes")
-                p.dataBytes?.let { DetailField("Payload", "$it bytes") }
-                DetailField(if (p.version == 6) "Hop limit" else "Time to live", p.ttl.toString())
-                DetailField(if (p.version == 6) "Flow label" else "IP identifier", p.id.toString())
-                if (p.sequence != null) {
-                    DetailField("TCP flags", p.summary)
-                    DetailField("Sequence", p.sequence.toString())
-                    p.ack?.let { DetailField("Acknowledgment", it.toString()) }
-                    DetailField("Window", p.window.toString())
-                }
-            }
-            Section("Packet bytes")
-            val bytes = remember(index) { data.copyOfRange(slice.offset, slice.offset + slice.size) }
-            HexBytes(bytes)
+        val p = remember(index) { PacketInfo(data, slice, ip, peerPort) }
+        val number = before + index + 1
+        Sheet("Packet $number", { selected = null }) {
+            CapturedPacket(p, first, number, source, ip, limited, httpEntry)
         }
     }
+}
+
+@Composable
+internal fun CapturedPacket(
+    p: PacketInfo, first: Long, number: Long, source: CaptureParts?, ip: String, limited: Boolean, httpEntry: HistoryEntry?,
+) {
+    if (source == null || !p.tcp || p.more || p.flags and 4 != 0 || (p.dataBytes ?: 0) == 0) {
+        PacketContent(p, first)
+        return
+    }
+    var following by rememberMenuState(false)
+    PacketContent(p, first) { following = true }
+    if (following) TcpStreamSheet(source, ip, limited, packet = number, httpEntry = httpEntry) { following = false }
+}
+
+@Composable
+internal fun PacketContent(p: PacketInfo, first: Long, initialRange: IntRange? = null, follow: (() -> Unit)? = null) {
+    val slice = p.slice
+    PageColumns(first = {
+        Panel {
+            DetailField("Direction", p.direction)
+            val timed = packetTimeKnown(slice.micros)
+            DetailField("Time", if (timed) timestamp(slice.micros / 1000) else "Unavailable")
+            if (timed && packetTimeKnown(first)) DetailField("Offset", "${slice.micros - first} µs")
+            if (p.ipSize > slice.size) DetailField("IP length", "${p.ipSize} bytes · Truncated")
+            DetailField("Source", joinFields(p.from.hostAddress.orEmpty(), if (p.srcPort > 0) "Port ${p.srcPort}" else ""))
+            DetailField("Destination", joinFields(p.to.hostAddress.orEmpty(), if (p.dstPort > 0) "Port ${p.dstPort}" else ""))
+            DetailField("Length", "${slice.size} bytes")
+            p.dataBytes?.let { DetailField("Payload", "$it bytes") }
+            if (follow != null) TextButton(onClick = follow) { Text("Show in TCP stream") }
+            DetailField(if (p.version == 6) "Hop limit" else "Time to live", p.ttl.toString())
+            DetailField(if (p.version == 6) "Flow label" else "IP identifier", p.id.toString())
+            if (p.sequence != null) {
+                DetailField("TCP flags", p.summary)
+                DetailField("Sequence", p.sequence.toString())
+                p.ack?.let { DetailField("Acknowledgment", it.toString()) }
+                DetailField("Window", p.window.toString())
+            }
+        }
+    }, second = {
+        Section("Packet bytes")
+        val viewer = retainManagedRetainedValuesStore()
+        val decoded by produceState<Pair<ByteArray, List<PacketField>>?>(null, p) {
+            value = withContext(Dispatchers.Default) {
+                val bytes = ByteArray(slice.size).also { p.bytes(0, slice.size).get(it) }
+                bytes to p.fields()
+            }
+        }
+        decoded?.let { (bytes, fields) -> viewer.Visit { HexBytes(bytes, fields = fields, initialRange = initialRange) } }
+            ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+    })
 }

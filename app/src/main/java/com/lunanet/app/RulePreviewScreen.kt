@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.time.LocalTime
 import java.time.ZoneId
 
 private const val SINGLE_EVENT = "event"
@@ -22,11 +23,15 @@ private val periods = listOf(HistoryPeriod.FIVE_MINUTES, HistoryPeriod.HOUR, His
 private enum class Impact(val title: String, val code: String = "") {
     CHANGED("Changed events"),
     BLOCKED("Newly blocked", "blocked"),
+    FAILED("Newly unavailable", "failed"),
     ALLOWED("Newly allowed", "allowed"),
     ROUTE("Route changes", "route"),
     DNS("DNS changes", "dns"),
-    DIRECT("New direct access", "direct"),
+    DIRECT("New traffic outside the VPN", "direct"),
     RULES("Rule changes", "rules"),
+    MET("Meets expectation"),
+    MISS("Unexpected result"),
+    UNCERTAIN("Expectation uncertain"),
     UNKNOWN("Unknown"),
     SAME("Unchanged"),
     ALL("All events");
@@ -34,6 +39,9 @@ private enum class Impact(val title: String, val code: String = "") {
     fun includes(row: RulePreviewRow): Boolean = when {
         this == ALL -> true
         !row.unknown.isNullOrBlank() -> this == UNKNOWN
+        this == MET -> row.expectation == "met"
+        this == MISS -> row.expectation == "miss"
+        this == UNCERTAIN -> row.expectation == "unknown"
         this == CHANGED -> row.changes.isNotEmpty()
         this == SAME -> row.changes.isEmpty()
         else -> code in row.changes
@@ -52,9 +60,33 @@ private class PreviewSummary(val rows: List<RulePreviewRow>) {
 }
 
 private class PreviewSession(
-    val cfg: Doc, val plan: RulePreviewPlan, val events: List<HistoryEntry>, val source: HistoryEntry?,
+    val plan: RulePreviewPlan, val events: List<HistoryEntry>, val source: HistoryEntry?, val configuration: Boolean,
     val now: Long = System.currentTimeMillis(), val zone: ZoneId = ZoneId.systemDefault(),
 )
+
+// Freeze both automatic choices at the same instant. Historical events
+// have the inputs for rules, but not every input for profile switching.
+private class PreviewProfiles(before: Doc, after: Doc, profileId: String?, environment: Doc) {
+    val left = before.profiles.associateBy { it.id }
+    val right = after.profiles.associateBy { it.id }
+    val fixed = profileId != null && profileId in left && profileId in right
+    private val now = LocalTime.now()
+    var current by mutableStateOf(left[profileId] ?: before.profile(environment, now))
+    var proposed by mutableStateOf(right[profileId] ?: after.profile(environment, now))
+}
+
+@Composable
+internal fun ConfigurationImpactButton(app: NetApplication, before: Doc, after: Doc, profileId: String? = null) {
+    var selection by remember(before, after, profileId) { mutableStateOf<PreviewProfiles?>(null) }
+    TextButton(onClick = { selection = PreviewProfiles(before, after, profileId, app.environment.value) }) {
+        Icon(Icons.Outlined.History, null, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Preview traffic")
+    }
+    selection?.let { profiles ->
+        RulePreviewSheet(app, before, profiles.current, null, { after }, profiles) { selection = null }
+    }
+}
 
 @Composable
 internal fun RulePreviewButton(
@@ -74,13 +106,21 @@ internal fun RulePreviewButton(
 }
 
 @Composable
+internal fun FailureHistory(app: NetApplication, cfg: Doc, profile: Doc, scenario: FailureScenario, close: () -> Unit) {
+    RulePreviewSheet(app, cfg, profile, null, { it }, test = scenario, close = close)
+}
+
+@Composable
 private fun RulePreviewSheet(
-    app: NetApplication, cfg: Doc, profile: Doc, source: HistoryEntry?, proposed: (Doc) -> Doc, close: () -> Unit,
+    app: NetApplication, cfg: Doc, profile: Doc, source: HistoryEntry?, proposed: (Doc) -> Doc,
+    profiles: PreviewProfiles? = null, test: FailureScenario? = null, close: () -> Unit,
 ) {
-    var session by remember { mutableStateOf<PreviewSession?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val other = profiles?.proposed
+    var scenario by remember(profile, other, test) { mutableStateOf(test ?: FailureScenario.empty) }
+    var session by remember(profile, other, scenario) { mutableStateOf<PreviewSession?>(null) }
+    var error by remember(profile, other, scenario) { mutableStateOf<String?>(null) }
     var period by remember { mutableStateOf(if (source != null) SINGLE_EVENT else HistoryPeriod.WEEK.name) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(profile, other, scenario) {
         try {
             val state = app.history.state.first { it.ready || it.error != null }
             if (!state.ready) {
@@ -88,9 +128,11 @@ private fun RulePreviewSheet(
                 return@LaunchedEffect
             }
             session = withContext(Dispatchers.Default) {
-                val plan = RulePreviewPlan(cfg, profile, proposed(cfg), app.ipDatabases.value)
+                val target = proposed(cfg)
+                val plan = RulePreviewPlan(cfg, profile, target, app.ipDatabases.value,
+                    other ?: target.profiles.first { it.id == profile.id }, scenario)
                 val event = source?.let { row -> state.events.firstOrNull { row.id == it.id } }
-                PreviewSession(cfg, plan, state.events, event)
+                PreviewSession(plan, state.events, event, profiles != null)
             }
             // A stopped session can erase temporary activity. Drop the preview with it.
             app.history.state.first { !it.ready || it.sessionStart != state.sessionStart }
@@ -100,28 +142,54 @@ private fun RulePreviewSheet(
             error = e.previewMessage()
         }
     }
-    Sheet("Preview changes", close, titleAction = {
+    val title = when {
+        test != null -> "Test against History"
+        profiles == null -> "Preview changes"
+        else -> "Traffic impact"
+    }
+    Sheet(title, close, titleAction = {
         HelpButton("About previews") {
-            Line("Current and proposed", "Luna applies both sets of rules in ${profile.name} to the same events from History. Your draft stays unsaved.")
-            Line("Routes and DNS", "The preview shows which connections the rules request. A VPN or server may still be unavailable.")
+            if (test != null) {
+                Line("Before and after", "Luna tests ${profile.name} against History, then runs it again with your simulation.")
+            } else if (profiles == null) {
+                Line("Current and proposed", "Luna applies both sets of rules in ${profile.name} to the same events from History. Your draft stays unsaved.")
+            } else {
+                Line("Before and after", "Each profile is tested against the same events.")
+                Line("VPN selection", "Changes to enabled servers, group members or exit nodes count even when the route name stays the same.")
+            }
+            Line("Simulate failures", "Only the second result uses your test conditions. Other enabled VPNs are assumed available. Automatic profile switches aren’t replayed.")
+            Line("Routes and DNS", "The preview checks policy and eligible backups. It can’t confirm a server would respond.")
             Line("Rule changes", "A different rule can match or stop processing even if traffic takes the same route.")
             Line("Firewall", "Previews use saved decisions. They show when Luna would ask, without using temporary answers.")
-            Line("New direct access", "Includes DNS, local traffic and backups that could use a connection outside the VPN.")
+            Line("New traffic outside the VPN", "Includes DNS, local traffic and backups that could use a connection outside the VPN.")
             Line("Unknown", "History can lack a detail a rule needs. Luna only uses names available when the connection opened.")
         }
     }) {
         Caption("Local simulation · No traffic sent")
         val options = if (source == null) periods else mapOf(SINGLE_EVENT to "This event") + periods
-        Panel { Pick("Compare with", period, options) { period = it } }
+        Panel {
+            if (profiles != null && !profiles.fixed) {
+                Pick("Before", profile.id, profiles.left.mapValues { it.value.name }) {
+                    profiles.current = profiles.left.getValue(it)
+                }
+                Pick("After", profiles.proposed.id, profiles.right.mapValues { it.value.name }) {
+                    profiles.proposed = profiles.right.getValue(it)
+                }
+            }
+            Pick(if (profiles == null && test == null) "Compare with" else "History", period, options) { period = it }
+            val plan = session?.plan
+            if (test != null) Line("Simulated conditions", scenario.summary(cfg))
+            else if (plan != null) ScenarioChooser(plan.proposed, plan.draft, scenario) { scenario = it }
+        }
         val snapshot = session
         when {
             error != null -> RuleWarning(error.orEmpty())
             snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             period == SINGLE_EVENT -> {
                 if (snapshot.source == null) Caption("This event is no longer in History.")
-                else DecisionComparison(snapshot.cfg, snapshot.plan, snapshot.source)
+                else DecisionComparison(snapshot.plan, snapshot.source)
             }
-            else -> key(period) { PreviewPeriod(snapshot, HistoryPeriod.valueOf(period), profile.name) }
+            else -> key(snapshot, period) { PreviewPeriod(snapshot, HistoryPeriod.valueOf(period)) }
         }
     }
 }
@@ -130,7 +198,7 @@ internal fun Exception.previewMessage() = if (this is InvalidSettings) policyErr
     else "Couldn’t compare these rules. Close the preview and try again."
 
 @Composable
-private fun PreviewPeriod(session: PreviewSession, period: HistoryPeriod, name: String) {
+private fun PreviewPeriod(session: PreviewSession, period: HistoryPeriod) {
     var result by remember { mutableStateOf<PreviewSummary?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var total by remember { mutableIntStateOf(0) }
@@ -170,29 +238,42 @@ private fun PreviewPeriod(session: PreviewSession, period: HistoryPeriod, name: 
         }
         summary.rows.isEmpty() -> Caption(if (session.events.isEmpty()) "No events in History yet."
             else "No events in this period. Try a longer time period.")
-        else -> PreviewCounts(session, name, summary)
+        else -> PreviewCounts(session, summary)
     }
 }
 
 @Composable
-private fun PreviewCounts(session: PreviewSession, name: String, summary: PreviewSummary) {
+private fun PreviewCounts(session: PreviewSession, summary: PreviewSummary) {
     var selected by remember { mutableStateOf<Impact?>(null) }
     val changed = summary.count(Impact.CHANGED)
     val total = summary.rows.size
-    Section("$name · Saved vs proposed rules")
+    val name = session.plan.profile.name
+    val target = session.plan.draft.name
+    Section(when {
+        session.plan.scenario.active && session.plan.profile === session.plan.draft &&
+            session.plan.cfg === session.plan.proposed -> "$name · Before and after"
+        !session.configuration -> "$name · Saved vs proposed rules"
+        name == target -> "$name · Before and after"
+        else -> "$name → $target"
+    })
     @Composable fun countLine(impact: Impact) {
         val count = summary.count(impact)
         Line(impact.title, if (impact == Impact.CHANGED) "${requestCount(total)} checked" else "",
             onClick = if (count == 0) null else ({ selected = impact })) {
             val color = when {
                 count == 0 -> MaterialTheme.colorScheme.onSurfaceVariant
-                impact == Impact.DIRECT -> MaterialTheme.colorScheme.error
+                impact == Impact.DIRECT || impact == Impact.MISS -> MaterialTheme.colorScheme.error
                 else -> MaterialTheme.colorScheme.primary
             }
             Text(count.toString(), color = color, style = MaterialTheme.typography.titleMedium)
             if (count > 0) Icon(Icons.AutoMirrored.Outlined.ArrowForwardIos, null, Modifier.size(13.dp), tint = color)
             else Spacer(Modifier.width(13.dp))
         }
+    }
+    if (session.plan.scenario.checksOutcome) Panel {
+        countLine(Impact.MISS)
+        if (summary.count(Impact.MET) > 0) countLine(Impact.MET)
+        if (summary.count(Impact.UNCERTAIN) > 0) countLine(Impact.UNCERTAIN)
     }
     PageColumns(first = {
         Panel {
@@ -211,7 +292,7 @@ private fun PreviewCounts(session: PreviewSession, name: String, summary: Previe
         }
         when {
             summary.count(Impact.UNKNOWN) > 0 -> Caption("Open Unknown to see what’s missing.")
-            changed == 0 -> Caption("These events would be handled the same way.")
+            changed == 0 -> Caption("No policy changes for these events.")
         }
     })
     selected?.let { impact -> PreviewEvents(session, summary, impact) { selected = null } }
@@ -258,7 +339,7 @@ private fun PreviewEvents(session: PreviewSession, summary: PreviewSummary, impa
             }
         }
         selected?.let { event ->
-            Sheet("Compare decisions", { selected = null }) { DecisionComparison(session.cfg, session.plan, event) }
+            Sheet("Compare decisions", { selected = null }) { DecisionComparison(session.plan, event, session.configuration) }
         }
     }
 }

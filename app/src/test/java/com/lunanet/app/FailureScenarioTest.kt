@@ -1,0 +1,85 @@
+package com.lunanet.app
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "en-rUS-w320dp-h700dp-night")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+internal class FailureScenarioTest {
+    @get:Rule val ui = createComposeRule()
+
+    private val app get() = RuntimeEnvironment.getApplication() as NetApplication
+    private val primary = newId()
+    private val alternate = newId()
+    private val base = initial()
+    private val profile = base.profiles.first().change("route" to primary, "fallback" to "direct",
+        "dns" to "route", "dnsFallback" to alternate, "enabled" to JSONArray(listOf(primary, alternate)))
+    private val cfg = base.withProfile(profile)
+        .replace("connections", doc("id" to primary, "kind" to "wg", "name" to "Office",
+            "dns" to JSONArray(listOf("10.1.0.1"))))
+        .replace("connections", doc("id" to alternate, "kind" to "wg", "name" to "Spare",
+            "dns" to JSONArray(listOf("10.2.0.1"))))
+    private val event = HistoryEntry("one", System.currentTimeMillis() - 1_000, app = "example.reader",
+        ip = "192.0.2.8", destPort = 443, protocol = "tcp", network = "wifi", ssid = "Lab", status = "closed")
+
+    @Test fun rulePreviewCombinesDnsTimeoutAndOfflineBackupWithoutForgettingCurrentProtections() = runBlocking {
+        val guard = doc("id" to newId(), "name" to "Keep private", "apps" to event.app,
+            "enabled" to true, "requirement" to "vpn")
+        val proposal = cfg.replace("protections", guard)
+        val scenario = FailureScenario(down = setOf(alternate), dns = "primary", network = "mobile", expected = "protected")
+        val plan = RulePreviewPlan(cfg, profile, proposal, app.ipDatabases.value, scenario = scenario)
+        val query = event.copy(id = "dns", dns = true, destPort = 53, domain = "service.example", protocol = "udp")
+        val result = plan.previewRuleDetails(query)
+        assertEquals("met", result.text("expectation"))
+        assertTrue("failed" in result.values("changes"))
+        assertEquals("10.1.0.1", result.getJSONObject("current").getJSONObject("outcome").text("server"))
+        val outcome = result.getJSONObject("proposed").getJSONObject("outcome")
+        assertEquals(listOf("10.1.0.1"), outcome.values("skipped"))
+        assertTrue(outcome.text("route").isEmpty())
+
+        val handoff = RulePreviewPlan(cfg, profile, proposal, app.ipDatabases.value,
+            scenario = scenario.copy(down = setOf(primary))).previewRuleDetails(event)
+        assertEquals("Keep private", handoff.getJSONObject("proposed").text("protectedBackup"))
+        assertFalse("direct" in handoff.values("changes"))
+        assertSame(profile, cfg.profiles.single())
+    }
+
+    @Test fun simulatedBackupCanBeReviewedAcrossHistoryWithoutChangingTheActiveProfile() {
+        ui.waitUntil(10_000) { app.history.state.value.ready && app.settings.value != null }
+        app.settings.value = cfg
+        app.history.testState.value = HistoryState(ready = true, events = listOf(event))
+        ui.setContent { LunaTheme { Trace(app, cfg, profile, doc("network" to "wifi"), {}) } }
+        fun tap(label: String) = ui.onNodeWithText(label).performScrollTo().performClick()
+        ui.onNodeWithText("IP address").performTextInput(event.ip)
+        tap("Simulate failures")
+        tap("Disconnected VPNs")
+        tap("Office")
+        tap("Spare")
+        ui.onNodeWithText("Done").performClick()
+        tap("Expected result")
+        tap("Never go outside a VPN")
+        ui.preview("failure-simulation", dialogWithText("Apply to test"))
+        tap("Apply to test")
+        tap("Run test")
+        ui.awaitText("Unexpected result")
+        ui.onNodeWithText("Backup · Direct internet").performScrollTo().assertIsDisplayed()
+        tap("Compare with History")
+        ui.awaitText("New traffic outside the VPN")
+        ui.onNode(hasText("Unexpected result") and hasText("1")).performScrollTo().performClick()
+        ui.awaitText("1 event")
+        ui.onNode(hasText(event.ip, substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
+        ui.awaitText("Backup · Direct (no VPN)")
+        assertSame(cfg, app.settings.value)
+    }
+}

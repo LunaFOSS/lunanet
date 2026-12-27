@@ -100,7 +100,7 @@ internal fun Doc.commitMode(p: Doc, choice: ModeChoice): Doc {
     if (profiles.none { it === p }) throw InvalidSettings("Your profile changed. Review the mode and try again.")
     val plan = planFor(p, choice)
     if (plan.internet in listOf("direct", "lan") && plan.optBoolean("noDirect"))
-        throw InvalidSettings("Direct access is blocked in Network → Extra protection.")
+        throw InvalidSettings("Traffic outside the VPN is blocked in Network → Extra protection.")
     val next = withProfile(plan)
     val vpn = connection(plan.internet)?.takeIf { it.isVpn } ?: return next
     return next.replace("connections", vpn.change("recent" to System.currentTimeMillis()))

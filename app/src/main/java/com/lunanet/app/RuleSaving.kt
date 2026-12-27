@@ -14,7 +14,11 @@ internal fun Doc.withPolicyEnabled(key: String, id: String, enabled: Boolean): D
 internal fun Doc.checkPolicyEdit(key: String, original: Doc, existing: Boolean) {
     val current = rows(key).firstOrNull { it.id == original.id }
     if (current === original.takeIf { existing }) return
-    val label = if (key == "rules") "rule" else "list"
+    val label = when (key) {
+        "rules" -> "rule"
+        "protections" -> "protection"
+        else -> "list"
+    }
     if (current == null) throw InvalidSettings("This $label was removed.")
     // Renaming a group inside the editor can refresh the generated rule name.
     // The draft computes that name from the current groups when saving.

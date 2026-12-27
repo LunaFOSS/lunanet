@@ -13,9 +13,9 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun RuleAppPicker(
-    app: NetApplication, initial: List<String>, close: () -> Unit, choose: (List<String>) -> Unit,
+    app: NetApplication, initial: List<String>, close: () -> Unit, includeLuna: Boolean = false, choose: (List<String>) -> Unit,
 ) {
-    val installed = rememberInstalledApps(app)
+    val installed = rememberInstalledApps(app, includeLuna)
     val original = remember(initial) { initial.toSet() }
     var selected by remember(original) { mutableStateOf(original) }
     var selectedOnly by remember { mutableStateOf(false) }

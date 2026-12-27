@@ -115,6 +115,7 @@ func (old settings) keepTemporary(next settings) bool {
 	return a.ID != "" && a.ID == b.ID && old.Env.Handle == next.Env.Handle && old.Env.Network == next.Env.Network &&
 		old.Env.SSID == next.Env.SSID && c.Mode == d.Mode && slices.Equal(c.Apps, d.Apps) &&
 		c.AppGroup == d.AppGroup && slices.Equal(c.Watches, d.Watches) &&
+		reflect.DeepEqual(a.Protections, b.Protections) &&
 		slices.EqualFunc(a.AppGroups, b.AppGroups, func(x, y appGroup) bool {
 			return x.ID == y.ID && x.Apps == y.Apps
 		}) &&

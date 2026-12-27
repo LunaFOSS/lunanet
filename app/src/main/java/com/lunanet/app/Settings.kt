@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -29,8 +30,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 // while a file picker is in front or the user needs to unlock Luna Net.
 internal class SettingsNavigation(
     menu: MenuState<Boolean>, notification: MutableState<Boolean>, editor: MenuState<TransferVisit?>,
+    query: MutableState<String?>,
 ) {
-    var search by mutableStateOf<String?>(null)
+    var search by query
     var transfer by editor
     private var open by menu
     private var awaitingReturn by notification
@@ -72,7 +74,8 @@ internal fun rememberSettingsNavigation(task: NetNavigation): SettingsNavigation
     val notification = rememberSaveable { mutableStateOf(false) }
     val menu = rememberMenuState(false, initial = notification.value || task.transfer != null)
     val editor = rememberMenuState<TransferVisit?>(null, initial = task.transfer)
-    val navigation = remember(menu, notification, editor) { SettingsNavigation(menu, notification, editor) }
+    val query = retain { mutableStateOf<String?>(null) }
+    val navigation = remember(menu, notification, editor, query) { SettingsNavigation(menu, notification, editor, query) }
     val transfer = navigation.transfer
     SideEffect { task.transfer = transfer }
     LifecycleResumeEffect(navigation) {
@@ -131,6 +134,7 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
             Section("App")
             Panel {
                 link(SettingsPage.APPEARANCE, "Theme, colors and interface size")
+                link(SettingsPage.SNAPSHOTS, "Save, compare and restore network settings")
                 link(SettingsPage.TRANSFER, "Encrypted settings backups")
                 link(SettingsPage.ABOUT)
             }
@@ -144,17 +148,20 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
             SettingsPage.PROFILES -> Sheet(destination.title, close) { Profiles(app, cfg, p) }
             SettingsPage.HISTORY -> Sheet(destination.title, close) { HistorySettings(app.history) }
             SettingsPage.PERMISSIONS -> PermissionsSheet(app, cfg, close)
-            SettingsPage.PROTECTION -> Sheet(destination.title, close) { ProtectionSettings(app, cfg) }
+            SettingsPage.PROTECTION -> Sheet(destination.title, close) { ProtectionSettings(app, cfg, p) }
             SettingsPage.APPEARANCE -> AppearanceSheet(app, cfg, close)
+            SettingsPage.SNAPSHOTS -> ConfigurationHistory(app, cfg, close)
             SettingsPage.ABOUT -> AboutSheet(close)
         }
     }
 }
 
+internal data class AndroidVpnProtection(val verified: Boolean, val alwaysOn: Boolean, val lockdown: Boolean) {
+    fun status(value: Boolean) = if (!verified) "Unknown" else if (value) "On" else "Off"
+}
+
 @Composable
-private fun ProtectionSettings(app: NetApplication, cfg: Doc) {
-    val phase by app.phase.collectAsStateWithLifecycle()
-    val applied by app.appliedProfile.collectAsStateWithLifecycle()
+internal fun androidVpnProtection(app: NetApplication, phase: Phase): AndroidVpnProtection {
     val known by app.systemPolicyKnown.collectAsStateWithLifecycle()
     val alwaysOn by app.alwaysOn.collectAsStateWithLifecycle()
     val lockdown by app.lockdown.collectAsStateWithLifecycle()
@@ -164,17 +171,27 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc) {
         onPauseOrDispose {}
     }
     val verified = known && (phase == Phase.ON || phase == Phase.ERROR)
-    fun status(value: Boolean) = if (!verified) "Unknown" else if (value) "On" else "Off"
+    return AndroidVpnProtection(verified, alwaysOn, lockdown)
+}
+
+@Composable
+private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
+    val phase by app.phase.collectAsStateWithLifecycle()
+    val applied by app.appliedProfile.collectAsStateWithLifecycle()
+    val protections by app.appliedProtections.collectAsStateWithLifecycle()
+    val policy = androidVpnProtection(app, phase)
+    val (verified, alwaysOn, lockdown) = policy
+    var audit by rememberMenuState(false, p.id)
     Section("Android")
     Panel {
-        Line("Always-on VPN", "Restarts Luna Net automatically.") { Text(status(alwaysOn)) }
+        Line("Always-on VPN", "Restarts Luna Net automatically.") { Text(policy.status(alwaysOn)) }
         HorizontalDivider()
         Line("Block connections without VPN", when {
             !verified -> "When on, Android blocks apps while Luna Net is off."
             lockdown -> "Keeps apps offline while Luna Net is off."
             else -> "Apps can go online while Luna Net is off."
         }) {
-            Text(status(lockdown))
+            Text(policy.status(lockdown))
         }
     }
     if (!verified) Caption(when (phase) {
@@ -182,6 +199,10 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc) {
         Phase.ON, Phase.ERROR -> "Android hasn’t reported these settings yet."
     })
     MainButton("Open Android VPN settings") { app.openSettings(Settings.ACTION_VPN_SETTINGS) }
+    Panel {
+        Line("Protection audit", "Traffic outside the VPN, DNS and backups", Icons.Outlined.Security, { audit = true })
+    }
+    if (audit) ProtectionAudit(app, cfg, p, policy) { audit = false }
 
     val progress = when (phase) {
         Phase.OFF -> return
@@ -191,7 +212,7 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc) {
         Phase.ON -> "Applying changes…"
     }
     Section("Luna Net")
-    val profile = applied?.takeIf { phase == Phase.ON && it in cfg.profiles }
+    val profile = applied?.takeIf { phase == Phase.ON && it in cfg.profiles && protections === cfg.optJSONArray("protections") }
     if (profile == null) {
         Caption(progress)
     } else {
@@ -199,8 +220,12 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc) {
             Line("Default connection", cfg.defaultDescription(profile, includeFailure = false))
             if (profile.internet != "block") Line("If it fails", cfg.defaultFailure(profile))
         }
-        Caption(if (profile.optBoolean("noDirect")) "This profile blocks direct and local access."
-            else "Direct routes still use regular internet, even when Android requires Luna Net.")
+        Caption(when {
+            profile.optBoolean("noDirect") -> "This profile blocks direct and local access."
+            cfg.rows("protections").any { it.optBoolean("enabled") } ->
+                "Global protections can block these routes. Check Protection audit for details."
+            else -> "Direct routes still use regular internet, even when Android requires Luna Net."
+        })
     }
 }
 

@@ -108,6 +108,11 @@ func writeFrame(c net.Conn, stream bool, b []byte) error {
 	return err
 }
 
+const (
+	dnsLookupTimeout  = 8 * time.Second
+	dnsAttemptTimeout = 3 * time.Second
+)
+
 type dnsSession struct {
 	r     *router
 	ctx   context.Context
@@ -199,14 +204,19 @@ func (s dnsSession) exchange(ctx context.Context, id, proto, server string, quer
 }
 
 type resolver struct {
-	c        connection
-	server   string
-	fallback bool
+	c           connection
+	server      string
+	fallback    bool
+	backupRoute bool
 }
 
 func (r *router) dnsRoute(d decision, private string) (id string, magic bool) {
-	id, magic, _ = selectDNS(d, private, func(id string) bool { return r.metadata(id).Kind == "tail" })
+	id, magic, _ = r.dnsChoice(d, private)
 	return id, magic
+}
+
+func (r *router) dnsChoice(d decision, private string) (string, bool, string) {
+	return selectDNS(d, private, func(id string) bool { return r.metadata(id).Kind == "tail" })
 }
 
 func selectDNS(d decision, private string, isTail func(string) bool) (id string, magic bool, source string) {
@@ -259,7 +269,10 @@ func (r *router) dnsTargets(id, custom string) []resolver {
 				}
 			}
 			for _, server := range servers {
-				targets = append(targets, resolver{r.metadata(target), server, i != 0 || len(targets) > 0})
+				targets = append(targets, resolver{
+					c: r.metadata(target), server: server,
+					fallback: i != 0 || len(targets) > 0, backupRoute: i != 0,
+				})
 			}
 		}
 	}
@@ -359,7 +372,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	p.Domain = hostname(q.Questions[0].Name.String())
 	at := time.Now()
 	d, private, _ := r.routeDecision(p, at, newFlow)
-	id, magic := r.dnsRoute(d, private)
+	id, magic, source, targets := r.protectedDNS(&d, private)
 	// A map can change without replacing the router session. Reapply rules
 	// only if this name's automatic match changed, preserving named choices.
 	// Call under r.mu after checking the session.
@@ -382,10 +395,14 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 		}
 	}
 	fallback := pr.DNSFallback
-	if magic || id == "block" {
+	if magic || id == "block" || d.ProtectedBackup != "" && (len(targets) == 0 || !targets[len(targets)-1].backupRoute) {
 		fallback = ""
 	}
 	ev := r.startEvent(p, src, d, id, fallback)
+	ev.details["dnsSource"] = source
+	if (source == "profile" || source == "rule") && (d.DNS == "" || d.DNS == "route") && id == d.Route {
+		ev.details["dnsFollowsApp"] = true
+	}
 	ev.since = at
 	captureQuestion(ev)
 	kind := dnsType(q.Questions[0].Type)
@@ -395,21 +412,19 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 		ev.reason += " · DNS rule " + d.DNSRule
 	}
 	var response []byte
-	var targets []resolver
 	status := "failed"
 	if id != "block" && !r.approveLocked(s.ctx, ev, id, association{}, nil) {
 		id, magic = "block", false
 	}
 	switch {
 	case id == "block":
+		targets = nil
 		ev.details["dnsTransport"] = "local"
 		status = "blocked"
 		response = answer(q, nil, dnsmessage.RCodeRefused)
 	case magic:
 		ev.details["dnsTransport"] = "magic"
 		ev.reason += " · MagicDNS"
-	default:
-		targets = r.dnsTargets(id, d.Resolver)
 	}
 	r.mu.RUnlock()
 	reply := dnsReply{result: "OTHER_ERROR"}
@@ -432,14 +447,16 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 				return !changed
 			}
 		}
-		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		ctx, cancel := context.WithTimeout(s.ctx, dnsLookupTimeout)
 		defer cancel()
+		var previous resolverMiss
 		for i, t := range targets {
 			if ctx.Err() != nil || changed || t.fallback && allowed != nil && !allowed() {
 				break
 			}
-			ev.beginLookup(kind, i+1, t)
-			attempt, done := context.WithTimeout(ctx, 3*time.Second)
+			ev.beginLookup(kind, i+1, t, previous)
+			start := time.Now()
+			attempt, done := context.WithTimeout(ctx, dnsAttemptTimeout)
 			b, err := s.exchange(attempt, t.c.ID, p.Protocol, t.server, query, allowed)
 			if err != nil && attempt.Err() == context.DeadlineExceeded {
 				err = context.DeadlineExceeded
@@ -456,6 +473,10 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 				ip, _ := netip.ParseAddr(raw)
 				if detail := p.directFailure(t.c.ID, ip, err); detail != "" {
 					reply.failure = "Direct DNS " + ip.String() + " · " + detail
+				}
+				if i+1 < len(targets) {
+					previous = resolverMiss{Route: eventLabel(t.c.ID), Name: eventLabel(t.c.Name),
+						Server: eventLabel(t.server), Result: reply.result, Elapsed: time.Since(start).Milliseconds()}
 				}
 				continue
 			}

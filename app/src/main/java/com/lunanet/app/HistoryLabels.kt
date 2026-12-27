@@ -69,6 +69,8 @@ internal fun activityRouteLabel(value: String) = when {
     else -> value
 }
 
+internal val HistoryEntry.statusLabel get() = if (activeSnapshot) "Active when saved" else activityStatus(status)
+
 internal fun activityStatus(value: String) = when (value) {
     "closed" -> "Completed"
     "failed" -> "Failed"
@@ -83,6 +85,16 @@ internal fun HistoryField.display(value: String, labels: Map<String, String>) = 
     HistoryField.COUNTRY -> countryLabel(value)
     HistoryField.RADAR_SAMPLE -> if (value in radarRegions) countryLabel(value) else ""
     HistoryField.DNS_RESPONSE -> if (value.isEmpty()) HistoryFilter.CONNECTIONS.title else DnsResponse.valueOf(value).title
+    HistoryField.DIRECT_STATE -> DirectState.entries.find { it.name == value }?.title ?: "No direct activity"
+    HistoryField.DIRECT_REASON -> DirectReason.entries.find { it.name == value }?.title ?: "No direct activity"
+    HistoryField.DIRECT_IP -> value.ifEmpty { "No direct IP recorded" }
+    HistoryField.DNS_SOURCE -> dnsSourceLabel(value)
+    HistoryField.DNS_PATH -> dnsPathLabel(value)
+    HistoryField.DNS_TRANSPORT -> dnsTransportLabel(value)
+    HistoryField.DNS_RESOLVER -> value.ifEmpty { "No server recorded" }
+    HistoryField.DNS_RULE -> value.ifEmpty { "No DNS rule recorded" }
+    HistoryField.PROTECTION -> value.ifEmpty { "No route restricted" }
+    HistoryField.DNS_ATTEMPT -> DnsAttempt.entries.find { it.name == value }?.title ?: "No lookup"
     HistoryField.TUNNEL -> activityRouteLabel(value)
     HistoryField.STATUS -> activityStatus(value)
     HistoryField.NETWORK -> activityNetworkLabel(value)

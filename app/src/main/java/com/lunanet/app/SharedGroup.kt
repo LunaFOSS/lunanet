@@ -168,16 +168,19 @@ internal fun Doc.saveSharedGroup(kind: SharedGroup, before: Doc?, group: Doc): D
     sharedProblem(kind, group)?.let { throw InvalidSettings(it) }
     val saved = replace(kind.collection, group)
     if (before == null || before.name == group.name) return saved
-    // Keep user-written names untouched. A generated name can include a group or schedule.
     return saved.change("rules" to JSONArray(rows("rules").map { rule ->
-        if (rule.text(kind.field) != group.id || !rule.optBoolean("generatedName")) return@map rule
-        val token = rule.groupPhrase(kind, before.name)
-        // An app group can have the same name as the destination group. The
-        // destination always comes last in the generated rule title.
-        val index = if (kind == SharedGroup.DESTINATIONS) rule.name.lastIndexOf(token) else rule.name.indexOf(token)
-        if (index < 0) rule else rule.change("name" to rule.name.replaceRange(
-            index, index + token.length, rule.groupPhrase(kind, group.name)))
+        rule.refreshGroupName(kind, before, group)
     }))
+}
+
+internal fun Doc.refreshGroupName(kind: SharedGroup, before: Doc, group: Doc): Doc {
+    if (text(kind.field) != group.id || !optBoolean("generatedName") || before.name == group.name) return this
+    val token = groupPhrase(kind, before.name)
+    // An app group can have the same name as the destination group. The
+    // destination always comes last in the generated rule title.
+    val index = if (kind == SharedGroup.DESTINATIONS) name.lastIndexOf(token) else name.indexOf(token)
+    if (index < 0) return this
+    return change("name" to name.replaceRange(index, index + token.length, groupPhrase(kind, group.name)))
 }
 
 internal fun Doc.sharedReferenceProblem(profile: Doc): String? {

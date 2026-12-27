@@ -70,7 +70,7 @@ func TestCountryScopeAndStops(t *testing.T) {
 			}
 			p := packet{owner: owner{App: tc.app}, network: network{Network: tc.network},
 				IP: netip.MustParseAddr(tc.ip), Domain: "fcm.googleapis.com"}
-			trace, err := r.trace(r.conf, p, "")
+			trace, err := r.trace(r.conf, p, failureScenario{})
 			if err != nil || calls != 1 || trace["country"] != tc.country || trace["decision"].(decision).Route != tc.route ||
 				trace["decision"].(decision).log.stop != tc.stop || !slices.Equal(trace["matches"].([]string), tc.matches) {
 				t.Errorf("%+v: %v, calls %d, %v", tc, trace, calls, err)

@@ -49,7 +49,7 @@ internal class ScreenshotSettingTest {
         assertEquals(true, saved.getBoolean("blockScreenshots"))
         app.settings.value = saved
         ui.activityRule.scenario.recreate()
-        openPermissions()
+        ui.onNode(dialogWithText("Permissions and app lock")).assertIsDisplayed()
         toggle.assertIsOn()
         checkWindows(true)
 

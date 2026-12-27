@@ -211,6 +211,7 @@ func TestLookupReverseOnlyUsesSelectedResolver(t *testing.T) {
 			}
 			s := testDNS(t, profile{Route: "a", DNSFallback: "direct"})
 			s.epoch = 51
+			s.r.epoch = s.epoch
 			var attempts []string
 			s.open = func(_ context.Context, epoch uint64, id, protocol string, addr netip.AddrPort) (net.Conn, error) {
 				attempts = append(attempts, protocol)

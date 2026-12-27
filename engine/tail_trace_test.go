@@ -27,7 +27,7 @@ func TestTraceTailSystemRule(t *testing.T) {
 		if err != nil {
 			p = packet{Domain: target, Query: true, IP: dnsV4, Port: 53, Protocol: "udp"}
 		}
-		data, err := json.Marshal(map[string]any{"op": "trace", "settings": r.conf, "packet": p, "down": down})
+		data, err := json.Marshal(map[string]any{"op": "trace", "settings": r.conf, "packet": p, "simulation": failureScenario{Down: []string{down}}})
 		if err != nil {
 			t.Fatal(err)
 		}

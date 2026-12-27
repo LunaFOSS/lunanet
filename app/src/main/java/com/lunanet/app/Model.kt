@@ -39,7 +39,18 @@ internal fun Doc.replace(key: String, item: Doc, first: Boolean = false): Doc {
 }
 
 internal fun Doc.without(key: String, id: String) = change(key to JSONArray(rows(key).filterNot { it.id == id }))
-internal fun Doc.payload(p: Doc, env: Doc) = doc("profile" to p, "connections" to get("connections"), "env" to env)
+// A profile never owns global protections. Attach the current set only at
+// the engine boundary, including when reviewing another profile or snapshot.
+internal fun Doc.withProtections(cfg: Doc): Doc {
+    val protections = cfg.optJSONArray("protections")
+    return if (opt("protections") === protections) this else change("protections" to protections)
+}
+
+internal fun Doc.payload(p: Doc, env: Doc) =
+    doc("profile" to p.withProtections(this), "connections" to get("connections"), "env" to env)
+
+internal fun Doc.protectionLabel(requirement: String) = protectionRequirements[requirement]
+    ?: connection(requirement)?.let { "Only ${it.name}" } ?: "Missing VPN · Matches blocked"
 
 internal fun Doc.withProfile(p: Doc) = replace("profiles", p)
 internal fun Doc.updateProfile(id: String, f: (Doc) -> Doc) = withProfile(f(profiles.first { it.id == id }))

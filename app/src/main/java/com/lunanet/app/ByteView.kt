@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -48,8 +49,40 @@ internal fun CapturePager(index: Int, count: Int, showEnds: Boolean = true, sele
     }
 }
 
+// Keep only the most recently viewed page in each direction. Once a page
+// is followed by another, the recorder can no longer append to it.
+internal class BytePages(private val scope: CoroutineScope) {
+    private class Page(val index: Int, val tail: CaptureParts?, val read: DetailRead<BytePage>)
+    private val pages = mutableMapOf<String, Page>()
+
+    @Composable
+    fun Display(capture: CaptureParts, part: String, index: Int, total: Long, protocol: String,
+        content: @Composable (BytePage) -> Unit) {
+        val tail = capture.takeIf { index == it.count(part) - 1 }
+        val current = pages[part]
+        val page = remember(part, index, tail) {
+            current?.takeIf { it.index == index && it.tail === tail } ?: Page(index, tail, DetailRead(scope) {
+                withContext(Dispatchers.Default) {
+                    capture.bytePage(part, index, protocol, partial = tail == null || capture.streamSize(part) < total)
+                }
+            })
+        }
+        if (page !== current) SideEffect {
+            pages.put(part, page)?.read?.cancel()
+        }
+        page.read.Display(content)
+    }
+}
+
 @Composable
-internal fun ByteView(capture: CaptureParts, totalSent: Long, totalReceived: Long, protocol: String) {
+internal fun rememberBytePages(): BytePages {
+    val scope = rememberCoroutineScope()
+    return remember { BytePages(scope) }
+}
+
+@Composable
+internal fun ByteView(capture: CaptureParts, totalSent: Long, totalReceived: Long, protocol: String,
+    pages: BytePages = rememberBytePages()) {
     val sent = capture.count("sent")
     val received = capture.count("received")
     if (sent == 0 && received == 0) {
@@ -72,20 +105,7 @@ internal fun ByteView(capture: CaptureParts, totalSent: Long, totalReceived: Lon
         val total = if (showReceived) totalReceived else totalSent
         val saved = capture.streamSize(part)
         val start = index.toLong() * STREAM_CHUNK_BYTES
-        var loading by remember { mutableStateOf(true) }
-        // Only the last page can change on a live transfer. Refresh once when
-        // it fills up, then keep that page stable as new bytes arrive.
-        val page by produceState<BytePage?>(null, if (index == count - 1) capture else null) {
-            value = withContext(Dispatchers.Default) {
-                capture.bytePage(part, index, protocol, partial = index < count - 1 || saved < total)
-            }
-            loading = false
-        }
-        val current = page
-        if (current == null) {
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else Caption("Couldn’t load the captured bytes.")
-        } else {
+        pages.Display(capture, part, index, total, protocol) { current ->
             val preview = current.preview
             val size = current.bytes.size
             if (count > 1) Caption("Bytes %,d–%,d of %,d".format(start + 1, start + size, saved))

@@ -33,9 +33,10 @@ To use several servers at once, turn them on in **Network** and add [rules](GUID
 ## Control and inspect traffic
 
 - **Network** sets the default route, DNS, private networks and what happens if a connection fails. Switch between [profiles](GUIDE.md#profiles) manually or by network and schedule.
-- **Rules** can combine apps, websites, IP ranges, network operators, ports, protocols and device conditions. [Preview a change](GUIDE.md#preview-a-rule-change) against recorded activity or have the [interactive firewall](GUIDE.md#interactive-firewall) ask about unfamiliar traffic.
-- **Activity** shows DNS lookups alongside open, completed and blocked connections. Inspect a decision, create a rule, [compare periods](GUIDE.md#compare-activity) or [save a view and set an alert](GUIDE.md#saved-views-and-alerts).
-- **Tools** includes rule testing, network details, DNS and WHOIS lookups, [offline databases](GUIDE.md#offline-databases) and packet capture.
+- **Rules** can combine apps, websites, IP ranges, network operators, ports, protocols and device conditions. Set [global protections](GUIDE.md#global-protections) across profiles, [preview a change](GUIDE.md#preview-a-rule-change) against recorded activity or have the [interactive firewall](GUIDE.md#interactive-firewall) ask about unfamiliar traffic.
+- **Activity** shows DNS lookups alongside open, completed and blocked connections. Check [direct traffic and DNS routes](GUIDE.md#direct-traffic-and-dns-routes), follow a [DNS answer to a connection](GUIDE.md#linked-activity), [inspect packets](CAPTURE_COMPARISON.md#packet-fields-and-tcp-analysis) or [set an alert](GUIDE.md#saved-views-and-alerts).
+- **Tools** lets you [audit a profile](GUIDE.md#protection-audit), [simulate failures](GUIDE.md#simulate-failures) locally and [check an exit route](GUIDE.md#check-public-ip) with external services. It also includes network details, DNS and WHOIS lookups, [offline databases](GUIDE.md#offline-databases) and packet recording. [Open or compare PCAP and PCAPNG files](GUIDE.md#capture-files) without starting the VPN.
+- **[Configuration history](GUIDE.md#configuration-history)** in Settings keeps encrypted network snapshots. Compare versions, preview their effect on recorded traffic and restore a single rule, group, profile or entire setup.
 
 ## Privacy and protection
 
@@ -43,7 +44,7 @@ Android’s VPN icon means Luna Net is handling traffic. Direct routes still use
 
 Luna Net forwards IPv4 and IPv6 TCP and UDP. A website rule needs a name the engine can identify in time. Encrypted DNS, hidden names and shared addresses can limit matching. See [website rules](GUIDE.md#website-rules) and [Android limits](GUIDE.md#android-limits).
 
-**Saving new activity is off by default.** You can still inspect the current session, including captured bytes. Temporary data can use encrypted disk space with a key kept in memory. Settings and retained activity use app-private storage protected by Android Keystore. [Pausing, cleanup and deletion](GUIDE.md#saving-and-clearing) are separate controls. Traffic exports are unencrypted and can contain sensitive content.
+**Saving new activity is off by default.** You can still inspect the current session, including captured bytes. Temporary data can use encrypted disk space with a key kept in memory. Settings and retained activity use app-private storage protected by Android Keystore. [Pausing, cleanup and deletion](GUIDE.md#saving-and-clearing) are separate controls. Explicit [bookmarks](GUIDE.md#bookmarks-and-investigations) keep an independent encrypted copy until you remove them. Traffic exports are unencrypted and can contain sensitive content.
 
 There are no analytics or crash uploads. Tunnel software contacts its endpoints and coordination services. See [Android permissions](GUIDE.md#android-permissions) and [optional lookups and updates](GUIDE.md#tools-and-external-requests) for what each feature uses.
 

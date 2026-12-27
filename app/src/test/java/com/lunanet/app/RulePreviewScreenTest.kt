@@ -2,11 +2,13 @@ package com.lunanet.app
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -80,5 +82,35 @@ internal class RulePreviewScreenTest {
         ui.awaitText("This record is missing connection details.")
         ui.onNodeWithText("This record is missing connection details.").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Proposed").assertDoesNotExist()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "en-rUS-w360dp-h800dp-night")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+internal class RulePreviewConfigurationScreenTest {
+    @get:Rule val ui = createComposeRule()
+
+    @Test fun comparesSelectedProfilesThenChangesOneSideWithoutApplyingTheSetup() {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        ui.waitUntil(10_000) { app.history.state.value.ready && app.settings.value != null }
+        val before = initial()
+        val work = before.profiles.single().copyProfile("Work").withDefault("direct")
+        val after = before.withProfile(work).switchProfile(work.id)
+        app.settings.value = before
+        val event = HistoryEntry("first", System.currentTimeMillis() - 1_000, app = "example.reader",
+            network = "wifi", ip = "192.0.2.1", protocol = "tcp", destPort = 443, status = "closed")
+        app.history.testState.value = HistoryState(ready = true, events = listOf(event))
+        ui.setContent { LunaTheme { ConfigurationImpactButton(app, before, after) } }
+        ui.onNodeWithText("Preview traffic").performClick()
+        ui.awaitText("Newly allowed")
+        ui.onNodeWithText("Personal → Work").assertExists()
+        ui.onNodeWithText("New traffic outside the VPN").assertExists()
+        ui.preview("configuration-impact", dialogWithText("Traffic impact"))
+        ui.onNodeWithText("After").performClick()
+        ui.onNode(hasText("Personal") and hasAnyAncestor(dialogWithText("Work")) and !hasText("Before")).performClick()
+        ui.awaitText("No policy changes for these events.")
+        ui.onNodeWithText("Newly allowed").assertDoesNotExist()
+        assertSame(before, app.settings.value)
     }
 }

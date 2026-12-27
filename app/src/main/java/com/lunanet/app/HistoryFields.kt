@@ -1,6 +1,7 @@
 package com.lunanet.app
 
 import android.net.InetAddresses
+import java.net.InetAddress
 import java.time.Instant
 import java.time.ZoneId
 
@@ -8,9 +9,13 @@ internal enum class HistoryField(val title: String, val detailed: Boolean = fals
     ROW("Records"), APP("App"), DESTINATION("Destination", true), IP("IP", true), DOMAIN("Domain", true),
     COUNTRY("Country", true), CATEGORY("Category", true), COMPANY("Company", true), SERVICE("Service", true),
     TUNNEL("Route"), PROVIDER("Provider"), NETWORK("Network"), SSID("Wi-Fi name", true),
-    PHASE("App activity"), DAY("Day"), RULE("Rule", true), LIST("Blocklist", true),
+    PHASE("App activity"), DAY("Day"), RULE("Rule", true), PROTECTION("Global protection", true), LIST("Blocklist", true),
     PORT("Port", true), PROTOCOL("Transport", true), APPLICATION_PROTOCOL("Application protocol", true),
     NAME_SOURCE("Name source", true), STATUS("Status", true), TYPE("Type", true), DNS_RESPONSE("DNS response", true),
+    PROFILE("Profile", true), DIRECT_STATE("Outside the VPN", true), DIRECT_REASON("Route selection", true),
+    DIRECT_IP("IP outside the VPN", true),
+    DNS_PATH("DNS route", true), DNS_RESOLVER("DNS server", true), DNS_TRANSPORT("DNS transport", true),
+    DNS_SOURCE("DNS choice", true), DNS_RULE("DNS rule", true), DNS_ATTEMPT("DNS retry or backup", true),
     OPERATOR("Network operator", true, DatabaseSource.ASN), ASN("AS number", true, DatabaseSource.ASN),
     CITY("City", true, DatabaseSource.CITY), REGION("Region", true, DatabaseSource.CITY),
     GHOSTERY_SERVICE("Ghostery service", true, DatabaseSource.GHOSTERY),
@@ -25,7 +30,7 @@ internal enum class HistoryField(val title: String, val detailed: Boolean = fals
     val usesCatalog get() = this == CATEGORY || this == COMPANY || this == SERVICE
 
     fun value(entry: HistoryEntry, zone: ZoneId, match: DomainMatch? = null, country: String = "",
-        data: ActivityValues? = null): String = with(entry) {
+        data: ActivityValues? = null, scan: HistoryScan? = null): String = with(entry) {
         when (this@HistoryField) {
             ROW -> id
             APP -> app
@@ -55,6 +60,8 @@ internal enum class HistoryField(val title: String, val detailed: Boolean = fals
             STATUS -> status
             TYPE -> if (dns) HistoryFilter.DNS.title else HistoryFilter.CONNECTIONS.title
             DNS_RESPONSE -> dnsResponse?.name.orEmpty()
+            PROFILE, PROTECTION, DIRECT_STATE, DIRECT_REASON, DIRECT_IP, DNS_PATH, DNS_RESOLVER, DNS_TRANSPORT, DNS_SOURCE, DNS_RULE,
+            DNS_ATTEMPT -> (scan?.routes ?: RouteEvidence()).value(entry, this@HistoryField)
             else -> data?.value(this@HistoryField, entry).orEmpty()
         }
     }
@@ -78,14 +85,14 @@ internal enum class HistoryTab(val title: String) {
 
 internal enum class HistoryFilter(val title: String, val detailed: Boolean = false, val source: DatabaseSource? = null) {
     WIFI("Wi-Fi"), MOBILE("Mobile data"), ETHERNET("Ethernet"), BACKGROUND("Background"),
-    FOREGROUND("Foreground"), DIRECT("Direct only"), DNS("DNS lookups", true), CONNECTIONS("Other connections", true),
+    FOREGROUND("Foreground"), DIRECT("No VPN"), DNS("DNS lookups", true), CONNECTIONS("Other connections", true),
     CAPTURED("Captured data", true), ACTIVE("Active now", true), BLOCKED("Blocked", true),
     FAILED("Failed", true), ALLOWED("Allowed", true), TCP("TCP", true), UDP("UDP", true),
     PACKETS("Saved packets", true), OBSERVED("From connection", true), INFERRED("DNS match", true),
     IP_ONLY("IP only", true), IPV4("IPv4", true), IPV6("IPv6", true),
     ADGUARD("AdGuard CompaniesDB", true), GHOSTERY("Ghostery TrackerDB", true, DatabaseSource.GHOSTERY),
     RADAR("DuckDuckGo Tracker Radar", true, DatabaseSource.RADAR),
-    DIRECT_PUBLIC("Direct to public IPs", true), LAN("Local addresses", true), PUBLIC("Public addresses", true),
+    DIRECT_PUBLIC("Public IPs without VPN", true), LAN("Local addresses", true), PUBLIC("Public addresses", true),
     BACKUP("Backup used", true), UPLOAD("Has uploads"), DOWNLOAD("Has downloads");
 
     val category: HistoryTab get() = when (this) {
@@ -114,10 +121,7 @@ internal enum class HistoryFilter(val title: String, val detailed: Boolean = fal
         DIRECT -> row.route == "direct" || row.route == "lan"
         DIRECT_PUBLIC -> row.route == "direct" && (row.status == "active" || row.status == "closed") &&
             row.destinationAddress()?.address?.publicIP() == true
-        LAN -> row.destinationAddress()?.let { address ->
-            address.isSiteLocalAddress || address.isLinkLocalAddress || address.isMCLinkLocal ||
-                (address.address.size == 16 && (address.address[0].toInt() and 0xfe) == 0xfc)
-        } == true
+        LAN -> row.destinationAddress()?.localAddress() == true
         PUBLIC -> row.destinationAddress()?.address?.publicIP() == true
         BACKUP -> row.detailFields("backupUsed")?.optBoolean("backupUsed") == true
         UPLOAD -> row.up > 0
@@ -142,11 +146,14 @@ internal enum class HistoryFilter(val title: String, val detailed: Boolean = fal
     }
 }
 
-private fun HistoryEntry.detailFields(key: String): Doc? =
-    if (key !in details) null else try { Doc(details) } catch (_: org.json.JSONException) { null }
+internal fun HistoryEntry.detailFields(key: String = ""): Doc? =
+    if (details.isEmpty() || key !in details) null else try { Doc(details) } catch (_: org.json.JSONException) { null }
+
+internal fun InetAddress.localAddress() = isSiteLocalAddress || isLinkLocalAddress || isMCLinkLocal ||
+    (address.size == 16 && (address[0].toInt() and 0xfe) == 0xfc)
 
 // System DNS reaches Luna at a synthetic IP. Only the recorded upstream
 // resolver can establish whether the lookup went to a public or LAN address.
-private fun HistoryEntry.destinationAddress() = numericIP(
-    if (dns) detailFields("dnsResolver")?.text("dnsResolver").orEmpty() else ip
+internal fun HistoryEntry.destinationAddress(resolver: String? = null) = numericIP(
+    if (dns) resolver ?: detailFields("dnsResolver")?.text("dnsResolver").orEmpty() else ip
 )?.let(InetAddresses::parseNumericAddress)

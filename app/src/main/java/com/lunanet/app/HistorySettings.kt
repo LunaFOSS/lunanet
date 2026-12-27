@@ -47,6 +47,7 @@ internal fun HistorySettings(history: History) {
     state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (!state.ready) {
         if (state.unsupportedVersion) ClearHistory(history, state)
+        else if (state.error == null) HistoryProgress(state)
         return
     }
     val operation by history.deletion.collectAsStateWithLifecycle()
@@ -148,7 +149,7 @@ private fun ClearHistory(history: History, state: HistoryState) {
             captures -> "Delete captured packets and app data from completed connections? History and daily totals stay."
             else -> "Delete all completed events, captures and daily totals? Active connections stay."
         }
-        HistoryConfirm(question, "Delete", { confirm = null }) {
+        HistoryConfirm("$question Saved bookmarks are kept.", "Delete", { confirm = null }) {
             confirm = null
             when {
                 reset -> history.resetUnsupported()

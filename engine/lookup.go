@@ -90,18 +90,19 @@ func (r *router) lookupOptions(value string) lookupMenu {
 	pr := &r.conf.Profile
 	add := func(id, label string, servers []string, magic bool) {
 		route := lookupRoute{ID: id, Name: label}
-		if magic {
+		if magic && pr.allowsTool(packet{Domain: name, Query: true}, id, peerDirectory) {
 			route.Servers = append(route.Servers, peerDirectory)
 		}
 		if len(servers) > 0 {
 			if !private {
 				for _, server := range servers {
-					if server != "" && validResolver(server) && !slices.Contains(route.Servers, server) {
+					if server != "" && validResolver(server) && !slices.Contains(route.Servers, server) &&
+						pr.allowsTool(packet{Domain: name, Query: true}, id, server) {
 						route.Servers = append(route.Servers, server)
 					}
 				}
 			}
-			route.Registration = menu.Registration != ""
+			route.Registration = menu.Registration != "" && pr.allowsTool(p, id, "")
 		}
 		if len(route.Servers) > 0 || route.Registration {
 			menu.Routes = append(menu.Routes, route)
@@ -302,6 +303,9 @@ func newLookupQuery(host string, kind dnsmessage.Type) (dnsmessage.Message, []by
 // Only Luna's own lookups retry truncated UDP replies. Forwarded replies
 // retain the TC flag so the requesting app can decide whether to retry.
 func (f downloadRoute) queryResolver(ctx context.Context, server string, q dnsmessage.Message, wire []byte, allowed func() bool) (dnsmessage.Message, string, error) {
+	if len(q.Questions) != 1 || !f.allowsTool(packet{Domain: q.Questions[0].Name.String(), Query: true}, server) {
+		return dnsmessage.Message{}, "", errOffline
+	}
 	transport := "UDP"
 	if strings.Contains(server, "#") {
 		transport = "TLS"

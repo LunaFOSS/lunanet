@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+func isDirect(id string) bool { return id == "direct" || id == "lan" }
+
+func pooled(id string) bool {
+	return strings.HasPrefix(id, "group:") || strings.HasPrefix(id, "provider:")
+}
+
 func (r *router) metadata(id string) connection {
 	for _, c := range r.conf.Connections {
 		if c.ID == id {
@@ -61,10 +67,14 @@ const matchingTail = "tail:auto"
 
 // A named backup resolves within that tailnet, even when another network
 // claims the same address. An automatic backup needs a unique, live match.
-func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (decision, string, string) {
+func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d decision, tail, detail string) {
 	explain := mode == simulate
-	tail, detail := r.tailRoute(p, explain)
-	d := r.conf.Profile.decideFor(p, now, tail, mode, r.host)
+	tail, detail = r.tailRoute(p, explain)
+	d = r.conf.Profile.decideFor(p, now, tail, mode, r.host)
+	if !p.Query && len(d.limits) != 0 && (pooled(d.Route) || pooled(d.Fallback) || d.Fallback == matchingTail) {
+		// Check automatic backups once their actual tailnet is known.
+		defer r.protectRoutes(&d)
+	}
 	d.automatic = tail
 	if d.Reason == "Tailnet" && tail == "block" {
 		d.tailBlock = detail
@@ -138,17 +148,17 @@ func (r *router) attempts(p packet, d decision) []attempt {
 	var out, unconfirmed []attempt
 	seen := map[string]bool{}
 	hasBackup := d.Fallback != "" && d.Fallback != "block"
-	checkHealth := p.Protocol == "udp" && (hasBackup || strings.HasPrefix(d.Route, "provider:") || strings.HasPrefix(d.Route, "group:"))
+	checkHealth := p.Protocol == "udp" && (hasBackup || pooled(d.Route))
 	for i, route := range []string{d.Route, d.Fallback} {
 		if (i == 0 && d.directSkipped) || (i == 1 && d.backupIssue != "") {
 			continue
 		}
-		for j, id := range r.candidates(route) {
-			if seen[id] || id == "lan" && !local(p.IP) {
+		for _, id := range r.candidates(route) {
+			if seen[id] || id == "lan" && !local(p.IP) || d.denied(id, "").name != "" {
 				continue
 			}
+			a := attempt{id: id, alternate: i > 0 || len(seen) > 0}
 			seen[id] = true
-			a := attempt{id: id, alternate: i > 0 || j > 0}
 			// An outbound UDP socket alone cannot establish that its WireGuard peer is up.
 			if l := r.links[id]; checkHealth && l != nil && l.cfg.Kind == "wg" {
 				l.mu.RLock()

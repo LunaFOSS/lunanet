@@ -146,7 +146,7 @@ func TestInteractivePreviewHasNoSideEffects(t *testing.T) {
 	row := replaySample()
 	row.Domain, row.Details = "site.example", `{"websiteSource":"tls","policyDomain":"site.example"}`
 	p := packet{Domain: row.Domain, owner: owner{App: row.App}, IP: netip.MustParseAddr(row.IP), Protocol: "tcp", Port: 443}
-	view, err := r.trace(settings{Profile: pr}, p, "")
+	view, err := r.trace(settings{Profile: pr}, p, failureScenario{})
 	if err != nil || view["interactive"] != "ask" || view["websiteCheck"] != true || view["decision"].(decision).Route != "vpn" {
 		t.Fatal(view, err)
 	}
@@ -157,7 +157,7 @@ func TestInteractivePreviewHasNoSideEffects(t *testing.T) {
 			p.Query, p.Port, p.IP = true, 53, dnsV4
 			row.DNS, row.DestPort, row.IP = true, 53, dnsV4.String()
 		}
-		view, err = r.trace(settings{Profile: next}, p, "")
+		view, err = r.trace(settings{Profile: next}, p, failureScenario{})
 		if err != nil || view["interactive"] != "block" || view["decision"].(decision).Route != "block" || dns && view["dnsRoute"] != "block" {
 			t.Fatal(view, err)
 		}

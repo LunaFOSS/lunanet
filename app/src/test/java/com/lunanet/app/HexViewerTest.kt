@@ -100,7 +100,7 @@ internal class HexViewerTest {
             .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = requireNotNull(clipboard.primaryClip)
         assertEquals((17..42).joinToString(" ") { it.toString(16) }, clip.getItemAt(0).text.toString())
-        assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+        assertFalse(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
     }
 
     @Test fun textAndHexSearchJumpBetweenMatchesAndAbsoluteOffsetOpensTheRightRow() {
@@ -109,8 +109,8 @@ internal class HexViewerTest {
         "Sunday".encodeToByteArray().copyInto(data, 6006)
         show(data, base = 65536L)
         val columns = inlineColumns(65536)
-        ui.onNodeWithContentDescription("Find bytes").performClick()
-        ui.onNodeWithText("Find text").performTextInput("Sunday")
+        ui.onNodeWithContentDescription("Find on this page").performClick()
+        ui.onNodeWithText("Text on this page").performTextInput("Sunday")
         ui.awaitText("2 matches")
         ui.onNodeWithText("0x10006–0x1000b · 6 bytes").assertExists()
         ui.onNodeWithContentDescription("Next match").performClick()
@@ -118,9 +118,9 @@ internal class HexViewerTest {
         row(65536 + 6006 - 6006 % columns).assertIsDisplayed()
         ui.preview("hex-find")
         ui.onNodeWithText("Hex").performClick()
-        ui.onNodeWithText("Find hex").performTextReplacement("53 75 6e 64 61 79")
+        ui.onNodeWithText("Hex on this page").performTextReplacement("53 75 6e 64 61 79")
         ui.awaitText("2 matches")
-        ui.onNodeWithContentDescription("Find bytes").performClick()
+        ui.onNodeWithContentDescription("Find on this page").performClick()
         ui.onNodeWithContentDescription("Go to offset or select range").performClick()
         ui.onNodeWithText("First offset").performTextInput("65535")
         ui.onNodeWithText("Go to byte").assertIsNotEnabled()

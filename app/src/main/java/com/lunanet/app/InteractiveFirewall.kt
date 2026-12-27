@@ -63,8 +63,10 @@ internal class InteractiveFirewall(private val app: NetApplication) {
 
     private fun current(profile: Doc, id: String) {
         val request = queue.value.requests.find { it.id == id && it.text("profile") == profile.id }
+        val cfg = app.settings.value
         if (app.phase.value != Phase.ON || !profile.sameNetworkPolicy(app.appliedProfile.value) ||
-            app.settings.value?.profile(app.environment.value) !== profile ||
+            cfg?.profile(app.environment.value) !== profile ||
+            cfg.optJSONArray("protections") !== app.appliedProtections.value ||
             request == null || request.firewallCountdown(System.currentTimeMillis()) == 0)
             throw InvalidSettings("This request is no longer waiting.")
     }

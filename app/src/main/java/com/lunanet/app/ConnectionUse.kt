@@ -58,6 +58,8 @@ internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
     val fallback = p.text("fallback")
     val dnsFallback = p.text("dnsFallback")
     val effects = buildList {
+        if (rows("protections").any { it.optBoolean("enabled") && it.text("requirement") == c.id })
+            add("Global protections that require this network will keep matching traffic blocked while it’s off.")
         if (use.default) add(when {
             !lostDefault -> "Luna will try another selected server in the default group."
             !available(fallback) -> "Internet access will be blocked unless a rule allows it."
@@ -102,10 +104,12 @@ internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signi
     }
     val scope = if (profiles.size > 1) "from all profiles" else "from Luna Net"
     val data = if (c.isTail) "This deletes its Tailscale sign-in from this phone."
-        else "This deletes its WireGuard keys from this phone."
+        else "Saved configuration snapshots and backups can still contain its WireGuard keys."
     val impact = if (c.id in profile.activeIds) disconnectWarning(profile, c, running = disconnect) else null
     val status = profiles.any { p -> p.rows("rules").any { it.text("tunnelId") == c.id } }
     return listOfNotNull("$action $scope? $data", impact,
+        if (rows("protections").any { it.text("requirement") == c.id })
+            "Global protections keep this requirement. Choose a replacement in Rules → Firewall → Global protections." else null,
         if (status) "Rules that check its status will block matching traffic until you change or remove the condition." else null,
         if (impact == null && profiles.any { c.matchesConnection(it.internet) || it.refersTo(c) })
             "Routes that need it will use their configured backup or block traffic." else null

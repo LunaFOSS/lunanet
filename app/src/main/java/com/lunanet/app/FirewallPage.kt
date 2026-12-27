@@ -46,6 +46,7 @@ internal fun FirewallPage(app: NetApplication, cfg: Doc, profile: Doc) {
     val close = { page = "" }
     Page {
         PageColumns(first = {
+            Panel { GlobalProtectionLink(app, cfg, profile) }
             Section("Unfamiliar traffic")
             Panel {
                 Line("Default for ${profile.name}", joinFields(firewallModes[mode].orEmpty(), detail),

@@ -114,6 +114,7 @@ internal class NetService : VpnService() {
     // One set of interface and policy state per start, even if Android reuses
     // this Service. All session work runs on the serial control dispatcher.
     private inner class Session(private val running: Job) {
+        private val ruleRevisions = RuleRevisions()
         private var installed: Doc? = null
         private var lastEnv = ""
         private var installedLinks: JSONArray? = null
@@ -155,11 +156,17 @@ internal class NetService : VpnService() {
             val size = app.history.state.value.options.captureKiB
             val fingerprint = env.toString()
             val connections = cfg.optJSONArray("connections")
-            if (lastEnv != fingerprint || !profile.sameNetworkPolicy(installed) || installedLinks !== connections) {
+            val protections = cfg.optJSONArray("protections")
+            if (lastEnv != fingerprint || !profile.sameNetworkPolicy(installed) || installedLinks !== connections ||
+                protections !== app.appliedProtections.value) {
                 app.environment.value = env
+                val effective = profile.withProtections(cfg)
+                val revision = ruleRevisions.next(effective)
                 val payload = cfg.payload(profile, env).put("dir", app.identities.directory.absolutePath)
+                    .put("ruleRevision", revision)
                 running.ensureActive()
                 app.configureEngine(payload, preview = doc("limitKiB" to size))
+                ruleRevisions.applied(cfg, effective, revision)
                 app.firewall.wake()
                 lastEnv = fingerprint
                 installedLinks = connections
@@ -175,9 +182,10 @@ internal class NetService : VpnService() {
             app.serviceFault.value = ""
             val links = result.rows("links")
             app.links.value = links
+            app.appliedProtections.value = protections
             app.appliedProfile.value = profile
             publish(Phase.ON)
-            val totals = if (app.history.state.value.ready) app.history.totals.value else null
+            val totals = if (app.history.state.value.recordingReady) app.history.totals.value else null
             notice.update(connectionStatus(cfg, profile, env, links), totals)
             if (polls % 60 == 10) updates.check(profile)
             if (++polls % 15 == 0) Native.request("refresh")
@@ -216,6 +224,7 @@ internal class NetService : VpnService() {
             app.serviceFault.value = message
             app.links.value = emptyList()
             app.appliedProfile.value = null
+            app.appliedProtections.value = null
             publish(Phase.ERROR)
         }
 
@@ -332,6 +341,7 @@ internal class NetService : VpnService() {
             } finally {
                 app.links.value = emptyList()
                 app.appliedProfile.value = null
+                app.appliedProtections.value = null
                 app.systemPolicyKnown.value = false
                 app.history.endSession()
                 cleared.join()

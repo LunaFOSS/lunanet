@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,17 +40,17 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     val activity = navigation.history
     val servers = navigation.servers
     val settings = settingsNavigation.visible
-    var shortcut by remember { mutableStateOf<Shortcut?>(null) }
-    var editRule by remember { mutableStateOf<RuleDraft?>(null) }
-    var editLink by remember { mutableStateOf<Doc?>(null) }
-    var modeNetwork by remember { mutableStateOf(false) }
+    var shortcut by retain { mutableStateOf<Shortcut?>(null) }
+    var editRule by retain { mutableStateOf<RuleDraft?>(null) }
+    var editLink by retain { mutableStateOf<Doc?>(null) }
+    var modeNetwork by retain { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var warn by remember { mutableStateOf<String?>(null) }
     var stop by remember { mutableStateOf(false) }
     val env by app.environment.collectAsStateWithLifecycle()
     val p = cfg.profile(env)
     val planKey = remember(p) { p.routingChoices().toString() }
-    var draft by remember(p.id, planKey, p.has("customPlan")) { mutableStateOf<ModeChoice?>(null) }
+    var draft by retain(p.id, planKey, p.has("customPlan")) { mutableStateOf<ModeChoice?>(null) }
     var confirmMode by remember(p.id) { mutableStateOf<ModeRequest?>(null) }
     val phase by app.phase.collectAsStateWithLifecycle()
     val on = phase != Phase.OFF
@@ -94,7 +95,10 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
         navigation.handledHomeRequest = homeRequest
         openFromAndroid(Screen.Home)
     }
-    var alertVisit by remember { mutableIntStateOf(0) }
+    // An explicit tile destination must take effect before recreating any
+    // dialogs that were open when Luna locked.
+    if (homeRequest != navigation.handledHomeRequest) return
+    var alertVisit by retain { mutableIntStateOf(0) }
     LaunchedEffect(navigation.alertRequest) {
         val token = navigation.alertRequest ?: return@LaunchedEffect
         val state = app.history.state.first { it.ready || it.error != null }
@@ -271,7 +275,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
                     Screen.Rules -> Policies(app, cfg, p, navigation.rules.getOrPut(p.id) { RuleView() })
                     Screen.Tools -> NetworkTools(app, cfg, p, env, phase == Phase.ON, navigation) { navigate(Screen.Home) }
                     Screen.Activity -> key(alertVisit, activity) {
-                        HistoryScreen(app.history, phase == Phase.ON, activity, { navigate(Screen.Home) }, p) {
+                        HistoryScreen(app.history, phase == Phase.ON || phase == Phase.STARTING, activity, { navigate(Screen.Home) }, p) {
                             editRule = it
                         }
                     }

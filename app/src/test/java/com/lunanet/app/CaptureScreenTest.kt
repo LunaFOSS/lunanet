@@ -3,6 +3,8 @@ package com.lunanet.app
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import java.util.Base64
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -85,6 +87,28 @@ internal class CaptureScreenTest {
         ui.onNodeWithText("Delete record").performScrollTo().assertExists()
     }
 
+    @Test fun clearingDiskCapturesDropsTheOpenPreviewAndProtocolReport() {
+        setup()
+        val sent = "POST /notes HTTP/1.1\r\nHost: notes.example\r\nContent-Length: 10\r\n\r\nFresh note"
+        val row = doc("id" to "stored", "time" to System.currentTimeMillis(), "status" to "closed",
+            "app" to pkg, "domain" to "notes.example", "ip" to "192.0.2.19", "protocol" to "tcp",
+            "up" to sent.length, "sentPreview" to Base64.getEncoder().encodeToString(sent.encodeToByteArray()))
+        runBlocking { app.history.drain(eventPage(row)) }
+        assertNull(app.history.state.value.events.single().payload)
+        ui.onNodeWithText("Activity").performClick()
+        ui.awaitText("notes.example")
+        ui.onNodeWithText("notes.example").performClick()
+        ui.onNodeWithText("Protocol details").performScrollTo().performClick()
+        ui.awaitText("HTTP Host")
+        ui.onNodeWithText("Request and response data").performScrollTo().performClick()
+        ui.awaitText("Fresh note")
+        app.history.clearCaptures()
+        ui.awaitText("Captured data removed during cleanup.")
+        ui.onNodeWithText("Fresh note").assertDoesNotExist()
+        ui.onNodeWithText("HTTP Host").assertDoesNotExist()
+        ui.onNodeWithText("Search captured data").assertDoesNotExist()
+    }
+
     @Test fun openBothDirectionsFromCombinedHistoryIncludingRawAndDnsDetails() {
         setup()
         val now = System.currentTimeMillis()
@@ -125,6 +149,12 @@ internal class CaptureScreenTest {
         ui.onNodeWithText("Host: notes.example", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Received").performScrollTo().performClick()
         ui.awaitText("Saved")
+        ui.onNodeWithText("Saved").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Request and response data").performScrollTo().performClick()
+        ui.onNodeWithText("Saved").assertDoesNotExist()
+        ui.onNodeWithText("All pages · Sent and received").performScrollTo().assertIsDisplayed()
+        ui.preview("capture-search-row", isDialog())
+        ui.onNodeWithText("Request and response data").performScrollTo().performClick()
         ui.onNodeWithText("Saved").performScrollTo().assertIsDisplayed()
         ui.onNodeWithContentDescription("Close").performClick()
         ui.onNodeWithText("192.0.2.20").performClick()

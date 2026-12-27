@@ -53,7 +53,7 @@ internal fun domainReport(name: String, profile: Doc?, events: List<HistoryEntry
 
 @Composable
 internal fun DomainInfo(
-    name: String, match: DomainMatch?, profile: Doc?, history: History?,
+    name: String, match: DomainMatch?, profile: Doc?, history: ActivityRecords?,
     inferred: Boolean = false, manual: Boolean = false,
 ) = key(name, profile) {
     val app = LocalContext.current.applicationContext as NetApplication

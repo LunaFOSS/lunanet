@@ -126,7 +126,7 @@ internal fun LivePacketCapture(app: NetApplication, running: Boolean, home: () -
 }
 
 @Composable
-internal fun ExportRecord(entry: HistoryEntry, history: History) {
+internal fun ExportRecord(entry: HistoryEntry, history: ActivityRecords) {
     Disclosure("Export") {
         ExportOptions(listOf(entry), history, single = true)
     }
@@ -135,7 +135,8 @@ internal fun ExportRecord(entry: HistoryEntry, history: History) {
 private const val FILE_WARNING = "Unencrypted file · May contain passwords and messages"
 
 @Composable
-internal fun ExportOptions(rows: List<HistoryEntry>, history: History, single: Boolean = false) {
+internal fun ExportOptions(rows: List<HistoryEntry>, history: ActivityRecords, single: Boolean = false,
+    extra: (@Composable () -> Unit)? = null) {
     val app = LocalContext.current.applicationContext as NetApplication
     val documents = LocalDocuments.current
     val files = app.captureFiles
@@ -149,6 +150,7 @@ internal fun ExportOptions(rows: List<HistoryEntry>, history: History, single: B
     }
     Caption(FILE_WARNING)
     Panel {
+        extra?.invoke()
         if (captures > 0) Line("Packet capture (.pcap)",
             if (single) "For Wireshark" else if (captures == 1) "1 record with packets" else "$captures records with packets",
             Icons.Outlined.FileDownload, {

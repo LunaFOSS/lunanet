@@ -76,8 +76,8 @@ internal fun Doc.defaultDescription(p: Doc, includeFailure: Boolean = true): Str
 }
 
 internal fun Doc.routeDescription(p: Doc): String = when (val route = p.internet) {
-    "direct" -> if (p.optBoolean("noDirect")) "Blocked by direct access settings" else "Your regular internet connection"
-    "lan" -> if (p.optBoolean("noDirect")) "Blocked by direct access settings" else "Local network only"
+    "direct" -> if (p.optBoolean("noDirect")) "Blocked by Extra protection" else "Your regular internet connection"
+    "lan" -> if (p.optBoolean("noDirect")) "Blocked by Extra protection" else "Local network only"
     "block" -> "Blocked unless a rule allows it"
     else -> connection(route)?.let { c ->
         when {
@@ -109,7 +109,7 @@ internal fun Doc.planWarning(p: Doc): String? {
     val resolver = connection(dns)
     return when {
         p.internet in listOf("direct", "lan") && p.optBoolean("noDirect") ->
-            "Direct access is blocked. Choose a VPN or review Network → Extra protection."
+            "Traffic outside the VPN is blocked. Choose a VPN or review Network → Extra protection."
         p.internet == "block" -> if (p.activeIds.any { connection(it)?.isTail == true } && p.optBoolean("tailRoutes"))
             "Only Tailscale traffic and exceptions are allowed."
             else "Internet blocked unless a rule allows it."

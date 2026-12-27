@@ -67,6 +67,78 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         for (row in initial.events) storedArchive(row).add(row)
         for (row in initial.daily) storedArchive(row).daily[row.key()] = row
     }
+    // While paging newest first, the insertion order is not yet safe for
+    // oldest-first cleanup. Live polls continue to write to the same ledger.
+    var restoring = false
+        private set
+
+    fun beginRestore() { restoring = true }
+
+    fun restore(rows: List<HistoryEntry>, indexed: Boolean, now: Long, zone: ZoneId): Int {
+        check(restoring)
+        var read = rows.size
+        val db = requireNotNull(store)
+        val cutoff = if (options.days > 0) cleanupCutoff(now, zone, options.days) else Long.MIN_VALUE
+        val captureCutoff = if (options.captureDays > 0) cleanupCutoff(now, zone, options.captureDays) else Long.MIN_VALUE
+        fun applyPage() {
+            for (row in rows) {
+                val end = row.time + row.duration
+                when {
+                    end < cutoff -> db.delete(row)
+                    row.status == "total" -> {
+                        val key = row.key()
+                        val current = saved.daily[key]
+                        // An index entry added by the other cursor may appear
+                        // in this page. Only combine distinct stored totals.
+                        if (current?.diskId == row.diskId) {
+                            read--
+                            continue
+                        }
+                        if (current == null) {
+                            if (!indexed) db.indexUsage(row.diskId)
+                            saved.daily[key] = row
+                            storageBytes += row.diskSize
+                        } else {
+                            // A live poll can update this bucket before its old
+                            // row arrives. Fold both into one durable total,
+                            // atomically even if the process stops mid-restore.
+                            val combined = current.copy(up = current.up + row.up, down = current.down + row.down,
+                                count = current.count + row.count, blocked = current.blocked + row.blocked,
+                                failed = current.failed + row.failed)
+                            db.delete(row)
+                            storageBytes -= current.diskSize
+                            saved.daily[key] = saved.write(combined)
+                        }
+                    }
+                    else -> {
+                        val retained = if (row.captureSize > 0 && end < captureCutoff) db.removeCapture(row) else row
+                        saved.add(retained)
+                        storageBytes += retained.diskSize
+                        captureBytes += retained.captureSize
+                        closedSnapshot = null
+                    }
+                }
+            }
+        }
+        if (rows.any { it.status == "total" || it.time + it.duration < cutoff ||
+                it.captureSize > 0 && it.time + it.duration < captureCutoff }) db.transaction(::applyPage)
+        else applyPage()
+        return read
+    }
+
+    fun finishRestore() {
+        // A long capture can reserve its ID long before it closes.
+        val byEnd = saved.events.values.sortedWith(compareBy({ it.time + it.duration }, { it.diskId }))
+        saved.events.clear()
+        saved.captures.clear()
+        for (row in byEnd) saved.add(row)
+        val byDay = saved.daily.values.sortedWith(compareBy({ it.time }, { it.diskId }))
+        saved.daily.clear()
+        for (row in byDay) saved.daily[row.key()] = row
+        closedSnapshot = null
+        restoring = false
+    }
+
     private var storageBytes = initial.completedBytes
     var captureBytes = initial.completedCaptureBytes
         private set
@@ -82,13 +154,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
     fun snapshot(): HistoryState {
         // Idle ticks and open-connection updates should not copy the whole timeline.
         val closed = closedSnapshot ?: (saved.events.values + temporary.events.values).also { closedSnapshot = it }
-        val rows = if (active.isEmpty()) closed else {
-            val open = active.values.toList()
-            object : AbstractList<HistoryEntry>(), RandomAccess {
-                override val size = open.size + closed.size
-                override fun get(index: Int) = if (index < open.size) open[index] else closed[index - open.size]
-            }
-        }
+        val rows = if (active.isEmpty()) closed else LiveHistoryRows(active.values.toList(), closed)
         val pending = store?.pendingBytes ?: 0L
         return HistoryState(options, rows, saved.daily.values + temporary.daily.values, sessionStart,
             storageBytes + pending, ready = true, completedCount = closed.size, completedBytes = storageBytes,
@@ -294,6 +360,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
     }
 
     fun trim(now: Long, zone: ZoneId) {
+        if (restoring) return
         if (options.days > 0) {
             val cutoff = cleanupCutoff(now, zone, options.days)
             if (cutoff != lastCutoff) {

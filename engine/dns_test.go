@@ -151,6 +151,11 @@ func TestDNSRouteAndVisibility(t *testing.T) {
 				t.Fatal("response altered")
 			}
 			ev := s.r.stats.poll()[0]
+			info := ev["details"].(map[string]any)
+			if tc.explicit && info["dnsSource"] != "rule" || tc.dns == "route" && info["dnsSource"] != "route" ||
+				tc.expected != "b" && (info["appRoute"] != "b" || info["dnsSource"] != "profile") {
+				t.Errorf("wrong DNS choice: %v", info)
+			}
 			if ev["route"] != tc.expected || ev["dns"] != true || ev["status"] != "closed" {
 				t.Errorf("record: %v", ev)
 			}

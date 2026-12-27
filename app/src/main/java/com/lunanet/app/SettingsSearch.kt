@@ -26,6 +26,7 @@ internal enum class SettingsPage(val title: String, val icon: ImageVector) {
     HISTORY("Activity settings", Icons.Outlined.History),
     PERMISSIONS("Permissions and app lock", Icons.Outlined.Lock),
     APPEARANCE("Appearance", Icons.Outlined.Palette),
+    SNAPSHOTS("Configuration history", Icons.Outlined.Restore),
     TRANSFER("Export and import", Icons.AutoMirrored.Outlined.CompareArrows),
     ABOUT("About", Icons.Outlined.Info),
 }
@@ -44,6 +45,7 @@ private fun availableSettings(
     add(SettingsPage.PROFILES, "Edit profiles", "rename copy delete add new create")
     add(SettingsPage.PROTECTION, "Always-on VPN", "android reconnect")
     add(SettingsPage.PROTECTION, "Block connections without VPN", "kill switch killswitch android lockdown")
+    add(SettingsPage.PROTECTION, "Protection audit", "outside vpn direct access rules dns backup failover timeline")
     if (historyReady) {
         add(SettingsPage.HISTORY, "Save new activity", "logging persistence recording history")
         add(SettingsPage.HISTORY, "How much to capture", "packet bytes limit")
@@ -63,6 +65,8 @@ private fun availableSettings(
     add(SettingsPage.APPEARANCE, "Theme", "dark light mode")
     add(SettingsPage.APPEARANCE, if (customTheme) "Colors" else "Accent color", "accent colors colours custom")
     add(SettingsPage.APPEARANCE, "Interface size", "font text scale zoom")
+    add(SettingsPage.SNAPSHOTS, "Save snapshot", "local version encrypted compare changes rollback restore undo profiles rules")
+    add(SettingsPage.SNAPSHOTS, "Automatic snapshots", "retention cleanup delete limit")
     add(SettingsPage.TRANSFER, "Export settings", "backup encrypted")
     add(SettingsPage.TRANSFER, "Import settings", "restore backup")
     add(SettingsPage.ABOUT, "Open source licenses", "version build licence")

@@ -15,16 +15,16 @@ private const val RAW_IP = 101
 private const val SNAP_LENGTH = 65535
 
 // The Go recorder writes classic little-endian PCAP 2.4 with microsecond timestamps.
-private val fileHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+internal val pcapHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
     .putInt(0xa1b2c3d4.toInt()).putShort(2).putShort(4).putLong(0)
     .putInt(SNAP_LENGTH).putInt(RAW_IP).array()
 
 // Validate the entire stored trace before offering any packet offsets. Each record
 // from this recorder contains a whole app-side IP packet, including its IP header.
 internal fun parsePackets(bytes: ByteArray): List<PacketSlice> {
-    if (bytes.size < fileHeader.size || fileHeader.indices.any { fileHeader[it] != bytes[it] }) return emptyList()
+    if (bytes.size < pcapHeader.size || pcapHeader.indices.any { pcapHeader[it] != bytes[it] }) return emptyList()
     val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    input.position(fileHeader.size)
+    input.position(pcapHeader.size)
     val packets = mutableListOf<PacketSlice>()
     while (input.hasRemaining()) {
         if (input.remaining() < RECORD_HEADER) return emptyList()
@@ -127,7 +127,7 @@ internal suspend fun mergePacketFile(
     }
     val cache = PacketCache()
     var skipped = 0
-    out.write(fileHeader)
+    out.write(pcapHeader)
     while (pending.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
         val cursor = pending.remove()

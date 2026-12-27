@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retainManagedRetainedValuesStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -31,7 +32,7 @@ class MainActivity : ComponentActivity() {
     private val navigation by viewModels<NetNavigation>()
     private var away = true
     private var unlocked by mutableStateOf(false)
-    private val documents = Documents(this, { navigation.transfer?.document }) {
+    private val documents = Documents(this, { navigation.transfer?.document ?: navigation.captures?.document }) {
         app.settings.value?.optBoolean("lock") == true && (away || !unlocked)
     }
     private val unlock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -99,6 +100,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settingsNavigation = rememberSettingsNavigation(navigation)
+            val unlockedView = retainManagedRetainedValuesStore()
             val state by app.settings.collectAsStateWithLifecycle()
             val cfg = state
             val blockScreenshots = cfg?.optBoolean("blockScreenshots") == true
@@ -140,7 +142,9 @@ class MainActivity : ComponentActivity() {
                         LocalScreenshotPolicy provides if (blockScreenshots) SecureFlagPolicy.SecureOn else SecureFlagPolicy.SecureOff
                     ) {
                         ConnectionPermissions(app, cfg)
-                        NetScreen(app, cfg, navigation, settingsNavigation)
+                        unlockedView.Visit {
+                            NetScreen(app, cfg, navigation, settingsNavigation)
+                        }
                     }
                 }
             }

@@ -64,16 +64,28 @@ func TestWebsiteRulesThroughTUN(t *testing.T) {
 	hello := logTestHello(host, append([]byte{0xfe, 0x0d, 0, 2, 0, 0, 0, 21, 8, 0}, make([]byte, 2048)...))
 	for _, test := range []struct {
 		proto, route string
+		global       bool
 	}{
-		{"tcp", "alternate"},
-		{"tcp", "block"},
-		{"udp", "alternate"},
+		{"tcp", "alternate", false},
+		{"tcp", "block", false},
+		{"udp", "alternate", false},
+		{"tcp", "block", true},
+		{"udp", "block", true},
 	} {
-		t.Run(test.proto+"-"+test.route, func(t *testing.T) {
+		name := test.proto + "-" + test.route
+		if test.global {
+			name += "-global"
+		}
+		t.Run(name, func(t *testing.T) {
 			r := new(router)
-			app := websiteTUN(t, r, profile{Route: "primary", NoDirect: true, Rules: []rule{
+			pr := profile{Route: "primary", NoDirect: true, Rules: []rule{
 				{Enabled: true, Name: "Website", Domains: host, Route: test.route},
-			}})
+			}}
+			if test.global {
+				pr.Rules = []rule{{Enabled: true, Name: "Skip", Route: "alternate", Bypass: true, Stop: "match"}}
+				pr.Protections = []protection{{ID: guardOne, Enabled: true, Name: "Website", Domains: host, Requirement: "block"}}
+			}
+			app := websiteTUN(t, r, pr)
 			client, server := net.Pipe()
 			defer client.Close()
 			defer server.Close()
@@ -115,12 +127,25 @@ func TestWebsiteRulesThroughTUN(t *testing.T) {
 				}
 			}
 			if test.route == "block" {
-				if _, err := c.Read(make([]byte, 1)); err == nil || ctx.Err() != nil {
-					t.Fatalf("expected prompt close on blocked website, got %v", err)
+				if test.proto == "tcp" {
+					if _, err := c.Read(make([]byte, 1)); err == nil || ctx.Err() != nil {
+						t.Fatalf("expected prompt close on blocked website, got %v", err)
+					}
 				}
 				rows := r.stats.poll()
-				if len(rows) != 1 || rows[0]["status"] != "blocked" || rows[0]["rule"] != "Website" || rows[0]["domain"] != host {
+				for len(rows) == 0 && ctx.Err() == nil {
+					time.Sleep(time.Millisecond)
+					rows = r.stats.poll()
+				}
+				if len(rows) != 1 || rows[0]["status"] != "blocked" || rows[0]["domain"] != host {
 					t.Fatal("missing website block in Activity")
+				}
+				if test.global {
+					if rows[0]["rule"] != "Skip" || rows[0]["details"].(map[string]any)["protection"] != "Website" {
+						t.Fatal("missing global protection or matched rule")
+					}
+				} else if rows[0]["rule"] != "Website" {
+					t.Fatal("missing blocking rule")
 				}
 				return
 			}

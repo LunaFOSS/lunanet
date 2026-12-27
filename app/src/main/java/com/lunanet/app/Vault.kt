@@ -60,6 +60,17 @@ internal class Vault(context: Context) {
         }
     }
     @Synchronized fun delete(name: String) = file(name).delete()
+
+    @Synchronized fun size(name: String): Long = file(name).baseFile.length()
+
+    // AtomicFile may leave a temporary file if the process dies while writing.
+    @Synchronized fun discardUnlistedSnapshots(kept: Set<String>) {
+        root.listFiles()?.forEach { item ->
+            if (item.name.startsWith("snapshot-") && item.name.substringBefore('.') !in kept && item.isFile) {
+                check(item.delete() || !item.exists())
+            }
+        }
+    }
 }
 
 internal object Backup {

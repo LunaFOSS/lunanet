@@ -46,6 +46,37 @@ internal class HistoryFirstRunTest {
         ui.onNodeWithText("First 512 KiB each way").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun savedRowsAndUsageAreAvailableDuringStartupAndAfterStop() {
+        ui.awaitText("Activity")
+        val app = ui.activity.application as NetApplication
+        ui.waitUntil(10_000) { app.history.state.value.ready }
+        val pkg = app.installSample("Reader", android.R.drawable.ic_menu_agenda, "#366C60")
+        val event = HistoryEntry("past", System.currentTimeMillis() - 60_000, app = pkg,
+            status = "closed", domain = "saved.example", visibility = "tls", up = 1200)
+        val loading = HistoryState(options = HistoryOptions(persistent = true), restoring = true,
+            events = listOf(event), daily = listOf(event.copy(id = "usage", status = "total")))
+        ui.runOnIdle {
+            app.phase.value = Phase.STARTING
+            app.history.testState.value = loading
+        }
+        ui.onAllNodesWithText("Activity").onFirst().performClick()
+        ui.awaitText("saved.example")
+        ui.onNodeWithText("Loading older activity", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("Data usage").performClick()
+        ui.awaitText("Reader")
+        ui.onNodeWithText("History").performClick()
+        ui.onNodeWithText("This session").performClick()
+        ui.runOnIdle {
+            app.phase.value = Phase.OFF
+            app.history.testState.value = loading.copy(ready = true, restoring = false)
+        }
+        ui.awaitText("Show saved history")
+        ui.onNodeWithText("Show saved history").performClick()
+        ui.awaitText("saved.example")
+        ui.onNodeWithText("Data usage").performClick()
+        ui.awaitText("Reader")
+    }
+
     @Test fun oneTimelineShowsPastEventsAndActiveConnectionsWithQuickFilters() {
         val app = ui.activity.application as NetApplication
         app.installSample("Reader", android.R.drawable.ic_menu_agenda, "#366C60")

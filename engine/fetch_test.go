@@ -60,7 +60,7 @@ func TestFetchOnlyExplicitActiveRoute(t *testing.T) {
 		t.Fatal("tailnet selected a system resolver")
 	}
 	r.stop()
-	if _, err := r.fetch(id, "https://example.org", true); err == nil {
+	if _, err := r.fetch(id, "https://example.org"); err == nil {
 		t.Fatal("inactive router performed a download")
 	}
 }

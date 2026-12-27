@@ -24,7 +24,7 @@ internal fun Doc.profileSummary(profile: Doc): String {
         if (mode == NetMode.CUSTOM) add(routeDescription(profile))
         else if (mode.vpn) add(routeName(profile.internet))
         else if (profile.internet == "direct") add(if (profile.optBoolean("noDirect"))
-            "Direct access blocked" else "Regular internet · no VPN")
+            "Traffic outside the VPN blocked" else "Regular internet · no VPN")
         val others = active.filter { it.id != profile.internet }
         if (others.size == 1) add(others.first().name)
         if (others.size > 1) add("${others.size} more connections")

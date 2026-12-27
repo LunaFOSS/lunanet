@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,7 +117,7 @@ internal fun ColorEditor(
     prefs: Map<String, String>, slot: ColorSlot, close: () -> Unit, apply: (String?) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val draft = remember(slot) { ColorDraft((prefs.color(slot) ?: slot.displayed(colors)).toArgb()) }
+    val draft = retain(slot) { ColorDraft((prefs.color(slot) ?: slot.displayed(colors)).toArgb()) }
     val candidate = prefs + (slot.key to draft.color.colorHex())
     val preview = rememberNetColors(if (slot == ColorSlot.SEED) candidate + ("accent" to "CUSTOM") else candidate)
     Sheet(slot.label, close, titleAction = {

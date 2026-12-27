@@ -151,7 +151,7 @@ func TestTunnelConditionEvidenceAndRemoval(t *testing.T) {
 	sample := packet{IP: target.Addr(), Protocol: "tcp", Port: 443}
 	check := func(settings settings, down, want string) {
 		t.Helper()
-		out, err := r.trace(settings, sample, down)
+		out, err := r.trace(settings, sample, failureScenario{Down: []string{down}})
 		if err != nil {
 			t.Fatal(err)
 		}

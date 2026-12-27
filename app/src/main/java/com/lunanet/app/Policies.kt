@@ -147,7 +147,7 @@ private fun FilterLists(app: NetApplication, cfg: Doc, p: Doc) {
 }
 
 @Composable
-private fun ListEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Doc, close: () -> Unit) {
+internal fun ListEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Doc, close: () -> Unit) {
     var draft by remember { mutableStateOf(initial) }
     var remove by remember { mutableStateOf(false) }
     val exists = remember(initial) { p.rows("lists").any { it.id == initial.id } }

@@ -32,6 +32,8 @@ internal class HttpMessage(
     val bodyBytesOnWire: Int,
     val trailers: HttpFields,
     val incomplete: String,
+    val offset: Int,
+    val lineBytes: Int,
 ) {
     val method get() = line.substringBefore(' ')
     val target get() = line.substringAfter(' ').substringBeforeLast(' ')
@@ -185,15 +187,16 @@ private class HttpStream(private val bytes: ByteArray, private val openEnded: Bo
             problem = "Incomplete or unreadable HTTP message"
             return null
         }
+        val lineBytes = cursor - start - 2
         val headers = mutableListOf<Pair<String, String>>()
         val trailers = mutableListOf<Pair<String, String>>()
         if (!fields(headers)) {
             problem = "Incomplete or malformed headers"
-            return HttpMessage(first, headers, -1, emptyBody, -1, trailers, problem)
+            return HttpMessage(first, headers, -1, emptyBody, -1, trailers, problem, start, lineBytes)
         }
         val bodyStart = cursor
         fun result(data: ByteArray = emptyBody) = HttpMessage(
-            first, headers, bodyStart - start, data, if (problem.isEmpty()) cursor - bodyStart else -1, trailers, problem,
+            first, headers, bodyStart - start, data, if (problem.isEmpty()) cursor - bodyStart else -1, trailers, problem, start, lineBytes,
         )
         if (method != null) {
             val status = first.substring(9, 12).toInt()

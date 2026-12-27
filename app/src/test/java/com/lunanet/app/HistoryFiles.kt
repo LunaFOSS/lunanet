@@ -20,3 +20,10 @@ internal class HistoryFiles : TemporaryFolder() {
         }
     }
 }
+
+internal fun HistoryStore.open(): HistoryState {
+    val start = prepare()
+    if (start.through == 0L) return HistoryState(start.options, ready = true)
+    removeAbandoned(start.through)
+    return readRows(start.options)
+}

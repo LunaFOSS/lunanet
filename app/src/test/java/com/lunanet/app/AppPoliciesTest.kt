@@ -86,4 +86,24 @@ internal class AppPoliciesTest {
         ui.onNodeWithText("Exact website name").assertTextContains("shared.example")
         assertSame(profile, app.settings.value!!.profiles.single())
     }
+
+    @Test fun globalProtectionsIncludeSharedLimitsAndStartNewDraftsForTheViewedApp() {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        ui.waitUntil(10_000) { app.settings.value != null }
+        app.installSample("Reader", pkg = pkg)
+        fun limit(name: String, apps: String) = doc("id" to newId(), "enabled" to true,
+            "requirement" to "vpn", "name" to name, "apps" to apps)
+        val cfg = initial().change("protections" to JSONArray(listOf(
+            limit("Shared", "$pkg, $other"), limit("Music only", other), limit("All traffic", ""))))
+        app.settings.value = cfg
+        ui.setContent { LunaTheme { AppPolicies(app, cfg.profiles.single(), pkg, {}) {} } }
+
+        ui.onNodeWithText("Global protections").performClick()
+        ui.onNodeWithText("Shared").assertExists()
+        ui.onNodeWithText("All traffic").assertExists()
+        ui.onNodeWithText("Music only").assertDoesNotExist()
+        ui.onNodeWithText("Add protection").performClick()
+        ui.onNodeWithContentDescription("Remove $pkg").assertExists()
+        ui.onNodeWithText("Apply to all traffic").assertDoesNotExist()
+    }
 }

@@ -37,21 +37,7 @@ internal fun inspectDnsRecords(received: ByteArray): ProtocolDetails {
                     report.field("EDNS", "UDP limit $classCode bytes" + if (ttl and 0x8000L != 0L) "\nDNSSEC OK" else "")
                 } else {
                     val value = if (classCode == 1) readWire { data.recordValue(type) } else null
-                    val kind = when (type) {
-                        1 -> "A"
-                        2 -> "NS"
-                        5 -> "CNAME"
-                        6 -> "SOA"
-                        12 -> "PTR"
-                        15 -> "MX"
-                        16 -> "TXT"
-                        28 -> "AAAA"
-                        33 -> "SRV"
-                        64 -> "SVCB"
-                        65 -> "HTTPS"
-                        257 -> "CAA"
-                        else -> "Type $type"
-                    }
+                    val kind = dnsRecordType(type)
                     report.field("$section · $kind", "$name\n${value ?: "See raw bytes"}\nTTL $ttl s")
                 }
             }
@@ -65,9 +51,26 @@ internal fun inspectDnsRecords(received: ByteArray): ProtocolDetails {
 
 private fun ByteBuffer.u32() = int.toLong() and 0xffffffffL
 
+internal fun dnsRecordType(type: Int) = when (type) {
+    1 -> "A"
+    2 -> "NS"
+    5 -> "CNAME"
+    6 -> "SOA"
+    12 -> "PTR"
+    15 -> "MX"
+    16 -> "TXT"
+    28 -> "AAAA"
+    33 -> "SRV"
+    41 -> "OPT"
+    64 -> "SVCB"
+    65 -> "HTTPS"
+    257 -> "CAA"
+    else -> "Type $type"
+}
+
 // RFC 1035 §4.1.4. Follow only earlier offsets within the original packet.
 // Bound both the expanded name and the number of compression pointers.
-private fun ByteBuffer.dnsName(compressed: Boolean = true): String {
+internal fun ByteBuffer.dnsName(compressed: Boolean = true): String {
     val labels = mutableListOf<String>()
     var cursor = this
     var length = 1
@@ -108,7 +111,7 @@ private fun ByteBuffer.ip(length: Int): String {
     return requireNotNull(InetAddress.getByAddress(address).hostAddress)
 }
 
-private fun ByteBuffer.recordValue(type: Int): String? {
+internal fun ByteBuffer.recordValue(type: Int): String? {
     val value = when (type) {
         1 -> ip(4)
         28 -> ip(16)

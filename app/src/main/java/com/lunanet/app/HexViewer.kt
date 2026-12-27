@@ -2,15 +2,17 @@ package com.lunanet.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,23 +33,29 @@ import kotlinx.coroutines.withContext
 private enum class HexTool { OFFSET, COPY, EXPAND }
 
 @Composable
-internal fun HexBytes(bytes: ByteArray, base: Long = 0) {
+internal fun HexBytes(bytes: ByteArray, base: Long = 0, fields: List<PacketField> = emptyList(),
+    initialRange: IntRange? = null) {
     if (bytes.isEmpty()) return
-    val selection = remember(base) { ByteSelection() }
+    val selection = retain(base, initialRange) {
+        ByteSelection().apply { range = initialRange?.takeIf { !it.isEmpty() && it.first >= 0 && it.last < bytes.size } }
+    }
     val height = LocalWindowInfo.current.containerDpSize.height
-    HexViewer(bytes, base, selection, Modifier.fillMaxWidth().heightIn(max = (height * .6f).coerceAtLeast(120.dp)))
+    val minimum = if (fields.isEmpty()) 120.dp else 200.dp
+    HexViewer(bytes, base, selection, Modifier.fillMaxWidth().heightIn(max = (height * .6f).coerceAtLeast(minimum)),
+        fields, initial = selection.range?.first ?: 0)
 }
 
 @Composable
 private fun HexViewer(bytes: ByteArray, base: Long, selection: ByteSelection, modifier: Modifier,
-    initial: Int = 0, expanded: Boolean = false) {
+    fields: List<PacketField>, initial: Int = 0, expanded: Boolean = false) {
     val measurer = rememberTextMeasurer()
     val compact = byteStyle().copy(letterSpacing = 0.sp, lineHeight = 20.sp)
     val digits = (base + bytes.lastIndex).toString(16).length.coerceAtLeast(4)
     var tool by rememberMenuState<HexTool?>(null)
     var finding by rememberMenuState(false)
-    var expandedAt by remember { mutableIntStateOf(0) }
-    BoxWithConstraints(modifier) {
+    var expandedAt by retain { mutableIntStateOf(0) }
+    val request = remember { BringIntoViewRequester() }
+    BoxWithConstraints(modifier.bringIntoViewRequester(request)) {
         val width = constraints.maxWidth - with(LocalDensity.current) { HexScrollbarWidth.roundToPx() }
         val (layout, style, cell) = remember(measurer, compact, width, digits, bytes.size, expanded) {
             fun measure(style: TextStyle) = measurer.measure("0".repeat(64), style).size.width / 64f
@@ -69,16 +77,27 @@ private fun HexViewer(bytes: ByteArray, base: Long, selection: ByteSelection, mo
             selection.range = range
             val row = range.first / columns
             val visible = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == row }
-            if (visible == null || visible.offset < 0 || visible.offset + visible.size > scroll.layoutInfo.viewportEndOffset)
-                scope.launch { scroll.scrollToItem((row - 2).coerceAtLeast(0)) }
+            if (visible == null || visible.offset < 0 || visible.offset + visible.size > scroll.layoutInfo.viewportEndOffset) {
+                val contextRows = minOf(2, scroll.layoutInfo.visibleItemsInfo.size / 3)
+                scope.launch { scroll.scrollToItem((row - contextRows).coerceAtLeast(0)) }
+            }
         }
         val mark = selection.range?.takeIf { it.last < bytes.size }
+        // Rotation changes how many bytes fit in each row. Keep the selected
+        // field in view without interfering with a drag in the current layout.
+        LaunchedEffect(columns, selection) {
+            if (mark != null) reveal(mark)
+        }
         val range = mark ?: bytes.indices
         Column {
+            if (fields.isNotEmpty() && !finding) PacketFieldPicker(fields, mark) {
+                reveal(it)
+                scope.launch { request.bringIntoView() }
+            }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 if (mark != null) CompactAction("Clear selection", Icons.Outlined.Close) { selection.range = null }
-                CompactAction("Find bytes", Icons.Outlined.Search, toggled = finding) { finding = !finding }
+                CompactAction("Find on this page", Icons.Outlined.Search, toggled = finding) { finding = !finding }
                 CompactAction("Go to offset or select range", Icons.Outlined.Numbers) { tool = HexTool.OFFSET }
                 CompactAction(if (mark == null) "Copy bytes" else "Copy selection", Icons.Outlined.ContentCopy) {
                     tool = HexTool.COPY
@@ -111,13 +130,13 @@ private fun HexViewer(bytes: ByteArray, base: Long, selection: ByteSelection, mo
                 close()
             }, maxWidth = Dp.Infinity) {
                 HexViewer(bytes, base, selection, Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp),
-                    expandedAt, expanded = true)
+                    fields, expandedAt, expanded = true)
             }
         }
     }
 }
 
-private fun byteRangeLabel(range: IntRange, base: Long): String {
+internal fun byteRangeLabel(range: IntRange, base: Long): String {
     val start = "0x" + (base + range.first).toString(16)
     return if (range.byteCount == 1) "$start · 1 byte"
     else "$start–0x${(base + range.last).toString(16)} · ${range.byteCount} bytes"
@@ -125,8 +144,8 @@ private fun byteRangeLabel(range: IntRange, base: Long): String {
 
 @Composable
 private fun OffsetSheet(size: Int, base: Long, close: () -> Unit, reveal: (IntRange) -> Unit) {
-    var start by remember { mutableStateOf("") }
-    var end by remember { mutableStateOf("") }
+    var start by retain { mutableStateOf("") }
+    var end by retain { mutableStateOf("") }
     val from = parseBytePosition(start, base, size)
     val last = if (end.isBlank()) from else parseBytePosition(end, base, size)
     val valid = from != null && last != null && last >= from
@@ -145,23 +164,25 @@ private fun OffsetSheet(size: Int, base: Long, close: () -> Unit, reveal: (IntRa
 
 @Composable
 private fun FindBytes(bytes: ByteArray, reveal: (IntRange) -> Unit, selection: ByteSelection) {
-    var query by remember { mutableStateOf("") }
-    var hex by remember { mutableStateOf(false) }
+    var query by retain { mutableStateOf("") }
+    var hex by retain { mutableStateOf(false) }
     val pattern = remember(query, hex) { bytePattern(query, hex) }
     var matches by remember { mutableStateOf<ByteMatches?>(null) }
     LaunchedEffect(bytes, pattern) {
         matches = null
+        val previous = selection.range
         if (query.isNotEmpty()) selection.range = null
         if (pattern == null) return@LaunchedEffect
         val results = withContext(Dispatchers.Default) { bytes.findBytes(pattern) }
         matches = results
-        results.next(-1, true)?.let(reveal)
+        if (previous != null && results.next(previous.first - 1, true) == previous) selection.range = previous
+        else results.next(-1, true)?.let(reveal)
     }
     val result = matches
     fun step(next: Boolean) {
         result?.next(selection.range?.first ?: -1, next)?.let(reveal)
     }
-    Field(if (hex) "Find hex" else "Find text", query, placeholder = if (hex) "17 03 03" else "UTF-8",
+    Field(if (hex) "Hex on this page" else "Text on this page", query, placeholder = if (hex) "17 03 03" else "UTF-8",
         trailingIcon = {
             TextButton(onClick = { hex = !hex }) { Text(if (hex) "Text" else "Hex") }
         }) { query = it.take(4096) }
@@ -194,7 +215,6 @@ private fun CopyBytes(bytes: ByteArray, range: IntRange, columns: Int, base: Lon
             return@LaunchedEffect
         }
         val clip = ClipData.newPlainText("Captured bytes", text)
-        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         try {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
             if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()

@@ -7,20 +7,60 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-internal class RulePreviewRow(val event: HistoryEntry, val changes: Set<String>, val unknown: String?)
+internal class RulePreviewRow(val event: HistoryEntry, val changes: Set<String>, val unknown: String?, val expectation: String = "")
 
 private const val PREVIEW_BATCH = 256
 private const val PREVIEW_DETAIL_CHARS = 256 * 1024
 
+// A folder or provider can still have the same route ID after every
+// enabled server in it has changed. Index the two selections once per plan.
+private fun Doc.eligibleServers(profile: Doc): Map<String, List<Doc>> {
+    val enabled = profile.activeIds.toSet()
+    val routes = mutableMapOf<String, MutableList<Doc>>()
+    fun add(route: String, server: Doc) { routes.getOrPut(route) { mutableListOf() }.add(server) }
+    for (c in connections) {
+        if (c.id !in enabled) continue
+        add(c.id, c)
+        if (c.isTail) add(TAIL_BACKUP, c)
+        if (c.isVpn) for (key in listOf("group", "provider")) {
+            val value = c.text(key)
+            if (value.isNotBlank()) add("$key:$value", c)
+        }
+    }
+    return routes
+}
+
+private fun List<Doc>.sameServers(other: List<Doc>): Boolean = size == other.size && indices.all { i ->
+    val a = this[i]
+    val b = other[i]
+    a === b || a.id == b.id && a.text("kind") == b.text("kind") &&
+        a.text("config") == b.text("config") && a.text("exit") == b.text("exit")
+}
+
+private fun Doc.previewLists() = rows("lists").filter { it.optBoolean("enabled") }.map { list ->
+    doc("name" to list.name, "text" to list.text("text"), "enabled" to true, "allow" to list.optBoolean("allow"))
+}
+
 // Both decisions use the same settings snapshots and offline databases,
 // including when a result is opened after new activity has arrived.
 internal class RulePreviewPlan(
-    private val cfg: Doc,
-    private val profile: Doc,
-    proposed: Doc,
+    val cfg: Doc,
+    val profile: Doc,
+    val proposed: Doc,
     private val databases: IpDatabases,
+    val draft: Doc = proposed.profiles.first { it.id == profile.id },
+    val scenario: FailureScenario = FailureScenario.empty,
 ) {
-    private val draft by lazy { proposed.profiles.first { it.id == profile.id } }
+    private val changedRoutes by lazy {
+        if (cfg.opt("connections") === proposed.opt("connections") && profile.activeIds == draft.activeIds) emptySet()
+        else {
+            val before = cfg.eligibleServers(profile)
+            val after = proposed.eligibleServers(draft)
+            (before.keys + after.keys).filterTo(mutableSetOf()) { route ->
+                !before[route].orEmpty().sameServers(after[route].orEmpty())
+            }
+        }
+    }
     private val usesOperators by lazy { profile.needsOperators() || draft.needsOperators() }
     private val usesCountry by lazy {
         listOf(profile, draft).any { p ->
@@ -28,18 +68,31 @@ internal class RulePreviewPlan(
         }
     }
 
-    private suspend inline fun <T> withPlan(action: (String) -> T): T {
-        // A rule edit shares the existing filter lists. Send their text once
-        // and keep connection credentials out of the native preview entirely.
-        check(profile.opt("lists") === draft.opt("lists"))
-        val activeLists = profile.rows("lists").filter { it.optBoolean("enabled") }
-        val command = doc(
-            "current" to profile.change("lists" to JSONArray(activeLists)),
-            "proposed" to draft.change("lists" to null),
-            "tails" to JSONArray(cfg.connections.filter { it.isTail }.map { it.id }),
+    private val setup by lazy {
+        // Omit only genuinely identical filters. An explicit empty list
+        // removes all filters. Never send subscription URLs or VPN configs.
+        val activeLists = profile.previewLists()
+        val replacement = if (profile.opt("lists") === draft.opt("lists")) null else {
+            val lists = draft.previewLists()
+            if (lists.size == activeLists.size && lists.indices.all { i ->
+                val a = activeLists[i]
+                val b = lists[i]
+                a.name == b.name && a.optBoolean("allow") == b.optBoolean("allow") && a.text("text") == b.text("text")
+            }) null else JSONArray(lists)
+        }
+        doc(
+            "current" to profile.withProtections(cfg).change("lists" to JSONArray(activeLists)),
+            "proposed" to draft.withProtections(proposed).change("lists" to replacement),
+            "links" to cfg.simulationLinks(),
+            "proposedLinks" to proposed.simulationLinks(),
+            "simulation" to scenario.payload(),
+            "changedRoutes" to JSONArray(changedRoutes),
         )
+    }
+
+    private suspend inline fun <T> withPlan(action: (String) -> T): T {
         currentCoroutineContext().ensureActive()
-        val id = Native.request("beginReplay", command).getString("id")
+        val id = Native.request("beginReplay", setup).getString("id")
         try {
             currentCoroutineContext().ensureActive()
             return action(id)
@@ -127,7 +180,7 @@ internal class RulePreviewPlan(
                         val changes = item.values("changes")
                         val unknown = item.text("unknown").takeIf { it.isNotBlank() }
                         results.add(RulePreviewRow(rows[i], groups.getOrPut(changes) { changes.toSet() },
-                            unknown?.let { reasons.getOrPut(it) { it } }))
+                            unknown?.let { reasons.getOrPut(it) { it } }, item.text("expectation")))
                     }
                     if (end == history.size || start == 0 || System.nanoTime() - lastUpdate >= 100_000_000L) {
                         withContext(caller) { onProgress(end, history.size) }

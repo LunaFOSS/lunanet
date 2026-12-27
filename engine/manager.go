@@ -13,11 +13,12 @@ import (
 )
 
 type settings struct {
-	Connections []connection
-	Profile     profile
-	Env         network
-	Dir         string
-	Protection  string // Only the service's temporary block-all policy sets this.
+	Connections  []connection
+	Profile      profile
+	RuleRevision uint64
+	Env          network
+	Dir          string
+	Protection   string // Only the service's temporary block-all policy sets this.
 }
 
 // mu guards the current policy, links and session. Changes that can

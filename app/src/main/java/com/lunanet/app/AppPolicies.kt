@@ -54,7 +54,7 @@ internal fun AppPolicies(
     val companies = if (needsCompanies || editing != null) rememberCompanies() else emptyMap()
     SheetFrame("Rules and approvals", close, titleAction = {
         HelpButton("Which policies appear here?") {
-            Caption("These settings belong to the current profile. Rules keep their priority numbers. A destination, condition or earlier rule can change which ones run.")
+            Caption("Global protections apply across profiles. Other settings belong to the current profile. A destination, condition or earlier rule can change which rules run.")
             Section("Shared settings")
             Caption("Editing a rule or decision for several apps changes it for all of them. Under Any list, a destination can match even when this app isn’t listed.")
             Section("Saved decisions")
@@ -77,6 +77,7 @@ internal fun AppPolicies(
                     HorizontalDivider()
                     Line("Unfamiliar traffic", joinFields(firewallModes[policies.mode].orEmpty(), policies.source),
                         Icons.Outlined.Shield, { access = true })
+                    GlobalProtectionLink(app, cfg, profile, appKey)
                 }
             }
             if (showDecisions) {

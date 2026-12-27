@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.*
@@ -102,7 +103,7 @@ internal fun GroupRow(
 }
 
 @Composable
-private fun InferredMarker(description: String) {
+internal fun InferredMarker(description: String) {
     Text("≈", Modifier.semantics { contentDescription = description },
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
@@ -110,7 +111,7 @@ private fun InferredMarker(description: String) {
 @Composable
 internal fun HistoryRow(
     entry: HistoryEntry, source: HistorySource, appLabel: String, stacked: Boolean,
-    report: ((ReportSubject) -> Unit)? = null, open: () -> Unit,
+    report: ((ReportSubject) -> Unit)? = null, routeNote: String = "", bookmarked: Boolean = false, open: () -> Unit,
 ) = with(entry) {
     val daily = source == HistorySource.DAILY
     val subtitle = when {
@@ -122,7 +123,7 @@ internal fun HistoryRow(
     val outcome = when {
         daily -> joinFields(if (blocked > 0) "$blocked blocked" else "", if (failed > 0) "$failed failed" else "")
         status == "closed" -> ""
-        else -> activityStatus(status)
+        else -> statusLabel
     }
     val service = if (daily || dns) "" else listOf(
         applicationProtocol.ifEmpty { protocol.uppercase() },
@@ -136,6 +137,8 @@ internal fun HistoryRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HistoryTitle(appLabel, Modifier.weight(1f))
+                if (bookmarked) Icon(Icons.Filled.Bookmark, "Bookmarked", Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.primary)
                 if (!stacked) {
                     if (!daily && bytes > 0) HistoryCaption(trafficBytes(bytes))
                     if (daily) Text(trafficBytes(bytes), style = MaterialTheme.typography.labelLarge)
@@ -156,6 +159,7 @@ internal fun HistoryRow(
                 if (!stacked && service.isNotEmpty() && (outcome.isEmpty() || applicationProtocol.isNotEmpty())) HistoryCaption(service)
                 if (!stacked && !daily && outcome.isNotEmpty()) EventStatus(outcome, status)
             }
+            if (routeNote.isNotEmpty()) HistoryCaption(routeNote)
             if (stacked || (daily && outcome.isNotEmpty())) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (dns) DnsLookupStatus(entry)

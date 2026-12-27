@@ -7,9 +7,9 @@
 | Switch servers, add a tailnet or use an exit node | [Network](#network) · [Tailscale exit nodes](#tailscale-exit-nodes) · [Profiles](#profiles) |
 | Route traffic or restrict access | [Rules](#rules) · [Interactive firewall](#interactive-firewall) · [Groups and schedules](#groups-and-schedules) · [Preview a change](#preview-a-rule-change) |
 | Control website lookups and filtering | [DNS and filters](#dns-and-filters) · [Website rules](#website-rules) · [Domain categories](#domain-categories-and-companies) |
-| Investigate traffic or get notified | [Activity](#activity) · [Network reports](#network-reports) · [Saved views and alerts](#saved-views-and-alerts) |
+| Investigate traffic or get notified | [Activity](#activity) · [Bookmarks and investigations](#bookmarks-and-investigations) · [Network reports](#network-reports) · [Saved views and alerts](#saved-views-and-alerts) |
 | Identify a destination | [IP locations](#ip-locations) · [Domain reports](#domain-reports) · [Offline databases](#offline-databases) · [Tools](#tools-and-external-requests) |
-| Manage records, backups or app access | [Saving and clearing](#saving-and-clearing) · [Privacy and storage](#privacy-and-storage) · [Permissions](#android-permissions) · [Appearance](#appearance-and-app-information) |
+| Manage records, backups or app access | [Configuration history](#configuration-history) · [Saving and clearing](#saving-and-clearing) · [Privacy and storage](#privacy-and-storage) · [Permissions](#android-permissions) · [Appearance](#appearance-and-app-information) |
 
 ## Start on Home
 
@@ -39,9 +39,17 @@ If you want apps to stay offline whenever their VPN is unavailable, start in **V
 
 1. Open **Settings → Stay protected → Open Android VPN settings**. For Luna Net, turn on **Always-on VPN** and **Block connections without VPN**. Return to **Stay protected** to check both switches while Luna Net is running.
 2. In **Network → If it fails**, choose **Block until available**. In **Network → DNS**, choose **Use the requesting app’s connection**. Expand **DNS servers and backup** and set **If the DNS servers fail** to **Block until available**.
-3. If you want to prevent *all* direct routes in this profile, turn on **Network → Extra protection → Block direct access**. This also blocks direct access to your home network. Repeat for any other profiles you use.
+3. If you want to prevent *all* direct routes in this profile, turn on **Network → Extra protection → Block traffic outside the VPN**. This also blocks direct access to your home network. Repeat for any other profiles you use.
 
 Read [How Luna Net protects your traffic](PROTECTIONS.md) for startup, tunnel failures, DNS and private networks, or jump to [Check your setup](PROTECTIONS.md#check-your-setup).
+
+### Protection audit
+
+Open **Tools → Protection audit** or **Settings → Stay protected → Protection audit**. The first panel summarizes which traffic the selected profile allows outside the VPN and what Android reports about its VPN switches. Start Luna Net to check the switches.
+
+- Tap a default, backup or DNS choice to review or change it. Check automatic list updates too. Each subscription has its own route.
+- Open **Rules that skip the VPN**, **DNS overrides** or **Rules with backups** to find exceptions in priority order. A rule can appear in several groups. The audit includes enabled rules that have yet to expire. Conditions, earlier rules and **Block traffic outside the VPN** can prevent a choice from taking effect.
+- To check a particular app and destination, use **Tools → Test a rule**. To see what happened, open a [recorded activity report](#direct-traffic-and-dns-routes) at the bottom of the audit. These reports include retained events across profiles.
 
 ## Network
 
@@ -55,7 +63,7 @@ To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the de
 
 - **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. The previous server stays on if a rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
-- **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and deletes its local keys. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
+- **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
 
 ### Tailscale exit nodes
 
@@ -103,6 +111,26 @@ For example, use these rules in order to give Firefox a private exception and re
 - **Add rule → Block by country** matches any selected country. For routing, use **Choose a connection → Destination countries**. Countries narrow the other targets, even with **Any list (OR)**. The match uses the public destination IP. Private addresses and DNS lookups are excluded. **Unknown country** matches public IPs without a country in the offline file.
 - Combine network, Wi-Fi name, time, app activity, ports and protocols with [shared groups and schedules](#groups-and-schedules) and [device or VPN conditions](PROTECTIONS.md#device-and-connection-conditions). All selected conditions must match. A rule can also expire.
 - **Tools → Test a rule** calculates the decision without sending traffic. Inspect matching rules, stops, lists, route candidates and the effect of a failed connection. Open an event in **Activity** and tap **Rules** to see its matches and why processing stopped. **Routing and firewall** shows the connection attempts. For very large sets of matches, history keeps about 64 KiB of rule labels per event along with the total count and deciding rule. The simulator lists all matches.
+
+### Global protections
+
+To keep a browser off regular internet even if you change profiles, open **Rules → Firewall → Global protections → Add protection**. Give it a name, choose **VPN or Tailscale only**, select the browser and save. Use **Network** or a routing rule to choose which VPN it should use. If you switch to a profile that sends the browser directly, Luna blocks that request.
+
+- Choose **Direct only** for an app that should never use a tunnel. **Local network only** also limits destinations to private and link-local addresses. To keep a service on one work VPN or tailnet, select that specific connection.
+- Use **Block public DNS servers** for names that should only go to a private or link-local DNS address or MagicDNS. Configure the intended resolver in Network or a DNS rule. This checks the resolver address for lookups Luna handles. A private resolver can forward questions elsewhere.
+- Selecting apps and destinations limits the protection to those apps **and** a listed website **or** IP address. Websites can match DNS questions and [visible connection names](#website-rules). IPs match connections. If Android can’t identify an app, Luna applies all protections matching the destination. Use **Apply to all traffic** to cover every app and destination.
+- **Preview traffic** compares the change against History. A protection can veto any route, including backups. Turning on a protection never starts a VPN or grants access. Check **Routing and firewall** in Activity to see what was restricted. Group History by **Global protection** to find related events.
+
+All matching protections must allow the route. Priority, stop conditions, approvals and filter exceptions cannot override them. Disable or remove a protection here to lift it for all profiles. See [scope and limits](PROTECTIONS.md#global-protections).
+
+### Simulate failures
+
+1. Open **Tools → Test a rule** and enter the app and destination. Test the connection and its DNS lookup separately.
+2. In **Simulate failures**, combine disconnected VPNs, unavailable Tailscale private routes, DNS timeouts and a change of network. For example, turn off your primary VPN and switch to mobile data.
+3. Optionally choose an **Expected result**. **Never go outside a VPN** allows traffic to stop. **Use a VPN** requires an available tunnel. **Block by policy** requires an explicit denial. Tap **Apply to test**, then **Run test**.
+4. Review the route, remaining backups, DNS attempts and any protection that restricted the choice. **Compare with History** tests the scenario against other events. The app never sends those requests again.
+
+The same controls are available in rule and configuration previews. Only the second side of a comparison gets the simulated failures. The chosen profile stays fixed. A simulation models configured paths using available evidence. It cannot verify reachability, predict a remote response or reconstruct a missing network map. Use **Reset simulation** to clear the test conditions.
 
 ### Interactive firewall
 
@@ -155,7 +183,7 @@ Open a rule and tap **Preview changes** above **Save rule**. For example, if a b
 
 - Start from **Activity → connection → Create a rule** to check that event first. Use **Compare with** to widen the search. A preview opened from Rules starts with the last seven days.
 - Try **Enabled after saving**, **Set priority → Preview changes** or **Remove rule → Preview removal**. Back returns to the draft. The switches in the rule list and dragging a rule to a new position still apply immediately.
-- **New direct access** includes regular internet, local routes, DNS and backups. One event can appear in several groups. **Changed events** counts it once. **Rule changes** includes changes to matching rules, stops and interactive approvals even when the route stays the same. Previews use saved decisions and show when a request would need an answer.
+- **New traffic outside the VPN** includes regular internet, local routes, DNS and backups. One event can appear in several groups. **Changed events** counts it once. **Rule changes** includes changes to matching rules, stops and interactive approvals even when the route stays the same. Previews use saved decisions and show when a request would need an answer.
 
 Luna compares the saved profile and the draft against the same snapshot of individual events, including any temporary activity still available. Both use the selected profile’s rules and filter lists, even for events recorded under other profiles. The comparison runs locally without sending requests, reading packet contents, saving the draft or adding to History.
 
@@ -216,7 +244,9 @@ For WireGuard provider and group routes, recent handshakes and observed TCP conn
 
 **History** combines open and finished connections, DNS lookups, failures and blocks. **Data usage** groups totals by app and network. Tap the usage total to change the time period. Tap the live speeds in History for session totals. Tap the sliders to filter the list in place, then tap them again to hide the controls without clearing selections.
 
-**Home → Activity since start** opens **This session**. Go back to Home, then open **Activity** to resume your previous view and filters.
+Saved History and Data usage are available while Luna Net is starting or off. Luna loads recent events and daily totals first. The progress bar counts both kinds of saved records. You can browse them as they load. Alerts, bulk searches and cleanup wait for the complete history.
+
+**Home → Activity since start** opens **This session**. Tap **All time** to include earlier activity. After stopping, choose **Show saved history** to leave a session or active-only filter. Other app and destination filters stay in place.
 
 Choose **All filters** beside the category tabs to edit several filters together. The event count updates as you edit. **Apply** updates the list and Back cancels an unfinished edit. On the list, Back undoes filter changes newest first. Applying a whole page counts as one change. Opening a group or related activity starts a separate view with its own filters.
 
@@ -228,7 +258,7 @@ Choices within a filter such as Wi-Fi and mobile data include either choice. Sep
 | Open connections and events completed in the past five minutes | **Time period → Active or just finished** |
 | Activity since the most recent start | **This session** |
 | Traffic from selected apps | **Apps → All apps → Show only** |
-| Public destinations outside a tunnel | **Route → Direct to public IPs** |
+| Public destinations outside a tunnel | **Route → Public IPs without VPN** |
 | Private and link-local destinations | **Destination address → Local addresses** |
 | Connections that used their backup | **Failover → Backup used** |
 | Background uploads | **App activity → Background** and **Data transferred → Has uploads** |
@@ -247,17 +277,77 @@ The icon beside **DNS lookup** shows the outcome. Open the lookup to see what th
 
 In **Raw bytes (hex)**, tap a byte or its character to highlight both. Drag across rows to select a range, then drag either underlined end to adjust it. Tap an offset to select a row or swipe up and down in the offset column to scroll. **Expand bytes** opens a full-screen view with larger text. Use **#** to enter an exact range, the magnifier to find text or hex, and the copy icon for hex, text, Base64 or formatted rows.
 
+Open **Packets → Inspect packets** and pick a packet. Expand **Packet fields** and tap a field to select its bytes in hex and ASCII. On a TCP connection, use **TCP analysis** in the packet list to jump from a handshake step, reset or possible retransmission to the packet itself.
+
+- **Follow TCP stream** in the packet list shows sent and received data together. Choose **Text**, **Hex** or **Both**. Tap a section to see its source packet, or use **Show in TCP stream** from a packet with data. If the connection is still active, reopen the stream to include newer packets.
+- **Search captured data** in a record searches every page of sent and received application data. Use **History → ⋮ → Search captured data** to search across the filtered results. Both accept text, hex or a regular expression. Tap a match to select the bytes and jump to the TCP stream when available.
+- **Find on this page** (the magnifier in Raw bytes) searches just the displayed page or packet for text or hex. **Copy** puts the selection or the whole page on the clipboard as ordinary text.
+- **Protocol details** on a TLS connection compares the client’s offers with visible server choices. Expand the lists for cipher suites, extensions and any readable certificates.
+
 [Interpreting captures](CAPTURE_COMPARISON.md) explains name evidence, packet and payload totals, HTTP inspection, encryption, and the differences between PCAP, HAR, JSON and raw exports.
+
+### Capture files
+
+1. Go to **Tools → Capture files → Open capture**. Choose a PCAP or PCAPNG file. You can use a file from **Record live packets**, a History export or another recorder.
+2. Search for a name, IP or port. The filter icon lets you combine protocol, outcome and interface, then sort by traffic, packet count or time. Tap a flow to inspect packets, follow a TCP stream or check related DNS traffic in **Linked flows**.
+3. Tap **Compare** and choose another file. Luna treats the first file as **Before** and the second as **After**. The swap icon reverses the comparison. For example, choose **Group by → DNS question**, then **Only after** to see new lookups. Open a result and select a flow from either side to inspect its packets.
+4. Back returns to the files. Use **A** and **B** to switch between them. Tap a filename to see skipped frames, replace a file or close it. Closing **Capture files** releases both working copies and leaves the originals intact.
+
+Files stay separate from Activity. For format support and limits, see [Reading capture files](CAPTURE_COMPARISON.md#reading-capture-files).
+
+### Linked activity
+
+Open a DNS lookup in **History** and expand **Linked activity**. Tap a connection to see the address the app contacted, its route and the timing of the transfer. From a connection, you can also follow the link back to a retained DNS lookup. **≈** marks a possible link. A shared address or a nearby retry can belong to a different request.
+
+Use **Follow TCP stream**, **Read HTTP requests** or **Inspect packets** when the corresponding data is available. Back returns to the previous record. Tap the refresh icon to check for later attempts. Use **Bookmark linked events** beside it to save the current event and its listed matches together, including possible links. Use **Related activity** for a wider search, such as every event for the same app or destination.
+
+### Bookmarks and investigations
+
+A **saved view** remembers how to filter Activity. A **bookmark** keeps a copy of an event and its available captured data. An **investigation** groups bookmarks under a name and optional notes.
+
+1. Open a connection or DNS lookup and tap the bookmark icon. Add a note, tags or an investigation, then tap **Save bookmark**. For several events, filter History first and choose **⋮ → Bookmark results**.
+2. Open **Activity → Bookmarks**. **All bookmarks** includes every saved event. Search by app, destination, note, tag or investigation name, or use the filter icon. The menu also lets you search captured data.
+3. Tap **Investigations** to open a group or create one. Use **Choose bookmarks** to add or remove events from that group. A bookmark can belong to several investigations and uses one copy of its captured data. **Unfiled** shows bookmarks with no group.
+4. Choose **⋮ → Export bookmarks** to export the matches. **Bookmarks (.json)** includes events, notes and tags. **Investigation (.zip)** adds the available packet files and application bytes. Choose a specific investigation first to include only its name and investigation notes. Bookmarks shared across investigations have one shared note and set of tags. Both exports are unencrypted.
+
+Bookmarks survive **Stop**, automatic cleanup and **Clear history**, even if saving new activity is off. Open connections are saved as snapshots. Later traffic and newly linked records aren't added automatically. Links inside Bookmarks use saved copies, so bookmark both ends of a link to keep it available.
+
+- **Delete one investigation** by tapping the trash icon beside its name or inside the group, then confirming. Only the group and its own notes are deleted. Its bookmarks, their notes, tags, captures and any other group memberships stay saved.
+- **Delete a saved copy** by editing it and choosing **Remove bookmark**. This removes it from every investigation. To clear all saved copies and groups, use **All bookmarks → ⋮ → Delete all bookmarks and investigations**. Neither action deletes the original events from History.
 
 ### Network reports
 
 Tap an **app icon** in Activity for its report. Tap the rest of the row to inspect that event. **Activity → Reports** (the chart icon on narrow screens) appears when History has events. Use it to search by app, company, network operator or autonomous system number (ASN). The report starts with Activity’s time period and includes all retained History for that subject in the period. Other Activity filters stay on the list. Daily usage totals can outlive the events available for reports.
+
+**Partial results** include the events available when you opened the report. Tap refresh to include more as they load. The report updates automatically when loading finishes and you close any open list of contributing events. Comparisons and recurring patterns need the full history.
 
 - Tap the data total for all events. Select a bar and tap the list beside the interval for just that part of the chart. Data uses the same timing as [view statistics](#saved-views-and-alerts). Refresh the report to include new activity.
 - Open a highlight, app, destination or breakdown to see the contributing events. **Direct internet** counts active or completed direct traffic to public IPs. **Routes** also shows local traffic and unsuccessful attempts. **Matched rules** can count a request under several rules. **Rules and approvals** shows the current profile’s settings for that app.
 - **Companies** and **Services** use domain classifications. **Network operators** and **Autonomous systems** use the network behind a destination IP. A hosting provider can carry many unrelated services. Ghostery and Tracker Radar provide separate company views when installed. **≈** marks results that include names inferred from DNS.
 - **Watch traffic** creates a saved view and alert for future matches. Review the scope and time period before saving. An alert from a recurring pattern watches traffic to that service at any interval.
 - **Create rule** opens an editable draft. Choose the action and review the targets before saving. A tracker directory without a matching rule field supplies the observed names. When you start from an outcome such as a block, choose a destination first. A past result such as upload volume can trigger an alert but cannot determine a route before a connection starts.
+
+#### Direct traffic and DNS routes
+
+Open **Activity → Reports** for all apps. Open an app or organization report first to limit the results to that subject. Choose the time period, then tap a group to see the events behind it. Use **Watch traffic** to keep the selection as a view with an alert.
+
+**Outside the VPN** shows when apps used the phone’s regular network, including both internet and local devices. The firewall still applies. Group by **App**, **IP outside the VPN**, **Profile** or **Rule** to see who used it.
+
+For public IPs, **Routing rule** means the rule selected the route. **Profile default** also covers a rule that kept the default. DNS choices and backups have separate groups.
+
+**Attempts only** shows pending DNS requests and unsuccessful direct attempts, including those followed by a successful VPN connection. The event shows its final route and byte counts. Those transfers stay out of the direct traffic totals. A backup that Luna skipped without trying it does not count as an attempt.
+
+**DNS routes** groups each lookup by its last recorded route, resolver and transport. MagicDNS and local refusals appear separately. Group by **DNS choice** to see why Luna chose the path, or by **DNS retry or backup** to distinguish another server on the primary route from the configured DNS backup. **DNS response** shows outcomes, including timeouts.
+
+Open a lookup and expand **Routing and firewall** for the DNS choice, rule and backup. When the requested DNS path differs, **App route at lookup** shows what the routing policy selected for that request. Check a later connection separately. **DNS records** shows the last server and up to eight earlier failed attempts with their timings. Older events may lack these details.
+
+#### Connection timeline
+
+Open **Activity → Reports → Timeline** or **Protection audit → Connection timeline**. For a specific failure, open the event and choose **Related activity → Connection timeline**. This starts one minute either side of the event across all apps. Use the filter icon to change the interval or limit it to the selected app.
+
+- Compare DNS replies, connections and failures with changes in network, profile, rules and available VPN readings. DNS replies and failures appear at completion. Other connections appear at their start.
+- **Repeated attempts** includes multiple attempts inside one event and new attempts by a known app within a minute of a failure at the same destination. These can be separate requests.
+- **Protection over time** groups observed forwarding, backup use, service protection blocks and unavailability. Tap a period for the affected apps, first and last observations and any nearby return to forwarding. Active includes direct traffic. Recording breaks, missing history and gaps over 30 seconds separate observations.
 
 #### Compare activity
 
@@ -275,7 +365,7 @@ Open **Timing and data** for the interval range, data transferred, background ac
 
 ### Saved views and alerts
 
-Set up **History** or **Data usage**, then tap the bookmark icon → **Save current view**. Give it a name and optionally choose an icon and **Pin to Activity**. A view remembers the filters, search, grouping, sort order and time choices. *Last hour* moves with the clock. You can change the results you’re looking at without changing the saved view. Use **Update** to keep your edits.
+Set up **History** or **Data usage**, then tap the list icon beside the sliders → **Save current view**. Give it a name and optionally choose an icon and **Pin to Activity**. A view remembers the filters, search, grouping, sort order and time choices. *Last hour* moves with the clock. You can change the results you’re looking at without changing the saved view. Use **Update** to keep your edits.
 
 Tap the **×** beside the view name or choose **Saved views → Exit saved view** to return to the default History or Data usage list. This keeps the saved view, its pin and its alerts. Use Back to retrace your previous views instead.
 
@@ -315,7 +405,7 @@ Use **Filters → Category** to combine categories or include unclassified names
 
 - **Save new activity** starts off. You can inspect activity until Luna Net stops. Turn saving on to retain new events, captures and daily totals. Turning it off pauses saving and leaves earlier records available. A connection that spans a pause stays temporary.
 - **How much to capture** defaults to 4 KiB for each direction of application data and each direction of IP packets. Choose a preset, **Custom…** in whole KiB, MiB or GiB, or **No limit** for new connections. Unlimited capture can fill storage before cleanup runs.
-- **Automatic cleanup** has separate limits for history and captured data. **History size** counts event details and daily totals. **Capture storage** counts packet and application bytes. The limits add together. Both default to 128 MiB, for up to 256 MiB of completed activity before database overhead. History defaults to seven calendar days with no event count limit.
+- **Automatic cleanup** has separate limits for history and captured data. [Bookmarks](#bookmarks-and-investigations) are stored and deleted separately. **History size** counts event details and daily totals. **Capture storage** counts packet and application bytes. The limits add together. Both default to 128 MiB, for up to 256 MiB of completed activity before database overhead. History defaults to seven calendar days with no event count limit.
 - **Keep captures for** defaults to **Same as history**. Choose a shorter period to keep recent captures alongside a longer record of connections. For example, keep history for 90 days and captures for 7. Older entries still show destinations, rules, DNS information and traffic totals. Deleting an entry always removes its capture.
 - Cleanup runs even while saving is paused. Size and count limits remove temporary activity first, oldest first within each group. A single capture larger than its entire budget is dropped when the connection closes. The entry and other captures remain. Review the effect of a tighter limit before applying it.
 - In **Activity settings**, **Clear captured data** removes the packet and application bytes of completed connections. **Clear history** removes all completed events, captures and daily totals. Both leave open connections running. Use **⋮** to delete matching records while keeping aggregate usage intact.
@@ -352,7 +442,22 @@ In **History**, filter by Ghostery service, company or category and Tracker Rada
 
 **DNS** and **WHOIS** in Tools and inside a record let you check a name or address. **Reload routes and DNS servers** updates local choices. **Run** and **Repeat** send requests through the displayed route.
 
-DNS checks send the question to the selected resolver. WHOIS uses HTTPS [RDAP](https://www.icann.org/rdap) and the IANA directory to contact the registry for the displayed public address or registrable domain. **Check public IP** uses a public HTTPS endpoint you provide. These tools, database downloads and filter list downloads use their selected route outside per-app rules. The profile’s direct access restriction still applies.
+DNS checks send the question to the selected resolver. WHOIS uses HTTPS [RDAP](https://www.icann.org/rdap) and the IANA directory to contact the registry for the displayed public address or registrable domain. These tools, database downloads and filter list downloads use their selected route outside ordinary per-app rules. The profile’s direct access restriction and global protections covering Luna Net still apply.
+
+### Check public IP
+
+Open **Tools → Check public IP** with Luna running. Choose one route, select the checks and tap **Run checks**. Opening the tool reads local settings only. Each run uses the selected route without a backup.
+
+| Check | What leaves the phone |
+| --- | --- |
+| HTTPS · TCP | Separate IPv4 and IPv6 requests to Cloudflare’s [trace service](https://developers.cloudflare.com/privacy-proxy/get-started/) at `1.1.1.1` and `2606:4700:4700::1111`. Cloudflare sees the public IP. |
+| UDP | The chosen resolver looks up `stun.cloudflare.com`. [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) sees the source IP and port on UDP 3478. |
+| Identify DNS resolver | The chosen resolver receives a TXT question for `whoami.ds.akahelp.net`. [Akamai](https://www.akamai.com/blog/developers/introducing-new-whoami-tool-dns-resolver-information) sees the resolver that forwards the question and may receive a client subnet. |
+| Custom website | A public HTTPS URL replaces the default checks. Its server sees the request and must return the public IP as plain text. A hostname also needs DNS on the selected route. |
+
+Enter known IPs under **Expected addresses** for a local comparison. To compare against your regular connection, select regular internet separately and tap **Check without VPN**. This deliberately exposes your regular public IP to the chosen check service. Use the same endpoint before changing networks or settings.
+
+An unexpected address deserves investigation. Providers can rotate exit addresses, and unrelated routes can share a DNS resolver. An inconclusive result means Luna couldn’t establish what the service saw. These checks cover the chosen route. For an individual app, also review its rules, DNS and Activity.
 
 ## Appearance and app information
 
@@ -364,13 +469,39 @@ In landscape, the main tabs move to the side. When there’s enough room, Home s
 
 **Settings → About** shows the version and build. Open **Open source licenses** to search bundled notices and read the app license offline.
 
+## Configuration history
+
+Open **Settings → Configuration history** to save a working setup before experimenting with routes, DNS or the firewall.
+
+1. Tap **Save snapshot**, give it a name and optionally add a description. A named snapshot stays on this device until you delete it.
+2. Tap a snapshot to compare it with the **Current setup**. The snapshot is the **After** side. Choose a different version under **Before** to compare two saved versions. Choose **Compare with current** to return to restoration.
+3. Tap a change to see both values. For example, open a rule to check its priority, the VPN it uses and what happens when that VPN is unavailable. Search larger comparisons by name, app, address or setting.
+4. Use **Preview traffic** to evaluate both setups against retained History. You can choose profiles, change the time period, [simulate failures](#simulate-failures) and inspect the events behind each count. Both versions use your current global protections. Incomplete observations, including unfamiliar Tailscale routes, can give an **Unknown** result.
+5. Choose **Restore setup** to review the whole network, or open a profile, rule or shared group and choose its restore action. If you added an item after saving the snapshot, the corresponding action removes it. The review shows the actual changes, dependencies and any warnings. You can preview traffic again for just this selection. Choose **Apply changes**, then **Restore** to confirm.
+
+For example, if a new rule broke a service, open the older snapshot, tap the rule and choose **Restore rule**. This also restores its priority relative to the other rules where possible. Your other edits stay in place. A missing VPN or required group can prevent a partial restore. Restore the dependency first or review the entire setup.
+
+### Undo and retention
+
+**Undo last restore** opens the setup saved immediately before the last restore. Review it like any other snapshot. A full restore also replaces any edits made since that point. Each successful restore replaces the previous undo copy, even when automatic saving is off. Use the bookmark icon on an automatic or undo copy to keep it under a permanent name.
+
+**Automatic snapshots** is off by default. Turn on **Save before changes** and choose how many copies to keep, from 1 to 100. Changes to profiles, VPNs, DNS, firewall policies, list contents and shared groups can create copies. Opening a VPN, changing a favorite, observing an app or editing the appearance alone does not. Turning the option off keeps the existing copies. Use the trash icon beside an entry or **Manage storage** to remove snapshots without changing the active setup.
+
+Snapshots are encrypted locally. They include WireGuard private keys and filter lists. **Removing a VPN leaves its saved copies intact.** Snapshots exclude Tailscale sign-ins, device permissions, app lock, traffic history, bookmarks, saved Activity views and ongoing observation windows. If a restored profile removes a group used by a saved view, the view keeps its current apps as a fixed selection. Undo does not relink it.
+
+A full restore can remove Tailscale sign-ins. Restoring a removed network creates a signed-out entry with no exit node selected. Sign in and enable it again. Changed filter subscriptions may need automatic updates turned back on. A running VPN applies restored policies immediately, so connections may be interrupted. For a copy you can take to another phone, use [Export and import](#privacy-and-storage).
+
 ## Privacy and storage
 
 Settings, rules, credentials, Tailscale state and retained activity use app-private storage with Android Keystore protection. Android backup and device transfer are disabled. Temporary capture data can be encrypted on disk with a key held only in memory. Tailnet Lock can store public trust records in the tailnet’s private directory.
 
 In **Settings → Permissions and app lock**, turn on **Require screen lock** to protect Luna Net with your phone’s screen lock. **App lock timeout** defaults to **Immediately**. Choose a preset or set hours, minutes and seconds to allow quick returns. Only time away from the app counts. If Android closes the app process, the next launch requires an unlock. The VPN service keeps running with access to its keys while the app is locked. **Block screenshots** is a separate option, off by default.
 
-Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+Switching apps keeps your place, including when you need to unlock Luna Net on return. If Android has ended the process, restoring the task brings back only the main tabs you visited. Searches, drafts and open records stay in memory.
+
+Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+
+Imported global protections apply alongside existing ones, even when replacing the network setup. Selecting a protection includes its required VPN when available. A local protection that needs a removed VPN stays in effect. Review it under **Rules → Firewall → Global protections** before allowing a replacement.
 
 Profiles include their groups, schedules and VPNs referenced by status conditions. Transfer an Activity view together with its group’s profile to keep the link. If you transfer the view alone, it keeps the current list of apps. Replacing profiles also preserves existing views as fixed lists when their groups are removed.
 
@@ -378,7 +509,7 @@ Profiles include their groups, schedules and VPNs referenced by status condition
 
 Stop Luna Net to import network settings. By default, Luna adds copies, leaves your active profile selected and clears automatic triggers on the copies. To restore saved automation and replace all existing profiles, VPNs and Tailscale sign-ins, select the complete network setup and confirm **Replace network setup**. Imported list updates start off and imported tailnets need a new sign-in.
 
-Activity records, alert history, capture and retention preferences, downloaded databases, permissions, app lock and screenshot settings stay on the device. **Traffic exports are unencrypted** and remain in the destination you chose, including any cloud-backed folder.
+Activity records, bookmarks, investigations, alert history, capture and retention preferences, downloaded databases, permissions, app lock and screenshot settings stay on the device. **Traffic exports are unencrypted** and remain in the destination you chose, including any cloud-backed folder.
 
 Luna Net excludes its own package from the VPN to reach tunnel endpoints. Endpoint hostnames use system DNS. Tailscale needs network access for sign-in, coordination, NAT traversal and relays. No analytics or diagnostic uploads are configured.
 

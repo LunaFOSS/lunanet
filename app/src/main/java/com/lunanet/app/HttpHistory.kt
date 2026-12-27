@@ -34,7 +34,7 @@ private class RequestPageResult(val hits: List<RequestHit>, val next: RequestPos
 // Read one connection at a time and retain only short labels. Decompressed
 // messages and credentials stay out of the index and saved instance state.
 private suspend fun loadRequestPage(
-    rows: List<HistoryEntry>, history: History, labels: Map<String, String>, term: String, from: RequestPosition,
+    rows: List<HistoryEntry>, history: ActivityRecords, labels: Map<String, String>, term: String, from: RequestPosition,
 ): RequestPageResult = withContext(Dispatchers.Default) {
     val hits = mutableListOf<RequestHit>()
     var unavailable = 0
@@ -71,7 +71,7 @@ private fun HttpMessage.bodyMatches(term: String) =
     body.isNotEmpty() && decodeBody()?.httpText()?.contains(term, ignoreCase = true) == true
 
 @Composable
-internal fun HttpHistory(rows: List<HistoryEntry>, history: History, labels: Map<String, String>, close: () -> Unit) {
+internal fun HttpHistory(rows: List<HistoryEntry>, history: ActivityRecords, labels: Map<String, String>, close: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     // Page and hit indexes shift when cleanup removes a selected connection.
@@ -144,12 +144,15 @@ internal fun HttpHistory(rows: List<HistoryEntry>, history: History, labels: Map
         Sheet("HTTP request ${pos.request + 1}", { selected = null }) {
             Line(HistoryField.APP.display(entry.app, labels), joinFields(entry.ip, entry.dateText()), leading = { AppIcon(entry.app) })
             var loading by remember { mutableStateOf(true) }
-            val message by produceState<HttpExchange?>(null) {
-                val data = entry.payload ?: history.loadPayload(entry.id)
-                value = data?.let { withContext(Dispatchers.Default) { readHttp(entry, it).exchanges.getOrNull(pos.request) } }
+            val message by produceState<Pair<HttpExchange, CaptureParts>?>(null) {
+                value = withContext(Dispatchers.Default) {
+                    val source = history.captureParts(entry) ?: return@withContext null
+                    val data = source.inspection(HTTP_PREVIEW_BYTES) ?: return@withContext null
+                    readHttp(entry, data).exchanges.getOrNull(pos.request)?.let { it to source }
+                }
                 loading = false
             }
-            if (loading) LinearProgressIndicator() else message?.let { ExchangeDetails(it) }
+            if (loading) LinearProgressIndicator() else message?.let { ExchangeDetails(it.first, entry, it.second) }
                 ?: Caption("Record unavailable.")
         }
     }

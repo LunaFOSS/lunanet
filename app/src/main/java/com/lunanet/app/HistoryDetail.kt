@@ -1,15 +1,19 @@
 package com.lunanet.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -19,9 +23,20 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 internal fun HistoryEntry.outcomeExplanation(info: Doc? = null): String {
-    if (status == "failed") return failure
+    if (status == "failed") {
+        val backup = info?.text("protectedBackup").orEmpty()
+        return if (backup.isBlank()) failure else joinFields(failure, "Backup restricted by “$backup”")
+    }
     if (status != "blocked") return ""
     return when (reason.substringBefore(" · ")) {
+        "Global protection" -> {
+            val title = info?.text("protection").orEmpty()
+            val requirement = info?.text("restriction").orEmpty()
+            val label = protectionRequirements[requirement] ?: info?.text("requiredName")?.takeIf {
+                it.isNotBlank() && it != requirement
+            }?.let { "Only $it" } ?: "Specific VPN required"
+            if (title.isEmpty()) "Blocked by a global protection." else "Blocked by “$title” · $label"
+        }
         "Interactive firewall" -> when (info?.text("interactive")) {
             "temporary" -> "A temporary firewall decision blocked this request."
             "once" -> "You blocked this request once."
@@ -80,7 +95,7 @@ internal fun HistoryEntry.decisionFields(showRule: Boolean = true): List<Pair<St
 internal fun HistoryDetail(
     entry: HistoryEntry,
     source: HistorySource,
-    history: History,
+    history: ActivityRecords,
     profile: Doc?,
     visit: SheetVisit,
     close: () -> Unit,
@@ -88,6 +103,7 @@ internal fun HistoryDetail(
     inspect: (String) -> Unit,
     delete: (() -> Unit)?,
     report: ((ReportSubject) -> Unit)? = null,
+    openLibrary: (() -> Unit)? = null,
     onRule: (Doc) -> Unit,
 ) = with(entry) {
     val daily = source == HistorySource.DAILY
@@ -96,9 +112,15 @@ internal fun HistoryDetail(
     val match = remember(catalog, domain) { catalog?.lookup(domain) }
     val info = remember(details) { if (details.isBlank()) Doc() else Doc(details) }
     Sheet(if (daily) "Daily total" else if (dns) "DNS lookup" else "Connection", close, visit) {
+        var timeline by rememberSaveable { mutableStateOf<TimelineControls?>(null) }
+        // Stored records have no inline payload, even before cleanup.
+        val capture = if (!daily && hasPayload && !captureRemoved) rememberDetailCapture(entry, info, history) else null
         @Composable fun Actions() {
             DisclosureGroup {
-                Disclosure("Related activity") {
+                if (!daily) LinkedActivity(entry, history, inspect, capture)
+                Disclosure("Related activity", if (daily) "" else "Find similar events") {
+                    if (!daily) Line("Connection timeline", "Nearby activity across all apps", Icons.Outlined.Timeline,
+                        onClick = { timeline = TimelineControls() })
                     RelatedLinks(entry, match, appLabel, daily, (info.optJSONArray("matches")?.length() ?: 0) > 1, related)
                     if (!daily) RelatedSummary(entry, history, related)
                 }
@@ -112,12 +134,12 @@ internal fun HistoryDetail(
             }
         }
         PageColumns(first = {
-            EntrySummary(entry, source, appLabel, info, report)
+            EntrySummary(entry, source, appLabel, info, report, history, openLibrary)
         }, second = {
             val canLookUp = domain.isNotBlank() || !dns && ip.isNotBlank() || dnsAnswers.isNotEmpty()
             if (!daily && (canLookUp || dns)) {
                 DisclosureGroup {
-                    if (dns) ResolverDetails(entry, info, history)
+                    if (dns) ResolverDetails(info, capture)
                     else NameEvidence(entry, info, appLabel, history, inspect)
                     if (domain.isNotBlank()) {
                         val summary = match?.let { joinFields(it.service, it.category.title) }.orEmpty()
@@ -136,24 +158,40 @@ internal fun HistoryDetail(
             }
             if (daily) Actions()
         })
+        var searching by rememberMenuState(false, id)
         // Packet and payload inspectors use the full page width, even with two columns.
-        if (!daily && (hasPayload || hasPackets || info.has("packetsSent"))) {
+        if (!daily && (capture != null || hasPackets || info.has("packetsSent"))) {
             DisclosureGroup {
                 if (hasPackets || info.has("packetsSent")) PacketDetails(entry, info, history)
-                if (hasPayload) {
-                    if (canInspectHttp) HttpInspector(entry, history)
-                    if (!dns) Disclosure("Protocol details") { TrafficInspection(entry, history) }
-                    Disclosure("Request and response data") { CapturedData(entry, history) }
+                if (capture != null) {
+                    val controls = rememberSaveableStateHolder()
+                    val pages = rememberBytePages()
+                    if (canInspectHttp) HttpInspector(entry, capture)
+                    if (!dns) Disclosure("Protocol details") {
+                        controls.SaveableStateProvider("protocol") { TrafficInspection(capture) }
+                    }
+                    Disclosure("Request and response data") {
+                        capture.parts.Display { parts ->
+                            controls.SaveableStateProvider("bytes") { ByteView(parts, up, down, protocol, pages) }
+                        }
+                    }
+                    SearchCapturedData { searching = true }
                 }
             }
         }
         if (!daily) Actions()
+        if (searching) CaptureSearch(listOf(entry), history) { searching = false }
+        timeline?.let { controls ->
+            TimelineSheet(history, controls, entry, { timeline = null }) {
+                if (it.id == entry.id) timeline = null else inspect(it.id)
+            }
+        }
     }
 }
 
 @Composable
 private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: String, info: Doc,
-    report: ((ReportSubject) -> Unit)?) = with(entry) {
+    report: ((ReportSubject) -> Unit)?, history: ActivityRecords, openLibrary: (() -> Unit)?) = with(entry) {
     val daily = source == HistorySource.DAILY
     val ruleDetails = !daily && (info.has("matches") || info.has("stoppedBy"))
     val blockedByRule = status == "blocked" && reason.substringBefore(" · ") == "Rule" && rule.isNotBlank()
@@ -161,8 +199,10 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
         val openReport = report?.takeIf { app.isNotBlank() }
         Line(appLabel, if (daily) dateText(source) else "Started ${dateText()}", leading = { AppIcon(app) },
             onClick = openReport?.let { show -> { show(ReportSubject(HistoryField.APP, app)) } },
-            action = if (openReport == null) null else ({
-                Icon(Icons.Outlined.Assessment, "Network report for $appLabel", tint = MaterialTheme.colorScheme.primary)
+            action = if (daily && openReport == null) null else ({
+                if (openReport != null)
+                    Icon(Icons.Outlined.Assessment, "Network report for $appLabel", tint = MaterialTheme.colorScheme.primary)
+                if (!daily) BookmarkAction(entry, history, openLibrary)
             }))
         if (daily) {
             Caption(joinFields(requestCount(count), "$blocked blocked", "$failed failed"))
@@ -182,7 +222,7 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
                 DetailField("Protocol", joinFields(applicationProtocol, protocol.uppercase(),
                     if (destPort > 0) "Port $destPort" else ""))
             }
-            DetailField("Status", joinFields(activityStatus(status), historyDuration(duration)), when (status) {
+            DetailField("Status", joinFields(statusLabel, historyDuration(duration)), when (status) {
                 "blocked", "failed" -> MaterialTheme.colorScheme.error
                 "active" -> MaterialTheme.colorScheme.primary
                 else -> LocalContentColor.current
@@ -338,6 +378,9 @@ private fun RelatedLinks(entry: HistoryEntry, match: DomainMatch?, appLabel: Str
         link("Same route", HistoryField.TUNNEL, connection, activityRouteLabel(connection))
         if (!daily && destPort > 0) link("Port $destPort", HistoryField.PORT, destPort.toString())
         link(if (multipleRules) "Same primary rule" else "Same rule", HistoryField.RULE, rule)
+        if (!daily) link("Same protection", HistoryField.PROTECTION, remember(entry) {
+            RouteEvidence().value(entry, HistoryField.PROTECTION)
+        })
         link("Same filter list", HistoryField.LIST, list)
         link("Same Wi-Fi network", HistoryField.SSID, ssid)
         for (address in dnsAnswers.distinct()) link(address, HistoryField.IP, address)
@@ -345,17 +388,16 @@ private fun RelatedLinks(entry: HistoryEntry, match: DomainMatch?, appLabel: Str
 }
 
 @Composable
-private fun CapturedData(entry: HistoryEntry, history: History) = key(entry.id) {
-    var loading by remember { mutableStateOf(true) }
-    val parts by produceState<CaptureParts?>(null, entry.payload, entry.up, entry.down, entry.status) {
-        value = history.captureParts(entry)
-        loading = false
-    }
-    val capture = parts
-    when {
-        capture != null -> ByteView(capture, entry.up, entry.down, entry.protocol)
-        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        else -> Caption("Couldn’t load the captured bytes.")
+private fun SearchCapturedData(open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(colors.surfaceContainerLow)
+        .clickable(role = Role.Button, onClick = open).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Search captured data", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            Caption("All pages · Sent and received")
+        }
+        Icon(Icons.AutoMirrored.Outlined.ManageSearch, null, tint = colors.primary)
     }
 }
 

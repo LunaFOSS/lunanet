@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -74,13 +75,14 @@ private fun TailDestinationPicker(app: NetApplication, cfg: Doc, p: Doc, choose:
 }
 
 @Composable
-private fun RuleApps(
-    app: NetApplication, p: Doc, draft: Doc, labels: String, appRequired: Boolean, choose: () -> Unit,
+internal fun RuleApps(
+    app: NetApplication, p: Doc?, draft: Doc, labels: String, appRequired: Boolean, choose: () -> Unit,
     set: (String, Any) -> Unit,
 ) {
     val packages = remember(draft.text("apps")) { draft.packages() }
     if (packages.isEmpty()) {
         Line("Choose apps", when {
+            p == null -> "All apps unless you choose specific apps"
             draft.text("appGroup").isNotEmpty() -> "Add individual apps"
             !appRequired -> "All apps unless you choose apps or a group"
             else -> ""
@@ -98,7 +100,7 @@ private fun RuleApps(
             }
         }
     }
-    SharedGroupPicker(app, p, SharedGroup.APPS, draft.text("appGroup")) { set("appGroup", it) }
+    if (p != null) SharedGroupPicker(app, p, SharedGroup.APPS, draft.text("appGroup")) { set("appGroup", it) }
     if (draft.text("appGroup").isNotEmpty() && packages.isNotEmpty()) Caption("Includes the group and the apps above.")
     Disclosure("Enter package names") {
         RuleListField(RuleList.APPS, draft.text("apps")) { set("apps", it) }
@@ -144,7 +146,7 @@ internal fun RuleEditorPage(
     app: NetApplication, cfg: Doc, p: Doc, initial: Doc,
     onSaved: ((String) -> Unit)? = null, source: HistoryEntry? = null, close: () -> Unit,
 ) {
-    val profileId = remember(initial) { p.id }
+    val profileId = retain(initial) { p.id }
     if (profileId != p.id) {
         RulePage("Profile changed", close) {
             Caption("Switched to ${p.name}. Reopen this rule in its original profile.")
@@ -152,10 +154,10 @@ internal fun RuleEditorPage(
         }
         return
     }
-    var draft by remember(initial) {
+    var draft by retain(initial) {
         mutableStateOf(if (initial.optBoolean("generatedName")) initial.change("name" to "") else initial)
     }
-    val existing = remember(initial) { p.rows("rules").any { it.id == initial.id } }
+    val existing = retain(initial) { p.rows("rules").any { it.id == initial.id } }
     val task = initial.text("task")
     val appRequired = task in appTasks
     val siteRequired = task == "site"
@@ -176,10 +178,10 @@ internal fun RuleEditorPage(
     val backup = draft.text("fallback")
     val backupChoices = remember(cfg, action, backup) { cfg.ruleFailureChoices(action, backup) }
     val tailBackup = cfg.tailBackupName(action, backup) != null
-    var allTraffic by remember(initial) { mutableStateOf(existing && !initial.hasRuleScope()) }
-    var chooseApp by remember { mutableStateOf(false) }
+    var allTraffic by retain(initial) { mutableStateOf(existing && !initial.hasRuleScope()) }
+    var chooseApp by retain { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
-    var add by remember { mutableStateOf(emptySet<String>()) }
+    var add by retain { mutableStateOf(emptySet<String>()) }
     val targets = listOf(action, backup, draft.text("dns"))
     val domainRule = draft.text("domains").isNotBlank()
     val groupId = draft.text("destinationGroup")

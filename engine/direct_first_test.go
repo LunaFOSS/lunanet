@@ -130,7 +130,7 @@ func TestTraceMatchingBackup(t *testing.T) {
 		if len(env) != 0 {
 			from = env[0]
 		}
-		data, err := json.Marshal(map[string]any{"op": "trace", "settings": r.conf, "down": down,
+		data, err := json.Marshal(map[string]any{"op": "trace", "settings": r.conf, "simulation": failureScenario{Down: []string{down}},
 			"packet": packet{IP: netip.MustParseAddr(ip), Protocol: proto, Port: 443, network: from}})
 		if err != nil {
 			t.Fatal(err)

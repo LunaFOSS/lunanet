@@ -4,6 +4,8 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal const val DEFAULT_CAPTURE_KIB = 4
@@ -100,8 +102,9 @@ internal data class CapturedBytes private constructor(val sent: String, val rece
 // engine returns the matching tail. A live connection can keep appending.
 internal class CaptureParts(
     private val counts: Map<String, Int>,
-    private val tail: CapturedBytes?,
+    val tail: CapturedBytes?,
     val packetCount: Long = 0,
+    val filePeerPort: Int? = null,
     private val load: suspend (part: String, index: Int) -> ByteArray?,
 ) {
     companion object {
@@ -109,7 +112,8 @@ internal class CaptureParts(
     }
 
     fun tailSize(part: String) = tail?.size(part) ?: 0
-    fun count(part: String) = (counts[part] ?: 0) + if (tailSize(part) == 0) 0 else 1
+    fun chunks(part: String) = counts[part] ?: 0
+    fun count(part: String) = chunks(part) + if (tailSize(part) == 0) 0 else 1
     fun streamSize(part: String): Long {
         require(part == "sent" || part == "received")
         return (counts[part] ?: 0).toLong() * STREAM_CHUNK_BYTES + tailSize(part)
@@ -121,6 +125,20 @@ internal class CaptureParts(
         return withContext(Dispatchers.Default) { Base64.getDecoder().decode(requireNotNull(tail).encoded(part)) }
     }
 
+    // The protocol parser and the initial byte view start at the same offset.
+    // Share those two disk reads only within the open record.
+    fun forDetails(): CaptureParts {
+        if (counts.isEmpty()) return this
+        val first = mutableMapOf<String, ByteArray>()
+        val lock = Mutex()
+        return CaptureParts(counts, tail, packetCount, filePeerPort) { part, index ->
+            if (index != 0 || part == "pcap") load(part, index)
+            else lock.withLock {
+                first[part] ?: load(part, index)?.also { first[part] = it }
+            }
+        }
+    }
+
     suspend fun writeStream(part: String, out: OutputStream) {
         check(streamSize(part) > 0)
         for (i in 0 until count(part)) out.write(requireNotNull(read(part, i)))
@@ -128,22 +146,30 @@ internal class CaptureParts(
 
     // Protocol detection and HTTP parsing need a contiguous prefix. Raw data
     // browsing and BIN/PCAP exports read the individual chunks without this cap.
+    suspend fun prefix(part: String, limit: Int): ByteArray? {
+        require(limit in 1..HTTP_PREVIEW_BYTES)
+        val size = minOf(streamSize(part), limit.toLong()).toInt()
+        if (size == 0) return ByteArray(0)
+        if (count(part) == 1) {
+            val block = read(part, 0) ?: return null
+            if (block.size < size) return null
+            return if (size == block.size) block else block.copyOf(size)
+        }
+        val bytes = ByteArray(size)
+        var used = 0
+        for (i in 0 until count(part)) {
+            if (used == bytes.size) break
+            val block = read(part, i) ?: return null
+            val n = minOf(bytes.size - used, block.size)
+            block.copyInto(bytes, used, 0, n)
+            used += n
+        }
+        return bytes.takeIf { used == it.size }
+    }
+
     suspend fun inspection(limit: Int): CapturedBytes? {
         if (counts.isEmpty()) return tail
-        require(limit in 1..HTTP_PREVIEW_BYTES)
-        suspend fun prefix(part: String): ByteArray? {
-            val bytes = ByteArray(minOf(streamSize(part), limit.toLong()).toInt())
-            var used = 0
-            for (i in 0 until count(part)) {
-                if (used == bytes.size) break
-                val block = read(part, i) ?: return null
-                val n = minOf(bytes.size - used, block.size)
-                block.copyInto(bytes, used, 0, n)
-                used += n
-            }
-            return bytes.takeIf { used == it.size }
-        }
-        return CapturedBytes.preview(prefix("sent") ?: return null, prefix("received") ?: return null,
-            streamSize("sent") > limit || streamSize("received") > limit)
+        return CapturedBytes.preview(prefix("sent", limit) ?: return null, prefix("received", limit) ?: return null,
+            tail?.inspectionClipped == true || streamSize("sent") > limit || streamSize("received") > limit)
     }
 }

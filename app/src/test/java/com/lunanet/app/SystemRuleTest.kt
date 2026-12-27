@@ -125,7 +125,7 @@ class SystemRuleTest {
             assertEquals(route == "lan", summary.contains("only local"))
             val default = p.change("route" to route, "fallback" to "home")
             assertTrue(cfg.accessDescription(default).contains("Backup via the “Home” Tailscale network"))
-            assertEquals("Direct access blocked", cfg.accessDescription(default.change("noDirect" to true)))
+            assertEquals("Traffic outside the VPN blocked", cfg.accessDescription(default.change("noDirect" to true)))
             assertTrue(cfg.rulePreview(rule, "", p.change("noDirect" to true)).contains("blocks"))
             assertNull(cfg.tailBackupName(route, "vpn"))
         }

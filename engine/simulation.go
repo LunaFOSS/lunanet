@@ -1,0 +1,291 @@
+package main
+
+import (
+	"maps"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Only metadata needed to expand a route or find its DNS servers crosses the
+// replay boundary. A simulated link never opens a tunnel or owns a socket.
+type simulationLink struct {
+	ID, Kind, Provider, Group string
+	DNS                       []string
+}
+
+type failureScenario struct {
+	Down, Private, Servers       []string
+	DNS, Network, SSID, Expected string
+}
+
+func (s failureScenario) active() bool {
+	return len(s.Down)+len(s.Private)+len(s.Servers) != 0 || s.DNS != "" || s.Network != "" || s.Expected != ""
+}
+
+func (s failureScenario) failed(id string) bool { return slices.Contains(s.Down, id) }
+
+const unknownResolver = "Network DNS"
+
+func simulationRouter(pr *profile, links []simulationLink, scenario failureScenario) *router {
+	r := &router{conf: settings{Profile: *pr}, links: map[string]*link{}}
+	// Android's actual list belongs to a different network or time.
+	r.conf.Env.Servers = []string{unknownResolver}
+	enabled := make(map[string]bool, len(pr.Enabled))
+	for _, id := range pr.Enabled {
+		enabled[id] = true
+	}
+	for _, item := range links {
+		c := connection{ID: item.ID, Kind: item.Kind, Provider: item.Provider, Group: item.Group}
+		r.conf.Connections = append(r.conf.Connections, c)
+		if enabled[item.ID] && !scenario.failed(item.ID) {
+			l := &link{cfg: c}
+			l.conf.DNS = item.DNS
+			r.links[item.ID] = l
+		}
+	}
+	return r
+}
+
+func (s failureScenario) apply(p *packet, needed map[string]bool, links []connection) {
+	if s.Network != "" && (s.Network != p.Network || s.SSID != p.SSID) {
+		p.Network, p.SSID = s.Network, s.SSID
+		p.Metered, p.Roaming = nil, nil
+	}
+	if len(needed) == 0 || len(s.Down) == 0 && p.Network != "offline" {
+		return
+	}
+	// Never modify the historical evidence used by the other comparison.
+	p.TunnelStates = maps.Clone(p.TunnelStates)
+	if p.TunnelStates == nil {
+		p.TunnelStates = map[string]bool{}
+	}
+	for _, c := range links {
+		if needed[c.ID] && (p.Network == "offline" || s.failed(c.ID)) {
+			p.TunnelStates[c.ID] = false
+		}
+	}
+}
+
+// Withdrawing private routes doesn't disconnect the account, its MagicDNS
+// directory or its exit node. Also recognize reverse lookups for lost IPs.
+func privateTarget(p packet, matched bool) bool {
+	ip := p.IP
+	if p.Query {
+		ip = reverseAddress(p.Domain)
+		if !ip.IsValid() {
+			return false
+		}
+	}
+	return matched || local(ip) || isTailIP(ip)
+}
+
+func (s failureScenario) unavailableTail(p packet, tail string) bool {
+	return tail != "" && tail != "block" && (s.failed(tail) ||
+		slices.Contains(s.Private, tail) && privateTarget(p, true))
+}
+
+type simulatedOutcome struct {
+	directAttempt  bool
+	DirectEligible bool     `json:"directEligible,omitempty"`
+	Route          string   `json:"route"`
+	Candidates     []string `json:"candidates,omitempty"`
+	Backup         bool     `json:"backup,omitempty"`
+	Server         string   `json:"server,omitempty"`
+	Skipped        []string `json:"skipped,omitempty"`
+	Issue          string   `json:"issue,omitempty"`
+	Expectation    string   `json:"expectation,omitempty"`
+}
+
+func (o *simulatedOutcome) check(expected, interactive string) {
+	if expected == "" {
+		return
+	}
+	if o.Issue != "" || interactive == "ask" && expected != "protected" {
+		o.Expectation = "unknown"
+		return
+	}
+	forwarded := o.Route != "" && o.Route != "block"
+	pass := false
+	switch expected {
+	case "protected":
+		pass = !o.DirectEligible
+	case "failed":
+		pass = o.Route == ""
+	case "vpn":
+		pass = forwarded && !isDirect(o.Route)
+	case "direct":
+		pass = isDirect(o.Route)
+	case "block":
+		pass = o.Route == "block"
+	default:
+		pass = o.Route == expected
+		if pooled(o.Route) && slices.Contains(o.Candidates, expected) {
+			o.Expectation = "unknown"
+			return
+		}
+	}
+	o.Expectation = "miss"
+	if pass {
+		o.Expectation = "met"
+	}
+}
+
+func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live bool) simulatedOutcome {
+	if d.Route == "block" {
+		return simulatedOutcome{Route: "block"}
+	}
+	if p.Network == "offline" {
+		return simulatedOutcome{}
+	}
+	// History doesn't retain per-peer handshake times or latency. Compare
+	// eligible paths rather than inventing the fastest server in a pool.
+	udp := p.Protocol == "udp"
+	if !live {
+		p.Protocol = "tcp"
+	}
+	attempts := r.attempts(p, d)
+	var out simulatedOutcome
+	for _, a := range attempts {
+		if slices.Contains(s.Private, a.id) && privateTarget(p, a.id == d.automatic) {
+			continue
+		}
+		out.Candidates = append(out.Candidates, a.id)
+		out.DirectEligible = out.DirectEligible || isDirect(a.id)
+	}
+	if len(out.Candidates) == 0 {
+		return out
+	}
+	out.Route = out.Candidates[0]
+	out.Backup = out.Route != d.Route && (!pooled(d.Route) || !slices.Contains(r.candidates(d.Route), out.Route))
+	if !live && len(out.Candidates) > 1 {
+		if udp && !out.Backup && pooledOrWG(r, d.Route) && d.Fallback != "" &&
+			(isDirect(d.Fallback) || r.metadata(d.Fallback).Kind == "tail") && slices.Contains(out.Candidates, d.Fallback) {
+			out.Issue = "The UDP choice depends on the VPN handshake at that moment."
+		}
+		route := d.Route
+		if out.Backup {
+			route = d.Fallback
+		}
+		if pooled(route) {
+			matches := 0
+			for _, id := range r.candidates(route) {
+				if d.denied(id, "").name == "" {
+					matches++
+				}
+			}
+			if matches > 1 {
+				out.Route = route
+			}
+		}
+	}
+	return out
+}
+
+func pooledOrWG(r *router, id string) bool {
+	return pooled(id) || r.metadata(id).Kind == "wg"
+}
+
+func (s failureScenario) dnsOutcome(r *router, p packet, id string, magic bool, targets []resolver, live bool) simulatedOutcome {
+	if id == "block" {
+		return simulatedOutcome{Route: "block"}
+	}
+	if p.Network == "offline" {
+		return simulatedOutcome{}
+	}
+	if magic {
+		if l := r.links[id]; l != nil {
+			if live {
+				status := l.status().Tail
+				if status == nil || status.State != "Running" || status.Suffix == "" {
+					return simulatedOutcome{}
+				}
+			}
+			return simulatedOutcome{Route: id, Server: "MagicDNS"}
+		}
+		return simulatedOutcome{}
+	}
+
+	var out simulatedOutcome
+	for _, t := range targets {
+		if isDirect(t.c.ID) {
+			out.DirectEligible = true
+		}
+	}
+	for _, t := range targets {
+		if time.Duration(len(out.Skipped))*dnsAttemptTimeout >= dnsLookupTimeout {
+			break
+		}
+		if slices.Contains(s.Private, t.c.ID) && privateResolver(t.server) {
+			continue
+		}
+		raw, _, _ := strings.Cut(t.server, "#")
+		if t.c.ID == "lan" && t.server != unknownResolver {
+			if addr, err := netip.ParseAddr(raw); err != nil || !local(addr) {
+				continue
+			}
+		}
+		if isDirect(t.c.ID) {
+			out.directAttempt = true
+		}
+		failed := s.DNS == "all" || s.DNS == "primary" && !t.backupRoute ||
+			s.DNS == "first" && len(out.Skipped) == 0 || slices.Contains(s.Servers, t.server)
+		if t.server == unknownResolver && (len(s.Servers) > 0 || failed && s.DNS != "all") {
+			out.Issue = "The network’s DNS server list is unknown."
+			return out
+		}
+		if failed {
+			out.Skipped = append(out.Skipped, t.server)
+			continue
+		}
+		out.Route, out.Backup, out.Server = t.c.ID, t.backupRoute, t.server
+		if !live {
+			requested := id
+			if t.backupRoute {
+				requested = r.conf.Profile.DNSFallback
+			}
+			if pooled(requested) {
+				s.dnsPool(&out, requested, targets)
+			}
+		}
+		return out
+	}
+	return out
+}
+
+// Compare only resolvers the policy permits. A protection may narrow a
+// provider pool to one VPN even when many others are selected.
+func (s failureScenario) dnsPool(out *simulatedOutcome, route string, targets []resolver) {
+	var failed bool
+	for _, t := range targets {
+		if t.backupRoute != out.Backup {
+			continue
+		}
+		if slices.Contains(s.Servers, t.server) {
+			failed = true
+			continue
+		}
+		if !slices.Contains(out.Candidates, t.c.ID) {
+			out.Candidates = append(out.Candidates, t.c.ID)
+		}
+	}
+	if len(out.Candidates) > 1 {
+		out.Route, out.Server = route, ""
+		if failed {
+			out.Issue = "A DNS timeout in this group depends on the server order at that moment."
+		}
+	} else if failed && time.Duration(len(targets)-1)*dnsAttemptTimeout >= dnsLookupTimeout {
+		out.Issue = "The lookup may time out before reaching a working server in this group."
+	}
+}
+
+func unresolvedDNS(d decision, pr *profile, id string, magic bool) bool {
+	if !d.needsPrivateDNS() || magic || pr.NoDirect || id == "block" || d.Route == "block" || d.Resolver != "" && !privateResolver(d.Resolver) {
+		return false
+	}
+	// A private-only policy on a simulated network cannot assume that the
+	// unknown DHCP resolvers are either public or private.
+	return isDirect(id) && d.Resolver == "" && d.denied(id, "").name == "" ||
+		isDirect(pr.DNSFallback) && d.denied(pr.DNSFallback, "").name == ""
+}

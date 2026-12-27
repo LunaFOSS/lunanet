@@ -30,12 +30,12 @@ internal data class AppChoice(val label: String, val pkg: String, val system: Bo
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun rememberInstalledApps(app: Context = LocalContext.current.applicationContext): List<AppChoice>? {
-    val apps by produceState<List<AppChoice>?>(null, app) {
+internal fun rememberInstalledApps(app: Context = LocalContext.current.applicationContext, includeLuna: Boolean = false): List<AppChoice>? {
+    val apps by produceState<List<AppChoice>?>(null, app, includeLuna) {
         value = withContext(Dispatchers.IO) {
             val pm = app.packageManager
             val installed = try { pm.getInstalledApplications(0) } catch (_: SecurityException) { emptyList() }
-            installed.filter { it.packageName != app.packageName }.map {
+            installed.filter { includeLuna || it.packageName != app.packageName }.map {
                 val label = try { it.loadLabel(pm).toString().lineSequence().first() } catch (_: SecurityException) { "" }
                 AppChoice(label.ifBlank { it.packageName }, it.packageName, it.flags and ApplicationInfo.FLAG_SYSTEM != 0)
             }.sortedWith(compareBy({ it.system }, { it.label.lowercase() }, { it.pkg }))

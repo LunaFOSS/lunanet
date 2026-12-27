@@ -24,6 +24,10 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.ArrowForwardIos
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.LocalRetainedValuesStoreProvider
+import androidx.compose.runtime.retain.ManagedRetainedValuesStore
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.retain.retainManagedRetainedValuesStore
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -284,6 +288,19 @@ internal class SheetVisit {
     }
 }
 
+// The parent owns the store while this content is absent, e.g. during
+// authentication. Include scroll positions without registering them with Android.
+@Composable
+internal fun ManagedRetainedValuesStore.Visit(content: @Composable () -> Unit) {
+    LocalRetainedValuesStoreProvider(this) {
+        val visit = retain { SheetVisit() }
+        CompositionLocalProvider(LocalSaveableStateRegistry provides visit.registry) {
+            content()
+            DisposableEffect(visit) { onDispose { visit.leave() } }
+        }
+    }
+}
+
 @Composable
 internal fun DelayedProgress() {
     // Fast results appear immediately, without a one-frame progress animation.
@@ -312,9 +329,12 @@ internal fun SheetFrame(title: String, close: () -> Unit, visit: SheetVisit? = n
 @Composable
 internal fun SheetWindow(back: () -> Unit, content: @Composable () -> Unit) {
     DialogBack(back)
+    val window = retainManagedRetainedValuesStore()
     Dialog(onDismissRequest = back, properties = DialogProperties(
         securePolicy = LocalScreenshotPolicy.current, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+        window.Visit {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+        }
     }
 }
 

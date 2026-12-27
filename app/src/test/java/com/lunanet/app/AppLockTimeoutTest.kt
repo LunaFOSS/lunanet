@@ -100,6 +100,75 @@ internal class AppLockTimeoutTest {
         scenario.moveToState(Lifecycle.State.RESUMED)
     }
 
+    @Test fun appSwitchKeepsNestedSettingsAndBackOrderEvenAfterUnlock() {
+        securePhone()
+        app.settings.value = initial().change("lock" to true, "lockTimeoutSeconds" to 30)
+        unlock()
+        ui.awaitText("Rules")
+        ui.onNodeWithText("Rules").performClick()
+        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Appearance").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Custom accent").performClick()
+        ui.onNodeWithText("Hex").performTextReplacement("#234567")
+        returnAfter(4)
+        ui.onNodeWithText("Hex").assertTextContains("#234567")
+
+        returnAfter(31)
+        ui.onNodeWithText("Unlock").assertIsDisplayed()
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.runOnIdle { assertFalse(ui.activity.onBackPressedDispatcher.hasEnabledCallbacks()) }
+        unlock(Activity.RESULT_CANCELED)
+        scenario.recreate()
+        ui.onNodeWithText("Unlock").assertIsDisplayed()
+        ui.onNode(isDialog()).assertDoesNotExist()
+        unlock()
+        ui.awaitText("Hex")
+        ui.onNodeWithText("Hex").assertTextContains("#234567")
+        fun back() = ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        back()
+        ui.onNodeWithText("Accent color").assertIsDisplayed()
+        back()
+        ui.onNodeWithContentDescription("Close settings").assertIsDisplayed()
+        back()
+        ui.onNodeWithText("Filter lists").assertIsSelected()
+        back()
+        ui.onNodeWithText("Your rules").assertIsSelected()
+    }
+
+    @Test fun recentsResumesTheRuleDraftButAnExplicitTileRequestReplacesItAfterUnlock() {
+        securePhone()
+        app.settings.value = initial().change("lock" to true, "lockTimeoutSeconds" to 30)
+        unlock()
+        ui.awaitText("Rules")
+        ui.onNodeWithText("Rules").performClick()
+        ui.onNodeWithText("Add rule").performClick()
+        ui.onNodeWithText("Block a website").performScrollTo().performClick()
+        ui.onNodeWithText("Website names").performTextInput("testing.example")
+        val save = ui.onNodeWithText("Save rule")
+        val top = save.performScrollTo().fetchSemanticsNode().boundsInRoot.top
+        fun deliver(flags: Int) = scenario.onActivity {
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it,
+                Intent(TileService.ACTION_QS_TILE_PREFERENCES).addFlags(flags))
+        }
+        returnAfter(31)
+        deliver(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        ui.onNodeWithText("testing.example").assertDoesNotExist()
+        unlock()
+        ui.awaitText("testing.example")
+        assertEquals(top, save.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+        returnAfter(31)
+        deliver(0)
+        ui.onNodeWithText("Home").assertDoesNotExist()
+        unlock()
+        ui.awaitText("Home")
+        ui.onNodeWithText("Home").assertIsSelected()
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("Your rules").assertIsSelected()
+        ui.onNode(isDialog()).assertDoesNotExist()
+    }
+
     @Test fun browserReturnWithinTimeoutKeepsTheLookupAndItsPosition() {
         securePhone()
         app.settings.value = initial().change("lock" to true, "lockTimeoutSeconds" to 60)
@@ -128,6 +197,40 @@ internal class AppLockTimeoutTest {
         unlock()
         ui.awaitText("Netify")
         ui.onNodeWithText("sub.google-analytics.com").assertExists()
+    }
+
+    @Test fun unlockReopensTheExpandedBytesAtTheSelectedSearchMatch() {
+        securePhone()
+        val application = app
+        application.settings.value = initial().change("lock" to true)
+        unlock()
+        ui.awaitText("Activity")
+        ui.waitUntil(10_000) { application.history.state.value.ready }
+        val bytes = byteArrayOf(23, 3, 3, 0, 4, 65, 66, 65, 66)
+        val event = HistoryEntry("sample", 1000, app = "example.reader", domain = "reader.example",
+            ip = "192.0.2.1", protocol = "tcp", destPort = 443, status = "closed", up = bytes.size.toLong(),
+            payload = CapturedBytes.read(doc("sentPreview" to java.util.Base64.getEncoder().encodeToString(bytes))))
+        application.history.testState.value = HistoryState(ready = true, events = listOf(event))
+        ui.onNodeWithText("Activity").performClick()
+        ui.awaitText(event.domain)
+        ui.onNodeWithText(event.domain).performClick()
+        ui.onNodeWithText("Request and response data").performScrollTo().performClick()
+        ui.awaitText("Raw bytes (hex)")
+        ui.onNodeWithContentDescription("Expand bytes").performScrollTo().performClick()
+        val viewer = hasAnyAncestor(dialogWithText("Raw bytes"))
+        ui.onNode(viewer and hasContentDescription("Find on this page")).performClick()
+        ui.onNode(viewer and hasSetTextAction()).performTextInput("AB")
+        ui.awaitText("2 matches")
+        ui.onNode(viewer and hasContentDescription("Next match")).performClick()
+        val range = viewer and hasText("0x7–0x8 · 2 bytes")
+        ui.onNode(range).assertIsDisplayed()
+        returnAfter(5)
+        ui.awaitText("Unlock")
+        ui.onNodeWithText("Raw bytes").assertDoesNotExist()
+        unlock()
+        ui.awaitText("2 matches")
+        ui.onNode(range).assertIsDisplayed()
+        ui.onNode(viewer and hasSetTextAction()).assertTextContains("AB")
     }
 
     @Test fun browserReturnWithinTimeoutRestoresTheExpandedConnection() {

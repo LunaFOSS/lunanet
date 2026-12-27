@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -20,19 +21,46 @@ var (
 	replayID atomic.Uint64
 )
 
+// The caller sends only route identifiers for differences in eligible
+// servers. No client configuration or credentials are needed for replay.
+type replaySetup struct {
+	Current, Proposed    *profile
+	Links, ProposedLinks []simulationLink
+	Simulation           failureScenario
+	ChangedRoutes        []string
+}
+
 type replayPlan struct {
 	current, proposed replayPolicy
-	tails             map[string]bool
+	changedRoutes     map[string]bool
 }
 
 type replayPolicy struct {
 	*profile
 	labels                  map[string]string
+	tails                   map[string]bool
+	activeTails             map[string]bool
+	differentTails          bool
 	schedule, ssid, network bool
+	simulation              failureScenario
+	router                  *router
+	compareRoutes           bool
 }
 
-func prepareReplay(pr *profile) replayPolicy {
-	rp := replayPolicy{profile: pr, labels: make(map[string]string, len(pr.Rules))}
+func prepareReplay(pr *profile, links []simulationLink, scenario failureScenario, compareRoutes bool) replayPolicy {
+	rp := replayPolicy{profile: pr, simulation: scenario, compareRoutes: compareRoutes, labels: make(map[string]string, len(pr.Rules)),
+		tails: make(map[string]bool), activeTails: make(map[string]bool)}
+	for _, c := range links {
+		if c.Kind == "tail" {
+			rp.tails[c.ID] = true
+		}
+	}
+	rp.router = simulationRouter(pr, links, scenario)
+	for _, id := range pr.Enabled {
+		if rp.tails[id] {
+			rp.activeTails[id] = true
+		}
+	}
 	for i := range pr.Rules {
 		r := &pr.Rules[i]
 		if !r.Enabled {
@@ -53,21 +81,33 @@ func prepareReplay(pr *profile) replayPolicy {
 	return rp
 }
 
-func beginReplay(current, proposed *profile, tails []string) (map[string]string, error) {
-	if current == nil || proposed == nil || proposed.Lists != nil {
-		return nil, errors.New("Choose a saved profile and a rule change.")
+func beginReplay(setup replaySetup) (map[string]string, error) {
+	current, proposed := setup.Current, setup.Proposed
+	if current == nil || proposed == nil {
+		return nil, errors.New("Choose two profiles to compare.")
 	}
 	if err := current.compile(); err != nil {
 		return nil, err
 	}
-	// Only rules can change. A subscription may have millions of entries.
-	proposed.Lists = current.Lists
-	if err := proposed.compileRules(); err != nil {
+	// A rule edit omits the unchanged list set. An explicit empty array
+	// means the second configuration has no enabled filters.
+	if proposed.Lists == nil {
+		proposed.Lists = current.Lists
+		if err := proposed.compileRules(); err != nil {
+			return nil, err
+		}
+	} else if err := proposed.compile(); err != nil {
 		return nil, err
 	}
-	plan := &replayPlan{current: prepareReplay(current), proposed: prepareReplay(proposed), tails: map[string]bool{}}
-	for _, id := range tails {
-		plan.tails[id] = true
+	compareRoutes := setup.Simulation.active()
+	plan := &replayPlan{current: prepareReplay(current, setup.Links, failureScenario{}, compareRoutes),
+		proposed:      prepareReplay(proposed, setup.ProposedLinks, setup.Simulation, compareRoutes),
+		changedRoutes: make(map[string]bool, len(setup.ChangedRoutes))}
+	for _, id := range setup.ChangedRoutes {
+		plan.changedRoutes[id] = true
+	}
+	if current.TailRoutes && proposed.TailRoutes && !maps.Equal(plan.current.activeTails, plan.proposed.activeTails) {
+		plan.current.differentTails, plan.proposed.differentTails = true, true
 	}
 	id := strconv.FormatUint(replayID.Add(1), 10)
 	replays.Store(id, plan)
@@ -86,24 +126,26 @@ type replayRow struct {
 }
 
 type replayFacts struct {
-	Charging, Locked, Metered, Roaming               *bool
-	Battery                                          *int
-	TunnelStates                                     map[string]bool
-	Operator, ASN                                    string
-	PolicyOffset                                     *int
-	PolicyTail                                       *string
-	WebsiteCheckMs                                   *int64
-	PolicyAt                                         int64
-	PolicyDomain, WebsiteSource, WebsiteDNS, DNSHint string
-	LookupMultiple, WebsiteIncomplete                bool
-	Country, RequestedRoute                          string
+	Charging, Locked, Metered, Roaming                                 *bool
+	Battery                                                            *int
+	TunnelStates                                                       map[string]bool
+	Operator, ASN                                                      string
+	PolicyOffset                                                       *int
+	PolicyTail                                                         *string
+	WebsiteCheckMs                                                     *int64
+	PolicyAt                                                           int64
+	PolicyDomain, WebsiteSource, WebsiteDNS, DNSHint                   string
+	LookupMultiple, WebsiteIncomplete                                  bool
+	Country, RequestedRoute, FallbackRoute, TailBackupReason, LanMatch string
+	DirectSkipped, LanUnknown                                          bool
 }
 
 type replayResult struct {
-	Changes  []string       `json:"changes"`
-	Unknown  string         `json:"unknown,omitempty"`
-	Current  map[string]any `json:"current,omitempty"`
-	Proposed map[string]any `json:"proposed,omitempty"`
+	Changes     []string       `json:"changes"`
+	Unknown     string         `json:"unknown,omitempty"`
+	Expectation string         `json:"expectation,omitempty"`
+	Current     map[string]any `json:"current,omitempty"`
+	Proposed    map[string]any `json:"proposed,omitempty"`
 }
 
 func replayBatch(id string, rows []replayRow, details bool) (map[string][]replayResult, error) {
@@ -166,7 +208,7 @@ func (row *replayRow) opening() (packet, replayFacts, string) {
 }
 
 const unknownOpening = "Luna didn’t record the opening message needed to check this website rule."
-const unknownTail = "The automatic Tailscale route wasn’t recorded for this destination."
+const unknownTail = "History can’t confirm the automatic Tailscale route for these networks."
 
 type replayDecision struct {
 	decision
@@ -174,9 +216,13 @@ type replayDecision struct {
 	name, otherName, source string
 	magic                   bool
 	dnsDecision             string
+	outcome                 *simulatedOutcome
 }
 
-func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts, tails map[string]bool) (replayDecision, string) {
+func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (replayDecision, string) {
+	if pr.simulation.active() {
+		pr.simulation.apply(&p, pr.stateTunnels, pr.router.conf.Connections)
+	}
 	at := time.UnixMilli(row.Time)
 	if !p.Query && pr.needsWebsite(&p, at) {
 		switch {
@@ -207,16 +253,23 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts, tails 
 			tail = *f.PolicyTail
 		case strings.HasPrefix(row.Reason, "Tailnet") && f.RequestedRoute != "":
 			tail = f.RequestedRoute
-		case strings.HasPrefix(row.Reason, "Default"):
-			// No automatic override at opening.
 		default:
+			// Default is also recorded when automatic routes were off.
+			// Only an explicit empty match establishes there was none.
 			known = false
 		}
-		if tail != "" && tail != "block" && (!tails[tail] || !slices.Contains(pr.Enabled, tail)) {
+		// A previously unique name or private address could now overlap.
+		// Keep explicit blocks and pinned routes decidable below.
+		if tail != "" && tail != "block" && !pr.activeTails[tail] ||
+			pr.differentTails && (tail != "" || p.Query || pendingPrivate(p)) {
 			known, tail = false, ""
 		}
 	}
+	if pr.simulation.unavailableTail(p, tail) {
+		tail = "block"
+	}
 	d := pr.decideFor(p, at, tail, simulate, nil)
+	d.automatic = tail
 	if d.stateIssue != "" {
 		return replayDecision{}, d.stateIssue + " for this event."
 	}
@@ -237,11 +290,20 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts, tails 
 	if issue := pr.missingCondition(p, at, f, d); issue != "" {
 		return replayDecision{}, issue
 	}
-	magic := false
+
+	var magic bool
 	var dnsDecision string
+	var targets []resolver
 	if p.Query {
-		d.Route, magic, dnsDecision = selectDNS(d, tail, func(id string) bool { return tails[id] })
+		id, m := pr.router.dnsRoute(d, tail)
+		if unresolvedDNS(d, pr.profile, id, m) {
+			return replayDecision{}, "The network’s DNS server list is unknown."
+		}
+		d.Route, magic, dnsDecision, targets = pr.router.protectedDNS(&d, tail)
 		d.Fallback = pr.DNSFallback
+		if d.ProtectedBackup != "" && !slices.ContainsFunc(targets, func(t resolver) bool { return t.backupRoute }) {
+			d.Fallback = ""
+		}
 		if magic || d.Route == "block" {
 			d.Fallback, d.Resolver = "", ""
 		} else if pr.NoDirect && isDirect(d.Route) {
@@ -253,6 +315,12 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts, tails 
 		}
 	} else {
 		d.DNSRule, d.Resolver = "", ""
+		if pr.compareRoutes || len(d.limits) > 0 {
+			if issue := pr.replayBackup(p, f, &d, known); issue != "" {
+				return replayDecision{}, issue
+			}
+			pr.router.protectRoutes(&d)
+		}
 	}
 	if d.Route != "block" && pr.Interactive.modeFor(p.App) != "" {
 		target := targetFor(p, 0, d, d.Route, nil)
@@ -265,15 +333,31 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts, tails 
 		!p.Query && d.Fallback == "lan" && !local(p.IP) {
 		d.Fallback = ""
 	}
+	var outcome *simulatedOutcome
+	if pr.compareRoutes {
+		var result simulatedOutcome
+		if p.Query {
+			result = pr.simulation.dnsOutcome(pr.router, p, d.Route, magic, targets, false)
+		} else {
+			result = pr.simulation.connectionOutcome(pr.router, p, d, false)
+		}
+		if result.Issue != "" {
+			return replayDecision{}, result.Issue
+		}
+		result.check(pr.simulation.Expected, interactive)
+		outcome = &result
+	}
 	return replayDecision{
-		decision: d, name: p.Domain, otherName: p.otherName, source: p.websiteSource,
+		decision: d, outcome: outcome, name: p.Domain, otherName: p.otherName, source: p.websiteSource,
 		magic: magic && d.Route != "block", dnsDecision: dnsDecision, interactive: interactive,
 	}, ""
 }
 
-func isDirect(id string) bool { return id == "direct" || id == "lan" }
-
 func (d *replayDecision) addsDirectAccess(previous *replayDecision) bool {
+	if d.outcome != nil && (isDirect(d.outcome.Route) && !isDirect(previous.outcome.Route) ||
+		d.outcome.directAttempt && !previous.outcome.directAttempt) {
+		return true
+	}
 	if previous.Route == "direct" {
 		return false
 	}
@@ -291,6 +375,11 @@ func (d *replayDecision) describe(labels map[string]string) map[string]any {
 		"interactive": d.interactive,
 		"list":        d.List, "bypass": d.Bypass, "domain": d.name, "otherName": d.otherName,
 	}
+	if d.outcome != nil {
+		out["outcome"] = d.outcome
+	}
+	out["protection"], out["restriction"], out["protectedBackup"] = d.Protection, d.Restriction, d.ProtectedBackup
+	out["deniedRoute"] = d.deniedRoute
 	d.log.write(out, false)
 	matches := out["matches"].([]string)
 	for i, key := range matches {
@@ -309,22 +398,33 @@ func (plan *replayPlan) compare(row *replayRow, details bool) replayResult {
 		result.Unknown = issue
 		return result
 	}
-	a, issue := plan.current.evaluate(row, p, f, plan.tails)
+	a, issue := plan.current.evaluate(row, p, f)
 	if issue != "" {
 		result.Unknown = issue
 		return result
 	}
-	b, issue := plan.proposed.evaluate(row, p, f, plan.tails)
+	b, issue := plan.proposed.evaluate(row, p, f)
 	if issue != "" {
 		result.Unknown = issue
 		return result
+	}
+	newFailure := false
+	differentPath := false
+	if b.outcome != nil {
+		result.Expectation = b.outcome.Expectation
+		newFailure = a.outcome.Route != "" && b.outcome.Route == ""
+		differentPath = a.outcome.Route != b.outcome.Route || a.outcome.Backup != b.outcome.Backup || a.outcome.Server != b.outcome.Server ||
+			!slices.Equal(a.outcome.Candidates, b.outcome.Candidates) || !slices.Equal(a.outcome.Skipped, b.outcome.Skipped)
 	}
 	switch {
+	case newFailure:
+		result.Changes = append(result.Changes, "failed")
 	case a.Route != "block" && b.Route == "block":
 		result.Changes = append(result.Changes, "blocked")
 	case a.Route == "block" && b.Route != "block":
 		result.Changes = append(result.Changes, "allowed")
-	case a.Route != b.Route || a.Fallback != b.Fallback || a.Resolver != b.Resolver || a.magic != b.magic:
+	case differentPath || a.Route != b.Route || a.Fallback != b.Fallback || a.Resolver != b.Resolver || a.magic != b.magic ||
+		plan.changedRoutes[b.Route] || plan.changedRoutes[b.Fallback]:
 		if p.Query {
 			result.Changes = append(result.Changes, "dns")
 		} else {
@@ -334,7 +434,8 @@ func (plan *replayPlan) compare(row *replayRow, details bool) replayResult {
 	if b.addsDirectAccess(&a) {
 		result.Changes = append(result.Changes, "direct")
 	}
-	if a.interactive != b.interactive || a.Rule != b.Rule || a.DNSRule != b.DNSRule || a.List != b.List || a.Bypass != b.Bypass ||
+	if a.Protection != b.Protection || a.Restriction != b.Restriction || a.ProtectedBackup != b.ProtectedBackup ||
+		a.interactive != b.interactive || a.Rule != b.Rule || a.DNSRule != b.DNSRule || a.List != b.List || a.Bypass != b.Bypass ||
 		a.log.stop != b.log.stop || a.log.stoppedBy != b.log.stoppedBy || a.log.first != b.log.first || !slices.Equal(a.log.multiple, b.log.multiple) {
 		result.Changes = append(result.Changes, "rules")
 	}
@@ -450,4 +551,41 @@ func (pr *replayPolicy) missingCondition(p packet, at time.Time, facts replayFac
 		pr.websites.index.visit(pr.Rules, &p, primary, other, probeRule)
 	}
 	return issue
+}
+
+// A direct-first rule needs the recorded LAN and tailnet decisions. Today's
+// Android routing table cannot resolve a historical overlap or a handoff.
+func (pr *replayPolicy) replayBackup(p packet, f replayFacts, d *decision, known bool) string {
+	if !isDirect(d.Route) || d.Fallback == "" || d.Fallback == "block" {
+		return ""
+	}
+	if d.Fallback == matchingTail {
+		switch {
+		case pr.TailRoutes && known:
+			d.Fallback = d.automatic
+		case f.TailBackupReason != "":
+			d.Fallback = ""
+		case f.RequestedRoute == d.Route && pr.activeTails[f.FallbackRoute] && !pr.differentTails:
+			d.Fallback = f.FallbackRoute
+		default:
+			return unknownTail
+		}
+	}
+	if d.Fallback == "block" {
+		d.Fallback = ""
+	}
+	if !pr.tails[d.Fallback] || !privateTarget(p, false) {
+		return ""
+	}
+	if pr.simulation.unavailableTail(p, d.Fallback) || !pr.activeTails[d.Fallback] ||
+		f.FallbackRoute == d.Fallback && f.TailBackupReason != "" {
+		d.Fallback = ""
+		return ""
+	}
+	if pr.simulation.Network != "" || f.FallbackRoute != d.Fallback ||
+		!f.DirectSkipped && !f.LanUnknown && f.LanMatch == "" {
+		return "History can’t confirm a local route for this network."
+	}
+	d.directSkipped = f.DirectSkipped
+	return ""
 }

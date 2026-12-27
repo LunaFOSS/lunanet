@@ -61,7 +61,9 @@ internal class LandscapeTest {
         tab("Activity").performClick()
         ui.awaitText("History")
         ui.preview("landscape-activity")
-        assertTrue(tab("Data usage").assertIsDisplayed().fetchSemanticsNode().boundsInRoot.right > 890f)
+        val usage = tab("Data usage").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val library = node("Bookmarks").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(usage.right <= library.left && library.right > 890f)
         tab("Tools").performClick()
         beside("Test a rule", "Current network")
         ui.preview("landscape-tools")

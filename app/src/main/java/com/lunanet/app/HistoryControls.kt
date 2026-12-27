@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,6 +56,7 @@ internal fun HistoryControls(
     trackers: (() -> Unit)?,
     map: (() -> Unit)?,
     browseHttp: (() -> Unit)?,
+    searchCapture: (() -> Unit)?,
     export: (() -> Unit)?,
     settings: (() -> Unit)?,
     delete: ((Set<String>) -> Unit)?,
@@ -61,6 +64,7 @@ internal fun HistoryControls(
     showSaved: () -> Unit,
     navigation: HistoryNavigation,
     alerts: (() -> Unit)?,
+    bookmark: (() -> Unit)?,
 ) {
     val query = view.query
     val matching = results?.matching.orEmpty()
@@ -93,9 +97,10 @@ internal fun HistoryControls(
         }
         CompactAction(if (filtering) "Close filters" else "Filters and sort", Icons.Outlined.Tune,
             active = filtered, toggled = filtering, onClick = view::toggleFilters)
-        CompactAction("Saved views", Icons.Outlined.Bookmarks,
+        CompactAction("Saved views", Icons.AutoMirrored.Outlined.ViewList,
             active = saved.any { it.id == view.savedId && it.query == query }, onClick = showSaved)
-        ActivityMenu(matching, trackers, browseHttp, export, settings, delete, map, alerts, reset.takeIf { resetInMenu })
+        ActivityMenu(matching, trackers, browseHttp, searchCapture, export, settings, delete, map, alerts, bookmark,
+            reset.takeIf { resetInMenu })
     }
     if (!filtering || view.savedId != null) PinnedViews(saved, view, navigation)
     // Expand in place below the toolbar so the same tap closes the filters.
@@ -104,6 +109,12 @@ internal fun HistoryControls(
             for (scope in HistoryScope.entries) {
                 FilterChip(scope == current, { change(query.withScope(scope)) }, label = { Text(scope.title) })
             }
+        }
+    }
+    if (!running && source == HistorySource.EVENTS && !filtering &&
+        (query.period == HistoryPeriod.SESSION || query.scope == HistoryScope.ACTIVE)) {
+        TextButton({ change(query.withScope(HistoryScope.ALL).copy(filters = query.filters - HistoryFilter.ACTIVE)) }) {
+            Text("Show saved history")
         }
     }
     if (search) {
@@ -224,14 +235,16 @@ private fun ActivityMenu(
     matching: List<HistoryEntry>,
     trackers: (() -> Unit)?,
     browseHttp: (() -> Unit)?,
+    searchCapture: (() -> Unit)?,
     export: (() -> Unit)?,
     settings: (() -> Unit)?,
     delete: ((Set<String>) -> Unit)?,
     map: (() -> Unit)?,
     alerts: (() -> Unit)?,
+    bookmark: (() -> Unit)?,
     reset: (() -> Unit)?,
 ) {
-    val hasTools = trackers != null || map != null || browseHttp != null || alerts != null
+    val hasTools = searchCapture != null || trackers != null || map != null || browseHttp != null || alerts != null || bookmark != null
     if (!hasTools && settings == null && reset == null && export == null) return
     Box {
         var open by remember { mutableStateOf(false) }
@@ -253,6 +266,14 @@ private fun ActivityMenu(
             if (map != null) DropdownMenuItem(
                 text = { Text("Traffic by country") }, leadingIcon = { Icon(Icons.Outlined.Public, null) },
                 onClick = { open = false; map() },
+            )
+            if (searchCapture != null) DropdownMenuItem(
+                text = { Text("Search captured data") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, null) },
+                onClick = { open = false; searchCapture() },
+            )
+            if (bookmark != null) DropdownMenuItem(
+                text = { Text("Bookmark results") }, leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, null) },
+                onClick = { open = false; bookmark() },
             )
             if (browseHttp != null) DropdownMenuItem(
                 text = { Text("Browse HTTP") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },

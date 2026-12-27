@@ -23,35 +23,48 @@ internal fun SubjectReport(
     val snapshot = context.snapshot
     val title = if (subject.app) context.labels[subject.value] ?: appDisplayName(subject.value) else subject.value
     val valid = context.valid(period)
-    var comparison by rememberMenuState(false, snapshot)
-    var policies by rememberMenuState(false, snapshot)
-    val all by key(snapshot, subject) {
-        produceState<List<HistoryEntry>?>(null) {
-            if (snapshot != null) value = withContext(Dispatchers.Default) { snapshot.select(subject.query).matching }
+    var comparison by rememberTransientMenuState(false, snapshot)
+    var policies by rememberMenuState(false, context.visit)
+    val subjectResult by key(snapshot, subject) {
+        produceState<HistoryResult?>(null) {
+            if (snapshot != null) value = withContext(Dispatchers.Default) { snapshot.select(subject.query) }
         }
     }
-    val rows = all
+    val all = subjectResult
+    val rows = all?.matching
     val query = period.copy(group = if (subject.app) HistoryField.ROW else HistoryField.APP)
     val data by key(snapshot, query, rows != null) {
         produceState<NetworkReportData?>(null) {
-            if (valid && snapshot != null && rows != null) value = withContext(Dispatchers.Default) {
-                snapshot.select(query, rows).reportData(query, snapshot.zone, snapshot.sessionStart)
+            if (valid && snapshot != null && all != null) value = withContext(Dispatchers.Default) {
+                val result = if (query == HistoryQuery()) all else snapshot.select(query, all.matching)
+                result.reportData(query, snapshot.zone, snapshot.sessionStart)
             }
         }
     }
     val report = data
-    var evidence by rememberMenuState<ReportEvidence?>(null, snapshot)
-    val open: (ReportEvidence) -> Unit = { evidence = it }
-    var selection by rememberMenuState<ReportSelection?>(null, snapshot)
-    var breakdown by rememberMenuState<HistoryField?>(null, snapshot)
-    var recurring by rememberMenuState(false, snapshot)
-    var matches by rememberMenuState<List<ReportEvidence>?>(null, snapshot)
-    val patterns by key(report) {
-        produceState<List<RecurringTraffic>?>(null) {
-            if (report != null) value = withContext(Dispatchers.Default) { recurringTraffic(report.result.matching) }
+    val events = report?.result?.matching.orEmpty()
+    // Show totals and the interactive chart before loading the domain catalog
+    // and parsing individual rule decisions.
+    val findings by key(report) {
+        produceState<ReportFindings?>(null) {
+            if (report != null && events.isNotEmpty()) value = withContext(Dispatchers.Default) {
+                report.result.reportFindings()
+            }
         }
     }
-    val events = report?.result?.matching.orEmpty()
+    var evidence by rememberTransientMenuState<ReportEvidence?>(null, snapshot)
+    val open: (ReportEvidence) -> Unit = { evidence = it }
+    var selection by rememberTransientMenuState<ReportSelection?>(null, snapshot)
+    var breakdown by rememberMenuState<HistoryField?>(null, context.visit)
+    var recurring by rememberTransientMenuState(false, snapshot)
+    var page by rememberMenuState<ProtectionPage?>(null)
+    var matches by rememberTransientMenuState<List<ReportEvidence>?>(null, snapshot)
+    val patterns by key(report) {
+        produceState<List<RecurringTraffic>?>(null) {
+            if (snapshot?.partial == false && events.isNotEmpty())
+                value = withContext(Dispatchers.Default) { recurringTraffic(events) }
+        }
+    }
     Sheet(if (subject.app) "App report" else "Organization report", close, titleAction = {
         if (refresh != null) CompactAction("Refresh report", Icons.Outlined.Refresh, onClick = refresh)
     }) {
@@ -64,19 +77,21 @@ internal fun SubjectReport(
                     if (byName && inferred > 0) "≈ $inferred inferred" else ""),
                     icon = Icons.Outlined.Business,
                     leading = if (subject.app) ({ AppIcon(subject.value, 36.dp) }) else null)
+                context.Progress()
                 FilterPeriod(period, context.periods(period.period), valid, comparisons = false, change = change)
                 if (valid && report == null) DelayedProgress()
-                if (report != null && events.isEmpty()) Caption("No matching history in this period.")
+                if (report != null && events.isEmpty()) Caption(if (snapshot?.partial == true)
+                    "No matches in the events loaded so far." else "No matching history in this period.")
                 if (snapshot != null && report != null && events.isNotEmpty()) key(report) {
                     ReportChart(report, snapshot, open) { selection = it }
                 }
             }
             if (report != null || !valid) Panel {
-                if (valid && rows != null && rows.isNotEmpty()) {
+                if (snapshot?.partial == false && valid && rows != null && rows.isNotEmpty()) {
                     Line("Compare activity", if (subject.app) "Time periods and app updates" else "Time periods and app versions",
                         Icons.AutoMirrored.Outlined.CompareArrows, { comparison = true })
                 }
-                if (events.isNotEmpty()) {
+                if (events.isNotEmpty() && snapshot?.partial == false) {
                     val detail = when (val size = patterns?.size) {
                         null -> "Checking…"
                         0 -> "No patterns found"
@@ -85,16 +100,20 @@ internal fun SubjectReport(
                     }
                     Line("Recurring traffic", detail, Icons.Outlined.Repeat, { recurring = true })
                 }
+                if (events.isNotEmpty()) ReportLinks(includeTimeline = false) { page = it }
                 if (subject.app && context.profile != null) Line("Rules and approvals",
                     context.profile.name, Icons.Outlined.Shield, { policies = true })
             }
         }, second = {
             if (report != null && events.isNotEmpty()) {
-                ReportSections(context, subject, report, open,
+                val details = findings
+                if (details == null) DelayedProgress()
+                else ReportSections(context, subject, report.statistics, details, open,
                     select = { selection = it }, group = { breakdown = it }, matches = { matches = it })
             }
         })
     }
+    page?.let { ProtectionReport(context, it, rows, period, subject, refresh) { page = null } }
     if (snapshot == null) return
     if (policies && context.profile != null)
         AppPolicies(context.app, context.profile, subject.value, context.edit) { policies = false }
@@ -103,8 +122,10 @@ internal fun SubjectReport(
             { comparison = false }, snapshot.incomplete, snapshot, title)
     if (recurring) RecurringReport(patterns, open, context.labels) { recurring = false }
     matches?.let { evidenceGroups ->
+        context.visit.HoldEvidence()
         SheetFrame("Rules and decisions", { matches = null }) {
             SheetList {
+                if (snapshot.partial) item { Caption("Partial results from the events available when the report opened.") }
                 items(evidenceGroups) { item ->
                     Line(item.title, requestCount(item.events.size), onClick = { open(item) })
                     HorizontalDivider()
@@ -113,7 +134,7 @@ internal fun SubjectReport(
         }
     }
     breakdown?.let { field ->
-        ReportGroups(context, events, period, field, { breakdown = null }, parent = subject, evidence = { selector, label ->
+        ReportGroups(context, report?.result?.matching, period, field, { breakdown = null }, parent = subject, evidence = { selector, label ->
             selection = ReportSelection(label, selector)
         })
     }
@@ -164,7 +185,8 @@ private fun ReportChart(
 
 @Composable
 private fun ReportSections(
-    context: ReportContext, subject: ReportSubject, report: NetworkReportData, open: (ReportEvidence) -> Unit,
+    context: ReportContext, subject: ReportSubject, statistics: ActivityStatistics, report: ReportFindings,
+    open: (ReportEvidence) -> Unit,
     select: (ReportSelection) -> Unit, group: (HistoryField) -> Unit, matches: (List<ReportEvidence>) -> Unit,
 ) {
     Section("Highlights")
@@ -195,8 +217,8 @@ private fun ReportSections(
             Line("All ${breakdowns.getValue(field).lowercase()}", icon = Icons.AutoMirrored.Outlined.List, onClick = { group(field) })
         }
     }
-    if (!subject.app) Leaders(HistoryField.APP, report.statistics.apps)
-    Leaders(HistoryField.DESTINATION, report.statistics.destinations)
+    if (!subject.app) Leaders(HistoryField.APP, statistics.apps)
+    Leaders(HistoryField.DESTINATION, statistics.destinations)
     Section("Breakdown")
     Panel {
         for (field in listOf(HistoryField.TUNNEL, HistoryField.PROVIDER, HistoryField.COUNTRY, HistoryField.COMPANY,

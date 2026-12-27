@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -25,22 +26,24 @@ func call(data []byte, fd int) (any, error) {
 	}
 	var req struct {
 		previewOptions
-		Preview           previewOptions
-		Op, Text, Down    string
-		Action            string
-		Seconds           int
-		Scope             *accessScope
-		ID, URL           string
-		Record, Server    string
-		Version           string
-		Epoch             uint64
-		PublicIP          bool
-		Settings          settings
-		Packet            packet
-		Current, Proposed *profile
-		Tails             []string
-		Rows              []replayRow
-		Details           bool
+		replaySetup
+		Preview        previewOptions
+		Op, Text       string
+		Action         string
+		Seconds        int
+		Scope          *accessScope
+		ID, URL        string
+		Record, Server string
+		Version        string
+		Epoch          uint64
+		Check          connectivityRequest
+		Settings       settings
+		Packet         packet
+		Rows           []replayRow
+		Details        bool
+		Block          []byte
+		Start          int
+		Last           bool
 	}
 	if json.Unmarshal(data, &req) != nil {
 		return nil, errors.New("Invalid request")
@@ -78,7 +81,14 @@ func call(data []byte, fd int) (any, error) {
 		}
 		return r.registration(req.ID, req.Text, req.Epoch)
 	case "fetch":
-		return r.fetch(req.ID, req.URL, req.PublicIP)
+		return r.fetch(req.ID, req.URL)
+	case "connectivityOptions":
+		return r.connectivityOptions(req.ID)
+	case "checkConnectivity":
+		return r.checkConnectivity(req.Check)
+	case "cancelConnectivity":
+		cancelConnectivity(req.ID)
+		return nil, nil
 	case "downloadDatabase":
 		file := fd
 		fd = -1
@@ -104,10 +114,17 @@ func call(data []byte, fd int) (any, error) {
 		return packetFileStatus(), nil
 	case "capture":
 		return r.stats.capture(req.ID), nil
+	case "beginCaptureRegex":
+		return beginCaptureRegex(req.Text)
+	case "captureRegex":
+		return searchCaptureRegex(req.ID, req.Block, req.Start, req.Last)
+	case "closeCaptureRegex":
+		captureRegexes.Delete(req.ID)
+		return nil, nil
 	case "trace":
-		return r.trace(req.Settings, req.Packet, req.Down)
+		return r.trace(req.Settings, req.Packet, req.Simulation, req.Links...)
 	case "beginReplay":
-		return beginReplay(req.Current, req.Proposed, req.Tails)
+		return beginReplay(req.replaySetup)
 	case "replayBatch":
 		return replayBatch(req.ID, req.Rows, req.Details)
 	case "closeReplay":
@@ -227,7 +244,7 @@ func (r *router) poll() map[string]any {
 	return result
 }
 
-func (r *router) trace(s settings, p packet, down string) (map[string]any, error) {
+func (r *router) trace(s settings, p packet, scenario failureScenario, links ...simulationLink) (map[string]any, error) {
 	if err := s.Profile.compile(); err != nil {
 		return nil, err
 	}
@@ -247,36 +264,88 @@ func (r *router) trace(s settings, p packet, down string) (map[string]any, error
 	for id := range r.links {
 		r.tailStatus(id)
 	}
-	sim := &router{conf: s, links: map[string]*link{}, claims: known, host: r.host}
+
+	if !scenario.active() {
+		links = nil
+	}
+	sim := simulationRouter(&s.Profile, links, scenario)
+	sim.conf, sim.claims, sim.host = s, known, r.host
+	modeled := false
 	for _, id := range s.Profile.Enabled {
-		if id != down && r.links[id] != nil {
+		if scenario.failed(id) {
+			continue
+		}
+		if r.links[id] != nil {
 			sim.links[id] = r.links[id]
+		} else if l := sim.links[id]; l != nil {
+			if l.cfg.Kind == "tail" {
+				// No live device map. Don't invent a private path.
+				delete(sim.links, id)
+			} else {
+				modeled = true
+			}
 		}
 	}
 	p.Domain = hostname(p.Domain)
-	// A simulated network cannot borrow the phone's current LAN routes.
+	scenario.apply(&p, nil, nil)
+	// A simulated network cannot borrow the phone's current routes or DNS.
 	if p.Network != s.Env.Network || p.SSID != s.Env.SSID {
 		sim.conf.Env.LANRoutes = nil
+		sim.conf.Env.Servers = []string{unknownResolver}
 	}
-	if p.Network == "offline" {
-		sim.conf.Env.Network = "offline"
-	}
+	sim.conf.Env.Network = p.Network
 	now := time.Now()
 	sim.publishTunnels()
 	readings := sim.tunnelSnapshot()
 	for id, value := range p.TunnelStates {
-		if _, known := readings[id]; known && id != down && p.Network != "offline" {
+		if _, known := readings[id]; known && !scenario.failed(id) && p.Network != "offline" {
 			readings[id] = value
 		}
 	}
 	p.TunnelStates = readings
-	d, tail, detail := sim.routeDecision(p, now, simulate)
-	interactive := sim.conf.Profile.previewAccess(p, &d, sim.host)
-	var ids []string
-	for _, a := range sim.attempts(p, d) {
-		ids = append(ids, a.id)
+	for _, id := range scenario.Private {
+		history := known[id]
+		target := p
+		if p.Query {
+			target.Query, target.IP = false, reverseAddress(p.Domain)
+		}
+		if history != nil && history.claimed(target) {
+			delete(sim.links, id)
+		}
 	}
-	result := map[string]any{"decision": d, "available": ids, "interactive": interactive}
+	d, tail, detail := sim.routeDecision(p, now, simulate)
+	var outcome simulatedOutcome
+	result := map[string]any{"modeled": modeled}
+	access := d
+	var targets []resolver
+	var dnsID string
+	var magic, missing bool
+	if p.Query {
+		id, m := sim.dnsRoute(d, tail)
+		missing = slices.Contains(sim.conf.Env.Servers, unknownResolver) && unresolvedDNS(d, &s.Profile, id, m)
+		dnsID, magic, _, targets = sim.protectedDNS(&d, tail)
+		access = d
+		access.Route = dnsID
+	}
+	interactive := sim.conf.Profile.previewAccess(p, &access, sim.host)
+	if interactive == "block" {
+		d = access
+		dnsID, magic = "block", false
+	}
+	if p.Query {
+		outcome = scenario.dnsOutcome(sim, p, dnsID, magic, targets, !modeled || magic)
+		if missing {
+			outcome.Issue = "The network’s DNS server list is unknown."
+		}
+		result["dnsRoute"], result["magicDNS"] = dnsID, magic
+	} else {
+		outcome = scenario.connectionOutcome(sim, p, d, !modeled)
+	}
+	outcome.check(scenario.Expected, interactive)
+	result["outcome"], result["decision"], result["available"], result["interactive"] = outcome, d, outcome.Candidates, interactive
+	if d.deniedRoute != "" {
+		result["deniedRoute"] = d.deniedRoute
+	}
 	p.noteState(result)
 	if p.ScreenOn != nil {
 		result["screenOn"] = *p.ScreenOn
@@ -296,9 +365,7 @@ func (r *router) trace(s settings, p packet, down string) (map[string]any, error
 			}
 		}
 	}
-	if p.Query {
-		result["dnsRoute"], result["magicDNS"] = sim.dnsRoute(d, tail)
-	} else if p.IP.IsValid() && p.Port != 53 {
+	if !p.Query && p.IP.IsValid() && p.Port != 53 {
 		check, trigger := sim.conf.Profile.websiteCheck(&p, now)
 		result["websiteCheck"] = check
 		if trigger != nil {

@@ -77,6 +77,8 @@ internal data class HistoryEntry(
 ) {
     val historySize get() = diskSize - captureSize
     val sessionOnly get() = diskId < 0
+    // Open flows stay in memory. Only a frozen bookmark has a stored row while still active.
+    val activeSnapshot get() = status == "active" && diskId != 0L
     val hasPayload get() = storedPayload || payload?.hasStream == true
     val bytes get() = up + down
     val destination get() = if (dns) domain else domain.ifEmpty { ip }
@@ -92,6 +94,8 @@ internal data class HistoryEntry(
     val nameSource get() = observedSource ?: if (dns) "DNS question" else if (inferred) "DNS match" else "IP only"
     val connection get() = tunnel.ifEmpty { route }
 }
+
+internal data class RestoreProgress(val read: Long = 0, val total: Long? = null, val finishing: Boolean = false)
 
 internal data class HistoryState(
     val options: HistoryOptions = HistoryOptions(),
@@ -109,6 +113,9 @@ internal data class HistoryState(
     // In-memory report snapshots can be kept while new events arrive, but
     // must drop references to events that have since left Activity.
     val removalRevision: Long = 0,
+    val restoring: Boolean = false,
+    val progress: RestoreProgress = RestoreProgress(),
 ) {
+    val recordingReady get() = ready || restoring
     val historyBytes get() = completedBytes - completedCaptureBytes
 }

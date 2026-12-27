@@ -44,7 +44,7 @@ internal fun HistoryEntry.preferredLookupRoute(menu: Doc, available: Set<String>
     return if (default in available && default != "direct") default else ""
 }
 
-private fun displayResolver(server: String) = when {
+internal fun displayResolver(server: String) = when {
     server == MAGIC -> "Tailscale device list"
     '#' in server -> server.substringBefore('#') + " · TLS · " + server.substringAfter('#')
     else -> server

@@ -16,6 +16,7 @@ internal class NetApplication : Application() {
     val appActivity = AppActivity(this)
     val deviceReadings = DeviceReadings(this)
     val vault by lazy { Vault(this) }
+    val snapshots by lazy { SnapshotStore(vault) }
     val identities by lazy { TailnetIdentities(this) }
     val updateRecovery by lazy { UpdateRecovery(this) }
     val tileSetup by lazy { TileSetup(this) }
@@ -24,13 +25,17 @@ internal class NetApplication : Application() {
     val captureFiles by lazy { CaptureFiles(this) }
     val alerts by lazy { ActivityAlerts(this) }
     val firewall by lazy { InteractiveFirewall(this) }
-    val history by lazy { History(HistoryStore(vault), alerts, packageManager::installedRelease) { changes.trySend(Unit) } }
+    val history by lazy {
+        History(HistoryStore(vault), alerts, packageManager::installedRelease,
+            archive = { HistoryStore.bookmarks(vault) }) { changes.trySend(Unit) }
+    }
     val settings = MutableStateFlow<Doc?>(null)
     val lockGrace = AppLockGrace()
     val environment = MutableStateFlow(Doc())
     val links = MutableStateFlow<List<Doc>>(emptyList())
     val phase = MutableStateFlow(Phase.OFF)
     val appliedProfile = MutableStateFlow<Doc?>(null)
+    val appliedProtections = MutableStateFlow<JSONArray?>(null)
     val alwaysOn = MutableStateFlow(false)
     val lockdown = MutableStateFlow(false)
     val systemPolicyKnown = MutableStateFlow(false)
@@ -119,8 +124,16 @@ internal class NetApplication : Application() {
         }
     }
 
+    fun saveSnapshot(ref: SnapshotRef?, title: String, description: String) {
+        val current = requireNotNull(settings.value)
+        // A fresh install generates its first profile in memory. Persist that
+        // ID so reopening an untouched setup compares against the same profile.
+        if (ref == null && vault.size("settings") == 0L) vault.write("settings", current.toString())
+        snapshots.saveNamed(current, ref, title, description)
+    }
+
     fun save(onSaved: (() -> Unit)? = null, onError: ((String) -> Unit)? = null, beforeWrite: (() -> Unit)? = null,
-        edit: (Doc) -> Doc) = work(onError) {
+        restoring: Boolean = false, edit: (Doc) -> Doc) = work(onError) {
         val current = requireNotNull(settings.value)
         val next = edit(current)
         if (current === next) return@work
@@ -129,15 +142,18 @@ internal class NetApplication : Application() {
         val viewsChanged = next.activityViewsChanged(current)
         if (viewsChanged) next.activityViews()
         for (p in next.profiles) {
-            Native.request("validate", doc("settings" to doc("profile" to p)))
+            Native.request("validate", doc("settings" to doc("profile" to p.withProtections(next))))
             require(p.text("hours").validHours())
         }
         val serialized = next.toString()
         if (serialized.length > 12_000_000) throw InvalidSettings("Configuration too large")
-        beforeWrite?.invoke()
-        val removed = identities.prepareRemoval(current, next)
-        vault.write("settings", serialized)
-        settings.value = next
+        var removed = emptySet<String>()
+        snapshots.commit(current, next, restoring, { error.value = it }) {
+            beforeWrite?.invoke()
+            removed = identities.prepareRemoval(current, next)
+            vault.write("settings", serialized)
+            settings.value = next
+        }
         if (viewsChanged) history.refreshAlerts()
         changes.trySend(Unit)
         identities.retireAfterClose(removed)

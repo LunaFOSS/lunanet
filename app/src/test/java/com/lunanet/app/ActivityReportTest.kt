@@ -28,18 +28,19 @@ internal class ActivityReportTest {
 
     @Test fun companyReportCountsEachEventOnceAndKeepsEveryMatchedRule() = runBlocking {
         val query = HistoryQuery(exact = mapOf(HistoryField.COMPANY to "Sample Ads"), group = HistoryField.APP)
-        val data = query.run(sample, 20_000, zone, catalog = catalog)!!.reportData(query, zone, 0, catalog)
+        val data = query.run(sample, 20_000, zone, catalog = catalog)!!.reportData(query, zone, 0)
         assertEquals(3, data.result.total.count)
         assertEquals(108L, data.result.total.up)
         assertEquals(1, data.result.total.inferred)
         assertEquals(2, data.statistics.apps.size)
-        assertEquals(3, data.highlights.getValue("Ads and tracking").events.size)
-        assertEquals(listOf(event), data.highlights.getValue("Background").events)
-        assertEquals(listOf(blocked), data.highlights.getValue("DNS lookups").events)
-        assertEquals(listOf(blocked), data.highlights.getValue("Blocked").events)
-        assertEquals(listOf(event), data.rules.single { it.title == "First" }.events)
-        assertEquals(listOf(blocked, event), data.rules.single { it.title == "Second" }.events)
-        assertEquals(listOf(event), data.decisions.single().events)
+        val findings = data.result.reportFindings(catalog)
+        assertEquals(3, findings.highlights.getValue("Ads and tracking").events.size)
+        assertEquals(listOf(event), findings.highlights.getValue("Background").events)
+        assertEquals(listOf(blocked), findings.highlights.getValue("DNS lookups").events)
+        assertEquals(listOf(blocked), findings.highlights.getValue("Blocked").events)
+        assertEquals(listOf(event), findings.rules.single { it.title == "First" }.events)
+        assertEquals(listOf(blocked, event), findings.rules.single { it.title == "Second" }.events)
+        assertEquals(listOf(event), findings.decisions.single().events)
         for (bucket in data.statistics.timeline) {
             val rows = data.result.matching.filter { it.time in bucket.start until bucket.end }
             assertEquals(bucket.summary.count, rows.size)
@@ -81,6 +82,18 @@ internal class ActivityReportTest {
         assertEquals(2, complete.select(ReportSubject(HistoryField.APP, pkg).query).matching.size)
         val pruned = reportSnapshot(state.copy(events = sample - second), app.ipDatabases.value, trackers)
         assertEquals(setOf("A"), pruned.incomplete)
+    }
+
+    @Test fun partialReportKeepsCaptureFlagsWithoutBytesOrPrematureGapFindings() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        val capture = CapturedBytes.preview(byteArrayOf(1, 2, 3), byteArrayOf(), false)
+        val state = HistoryState(restoring = true, events = listOf(second.copy(payload = capture), blocked))
+        val preview = reportSnapshot(state, app.ipDatabases.value, ActivityTrackers { app.noBackupFilesDir })
+        assertTrue(preview.partial)
+        assertTrue(preview.incomplete.isEmpty())
+        val captured = preview.select(HistoryQuery(filters = setOf(HistoryFilter.CAPTURED))).matching.single()
+        assertEquals(second.id, captured.id)
+        assertNull(captured.payload)
     }
 
     @Test fun ownerDraftUsesCompanyOrTheExactObservedNamesWhenIdUnavailable() = runBlocking {

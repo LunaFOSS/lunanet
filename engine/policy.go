@@ -28,6 +28,7 @@ type profile struct {
 	Enabled                                           []string
 	TailRoutes, NoDirect, RequireOwner                bool
 	Rules                                             []rule
+	Protections                                       []protection
 	Lists                                             []filterList
 	index                                             *ruleIndex
 	catalog                                           *domainCatalog
@@ -109,6 +110,9 @@ type packet struct {
 }
 
 type decision struct {
+	limits                                             []constraint
+	deniedRoute                                        string
+	Protection, Restriction, ProtectedBackup           string
 	stateIssue                                         string
 	minute                                             int
 	log                                                ruleLog
@@ -283,6 +287,9 @@ func (pr *profile) compile() error {
 }
 
 func (pr *profile) compileRules() error {
+	if err := pr.compileProtections(); err != nil {
+		return err
+	}
 	// Interactive rules can create a temporary grant for any saved schedule.
 	pr.usesSchedule = len(pr.Schedules) != 0 && (validAccessMode(pr.Interactive.Mode) ||
 		len(pr.Interactive.Watches) != 0 || len(pr.Interactive.Grants) != 0)
@@ -368,6 +375,7 @@ func (pr *profile) decideFor(p packet, at time.Time, privateRoute string, mode d
 		return decision{Route: "block", Reason: "Unknown app"}
 	}
 	pr.applyRules(&d, &p, at, mode, host)
+	d.limits = pr.constraints(p)
 	if !d.Bypass {
 		list, block := pr.filter(p)
 		// An allowlist entry for a public cover name must not waive a
@@ -391,6 +399,7 @@ func (pr *profile) decideFor(p packet, at time.Time, privateRoute string, mode d
 	if d.Route == "block" {
 		d.Fallback = ""
 	}
+	d.protect(p)
 	return d
 }
 

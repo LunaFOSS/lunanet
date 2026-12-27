@@ -85,8 +85,8 @@ internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, c
 }
 
 private fun Doc.protectionSummary() = when {
-    optBoolean("noDirect") && optBoolean("requireOwner") -> "Direct access and unidentified apps blocked"
-    optBoolean("noDirect") -> "Direct access blocked"
+    optBoolean("noDirect") && optBoolean("requireOwner") -> "Traffic outside the VPN and unidentified apps blocked"
+    optBoolean("noDirect") -> "Traffic outside the VPN blocked"
     optBoolean("requireOwner") -> "Unidentified apps blocked"
     else -> "Off"
 }
@@ -106,11 +106,11 @@ internal fun CustomModeNotice(cfg: Doc, current: Doc, proposed: Doc) {
 @Composable
 private fun ProtectionOptions(draft: Doc, update: (Doc) -> Unit) {
     val direct = when {
-        draft.internet.directRoute -> "Blocks your default connection and all direct and local access rules."
-        draft.text("fallback").directRoute -> "Blocks your backup connection and all direct and local access rules."
-        else -> "Overrides direct and local access rules."
+        draft.internet.directRoute -> "Includes your default connection, local devices, DNS and backups."
+        draft.text("fallback").directRoute -> "Includes your backup connection, local devices and DNS."
+        else -> "Includes local devices, DNS and backups. Overrides rules that skip the VPN."
     }
-    Toggle("Block direct access", direct, draft.optBoolean("noDirect")) { update(draft.change("noDirect" to it)) }
+    Toggle("Block traffic outside the VPN", direct, draft.optBoolean("noDirect")) { update(draft.change("noDirect" to it)) }
     Toggle("Block unidentified apps", "May also block DNS lookups.",
         draft.optBoolean("requireOwner")) { update(draft.change("requireOwner" to it)) }
 }

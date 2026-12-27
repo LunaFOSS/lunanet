@@ -2,7 +2,7 @@
 
 **Android’s VPN icon doesn’t tell you which route an app is using.** In Firewall only mode, for example, Luna Net filters traffic and sends it over regular Wi-Fi or mobile data.
 
-Start with the [leak protection checklist](GUIDE.md#leak-protection). To keep a few apps outside your VPN, leave **Block direct access** off and use [rules](GUIDE.md#rules) for those exceptions. You can keep both Android VPN switches on.
+Start with the [leak protection checklist](GUIDE.md#leak-protection). To keep a few apps outside your VPN, leave **Block traffic outside the VPN** off and use [rules](GUIDE.md#rules) for those exceptions. You can keep both Android VPN switches on.
 
 ## Startup, updates and interruptions
 
@@ -24,7 +24,7 @@ Suppose WireGuard handles public sites and Tailscale handles your home server. I
 
 - **Backups apply to the selected route.** Check the profile’s **If it fails** setting and each route rule’s **If that fails** setting. A provider or folder can try other selected WireGuard servers in that group. A tunnel must support the destination’s IP version and include it in its allowed routes.
 - **A direct backup permits real traffic outside the tunnel.** For UDP, Luna Net can prefer a backup when WireGuard has no recent handshake with the relevant peer. An unanswered UDP packet is never replayed on another route.
-- **Block direct access** overrides direct and local routes, including direct backups and direct DNS. It still permits private addresses reached inside a tunnel. A rule whose primary route is direct gets blocked outright, even if it has a Tailscale backup.
+- **Block traffic outside the VPN** overrides direct and local routes, including direct backups and direct DNS. It still permits private addresses reached inside a tunnel. A rule whose primary route is direct gets blocked outright, even if it has a Tailscale backup.
 - **Block unidentified apps** rejects requests when Android can’t identify the sender. This can also interrupt system DNS lookups.
 
 ## Firewall rules
@@ -34,6 +34,17 @@ Luna Net checks matching rules in priority order. A block wins over a route, so 
 **Destination countries** use an offline lookup of the public IP. The rule does not send the IP to a location service or request addresses for a domain. A missing record can match **Unknown country**. If a rule needs the database and Luna Net cannot read it, the connection is blocked. Country rules exclude DNS lookups and nonpublic addresses. A CDN or shared IP can serve multiple sites, and the database may place a server in a different country from its physical location.
 
 **Destination network operator** checks public IPs against the offline ASN database. An unmapped address can match `?`. A rule that needs an unreadable database blocks affected traffic. A saved operator approval also needs a positive match. Missing data cannot silently lift a matching operator restriction. Operator and address conditions do not establish the identity of a website.
+
+### Global protections
+
+[Global protections](GUIDE.md#global-protections) belong to this installation and apply across profiles. A profile chooses the route. If a protection forbids the selected route, Luna blocks the request. It never treats a prohibition as permission to use a different route. Within a provider or folder, only allowed servers are eligible. A forbidden backup is excluded even during a failure. Any matching protection can veto the request. A stop, list exception or interactive approval cannot lift a protection.
+
+- **App identity.** A missing app identity could belong to any protected app, so all matching destination restrictions apply. This can block unidentified system DNS requests. A different app acting as a proxy may have its own identity.
+- **Destinations.** A website restriction requires [usable name evidence](#website-matching). A global website protection can require opening-message inspection even after a stop. IP selectors apply to connections. DNS questions use their names because Android normally sends them to a synthetic address.
+- **DNS.** Luna checks the chosen DNS path separately, including custom servers and fallback. Local-only access requires a direct route to a private or link-local address. Private DNS protection permits private and link-local resolver addresses and local MagicDNS answers. A private address alone cannot establish who operates a server, where it forwards queries or whether the connection is encrypted. The contents of an app’s own encrypted DNS session are outside this check.
+- **Changes.** Luna rechecks open flows and cancels pending approvals on protection changes. A configuration snapshot cannot roll protections back. Encrypted backup imports add selected protections alongside those on the device. A new Tailscale identity or a different WireGuard configuration cannot silently take the place of a required connection. Review missing requirements in Rules.
+
+Protections take effect when Luna installs the policy. They cover traffic routed through Luna and the selected routes used by its network tools. They cannot protect traffic outside the Android VPN, control tunnel establishment or enforce a policy while Luna is off.
 
 ### Device and connection conditions
 
@@ -103,16 +114,41 @@ To release an obsolete entry, connect that network and choose **Network → Priv
 
 Luna Net excludes its own package from the Android VPN so the tunnels can connect. WireGuard endpoint hostnames use system DNS. Tailscale needs network access for sign-in, coordination, peer connections and relays. Your network can see this connection traffic even when direct app access is blocked.
 
-[Manual checks and list downloads](GUIDE.md#tools-and-external-requests) use their selected route outside per-app rules. The direct access restriction still applies. DNS and WHOIS tools check known private destinations even when automatic Tailscale routing is off. Activity captures and exports have [separate privacy and storage controls](GUIDE.md#privacy-and-storage).
+[Manual checks and list downloads](GUIDE.md#tools-and-external-requests) use their selected route outside ordinary per-app rules. The direct access restriction and global protections covering Luna Net still apply. DNS and WHOIS tools check known private destinations even when automatic Tailscale routing is off. Activity captures and exports have [separate privacy and storage controls](GUIDE.md#privacy-and-storage).
 
 [Offline database downloads](GUIDE.md#offline-databases) only start on request. Both DNS and the HTTPS transfer use the selected connection. A stale or lost route stops the transfer. The app does not retry over direct internet. DB-IP or GitHub can see the request for a database and the selected route's public IP. Lookups against installed files happen locally and send no browsing history to a publisher.
 
+## Configuration history
+
+[Snapshots](GUIDE.md#configuration-history) use the device’s encrypted settings vault. They can retain WireGuard keys, VPN endpoints, private names and filter subscriptions after you remove the live entries. Use **Settings → Configuration history → Manage storage** to delete copies. Traffic cleanup and settings exports leave this collection alone.
+
+A restore requires a local undo copy and the same settings version you reviewed. If Luna cannot save that copy it cancels the restore. A failed optional automatic snapshot reports an error and allows the ordinary edit to proceed, so a new block can still take effect. A live restore uses the same policy update path as editing the configuration. Check actual routes and DNS after a change. Traffic preview uses recorded inputs and does not verify connectivity.
+
+A missing VPN does not grant direct access. Selective restores check dependencies in the target profile. A whole setup can include an unavailable route, which retains its configured backup or blocking behavior. A backup explicitly set to regular internet can still bypass a VPN. Tailscale account keys and prior private route claims are outside the snapshot. An existing account keeps its local identity. A removed account needs a new sign-in. Changing a subscription’s source or route can leave automatic downloads disabled until you authorize them again.
+
 ## Check your setup
 
-Use **Rules → Review** to find stops that can skip a protection and rules that explicitly allow direct access. Before saving an edit, [preview it against History](GUIDE.md#preview-a-rule-change) and inspect **New direct access** and **Unknown**. Preview checks recorded events locally. It cannot establish what reached a server or what an unobserved app might send.
+Start with **Tools → [Protection audit](GUIDE.md#protection-audit)**. It inventories the selected profile, including DNS, exceptions and backups, and reads Android’s VPN status while Luna runs. It sends no test traffic. Review each profile that can activate automatically.
 
-1. In **Tools → Test a rule**, select an app and destination. Test **Connection** and **DNS lookup** separately. Repeat with **Simulate a failed connection**. This predicts the policy without sending traffic.
+Use **Rules → Review** to find stops that can skip a later rule and rules that explicitly allow direct access. Before saving an edit, [preview it against History](GUIDE.md#preview-a-rule-change) and inspect **New traffic outside the VPN** and **Unknown**. Preview checks recorded events locally. It cannot establish what reached a server or what an unobserved app might send.
+
+1. In **Tools → Test a rule**, select an app and destination. Test **Connection** and **DNS lookup** separately. [Simulate failures](GUIDE.md#simulate-failures) together and check the expected result. The test holds the profile fixed, models route eligibility and sends no traffic. It cannot predict a handshake or replace a live network transition test.
 2. Open the site or service. Find its record in **Activity**. Check the route, tap **Rule** or **Rules** for matches and expand **Routing and firewall** for attempts. Check the DNS event separately.
-3. For independent verification, compare what the destination and resolver received with traffic observed on a network you control. Activity can only show traffic that reached Luna Net.
+3. Optionally run [Check public IP](GUIDE.md#check-public-ip) through one chosen route. The HTTPS check uses TLS certificate verification. UDP binding replies and DNS observations can be affected by network intermediaries. The DNS result identifies the last resolver visible to the diagnostic service. A shared or unexpected IP is a reason to investigate. A match cannot establish that all apps, protocols or network transitions are protected.
+4. For independent verification of the phone’s VPN behavior, compare what a destination and resolver received from a separate app with traffic observed on a network you control. Activity can only show traffic that reached Luna Net.
+
+Saved activity loads locally in the background. After reserving the existing storage IDs and reading capture settings, the VPN can apply the profile and record new events while older entries load. The temporary startup policy still blocks forwarding until the profile is applied. Daily totals use an index of row numbers. App, date, route and usage values remain inside encrypted records.
+
+[Packet inspection and payload searches](CAPTURE_COMPARISON.md#follow-a-tcp-stream) use available bytes on the device. They do not start network requests, install certificates or decrypt application traffic. Opening these views does not change the route or firewall decision.
+
+[Capture files](GUIDE.md#capture-files) reads only the documents you choose. A cloud document provider may fetch a file. Luna analyzes it locally, without replaying packets, resolving names online or sending data into History, alerts, bookmarks or usage totals. Each open file has a separate in-memory index and a temporary encrypted packet store with its own random key. Luna removes the temporary filename before writing any packets. Closing the workspace or ending the process releases the working files. Protect the original documents separately.
+
+[Linked activity](GUIDE.md#linked-activity) compares records locally. It never probes destinations or changes routing based on an inferred link. Saving a [bookmark](GUIDE.md#bookmarks-and-investigations) explicitly copies the selected event and its available captures into a separate encrypted database. This works while saving is paused. It does not preserve the session key or turn on recording for other activity. Remove these copies from **Activity → Bookmarks**. History cleanup and deletion leave them intact. A bookmark export gives the chosen document provider unencrypted data, including any shared bookmark notes and tags.
+
+While a record is open, Luna reuses reads of captured bytes and protocol details across its sections. After app lock, the viewer checks the capture again before displaying bytes. Search terms and inspected packets stay out of Android’s saved instance state. Using **Copy** in the byte viewer puts ordinary text on the system clipboard, where Android can preview it.
+
+[Direct traffic and DNS routes](GUIDE.md#direct-traffic-and-dns-routes) use the recorded decision and upstream attempts. A selected resolver or an open UDP socket alone cannot confirm delivery. A direct attempt may expose a destination even if the request ultimately succeeded through a VPN. Check **Attempts only** as well as the direct totals. DNS embedded in an app’s encrypted traffic may be visible only as a connection. Luna’s own tunnel and control traffic stays outside these reports.
+
+The [timeline](GUIDE.md#connection-timeline) reconstructs changes from retained events. It can show when Luna blocked requests during startup or recovery and when traffic was next forwarded. It cannot establish uninterrupted protection, an exact outage duration or what happened while the service was stopped. VPN state changes need recorded readings from rules that use those conditions. Rule changes use a per-session revision number without copying rules into events. Pausing, deleting and expiring history apply to these reports too.
 
 See [automated test coverage](CONTRIBUTING.md#native-engine), the [Android update check](DEVICE_TESTS.md#android-17-update-check) and the [independent Wi-Fi test](DEVICE_TESTS.md#independent-wi-fi-check).

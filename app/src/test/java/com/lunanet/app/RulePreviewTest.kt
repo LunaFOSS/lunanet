@@ -90,6 +90,31 @@ internal class RulePreviewTest {
         assertTrue(detail.getJSONObject("proposed").getBoolean("bypass"))
     }
 
+    @Test fun snapshotSeparatesServerSelectionDnsAndChangedListsAcrossProfiles() = runBlocking {
+        val vpn = doc("kind" to "wg", "id" to newId(), "name" to "First", "provider" to "Example")
+        val next = vpn.change("id" to newId(), "name" to "Second")
+        val base = initial().replace("connections", vpn).replace("connections", next)
+        val left = base.profiles.single().toggleLink(vpn.id, true).withDefault("provider:Example")
+            .replace("lists", doc("id" to newId(), "name" to "Lab", "enabled" to true, "text" to "192.0.2.1"))
+        val right = Doc(left.toString()).change("id" to newId(), "lists" to null, "dns" to "direct")
+            .toggleLink(vpn.id, false).toggleLink(next.id, true)
+        val before = base.withProfile(left)
+        val after = Doc(base.toString()).withProfile(right).switchProfile(right.id)
+        val preview = RulePreviewPlan(before, left, after, Native.app.ipDatabases.value, right)
+        val question = sample.copy(id = "dns", destPort = 53, protocol = "udp", dns = true,
+            domain = "reader.example", ip = "10.111.0.2", visibility = "query")
+        val listed = sample.copy(id = "listed", ip = "192.0.2.1")
+        val rows = preview.previewRules(listOf(sample, question, listed)).associateBy { it.event.id }
+        assertEquals(setOf("route"), rows.getValue(sample.id).changes)
+        assertEquals(setOf("dns", "direct"), rows.getValue(question.id).changes)
+        assertTrue("allowed" in rows.getValue(listed.id).changes)
+        val detail = preview.previewRuleDetails(sample)
+        assertEquals("First", detail.getJSONObject("current").previewDecisionFields(before, false, left)["VPN selection"])
+        assertEquals("Second", detail.getJSONObject("proposed").previewDecisionFields(after, false, right)["VPN selection"])
+        val same = RulePreviewPlan(before, left, Doc(before.toString()), Native.app.ipDatabases.value)
+        assertTrue(same.previewRules(listOf(sample, question, listed)).all { it.changes.isEmpty() && it.unknown == null })
+    }
+
     @Test fun changingAGroupUsesTheSameOfflineOwnerInTheSimulatorAndPreview() = runBlocking {
         val cfg = initial()
         val event = sample.copy(ip = "8.8.8.8")

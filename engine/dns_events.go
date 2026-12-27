@@ -14,9 +14,17 @@ type dnsReply struct {
 	server                string
 }
 
+type resolverMiss struct {
+	Route   string `json:"route"`
+	Name    string `json:"name,omitempty"`
+	Server  string `json:"server"`
+	Result  string `json:"result"`
+	Elapsed int64  `json:"ms"`
+}
+
 // A lookup may span more than one activity poll or resolver attempt. Only
 // publish it while an exchange is outstanding, using the final event's ID.
-func (e *event) beginLookup(kind string, attempt int, target resolver) {
+func (e *event) beginLookup(kind string, attempt int, target resolver, previous resolverMiss) {
 	b := e.book
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -25,7 +33,20 @@ func (e *event) beginLookup(kind string, attempt int, target resolver) {
 	}
 	b.lookups[e] = kind
 	e.details["attempts"] = attempt
-	e.routed(target.c, target.fallback && e.details["backupUsed"] != true)
+	if attempt > 1 {
+		// Keep the final resolver separately. Bound earlier labels for large
+		// folders, and never overwrite entries published by a pending poll.
+		if misses, _ := e.details["dnsPrevious"].([]resolverMiss); len(misses) < 8 {
+			e.details["dnsPrevious"] = append(misses, previous)
+		}
+		if isDirect(previous.Route) {
+			e.details["directResolverMiss"] = true
+		}
+	}
+	if target.fallback {
+		e.details["dnsBackupRoute"] = target.backupRoute
+	}
+	e.routed(target.c, target.backupRoute && e.details["backupUsed"] != true)
 	e.noteResolver(target.server)
 }
 

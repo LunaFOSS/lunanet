@@ -202,7 +202,7 @@ func TestLongMatchHistoryKeepsDecisionAndCompleteTrace(t *testing.T) {
 		len(info["matches"].([]string)) >= 1000 || eventEstimate(row) < matchLabelBudget {
 		t.Fatal("history lost the decision or failed to account for long match lists")
 	}
-	trace, err := r.trace(r.conf, p, "")
+	trace, err := r.trace(r.conf, p, failureScenario{})
 	if err != nil || len(trace["matches"].([]string)) != 1000 || trace["stoppedBy"] != "Deny" {
 		t.Fatal("simulator missed rules", err)
 	}

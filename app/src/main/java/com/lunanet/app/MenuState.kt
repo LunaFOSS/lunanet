@@ -6,16 +6,17 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import kotlin.reflect.KProperty
 
 // A tap changes the destination before Compose can install its BackHandler.
 // Cover that interval in both the window receiving the tap and the activity.
 internal class MenuState<T>(
     private val closed: T,
-    initial: T,
+    selection: MutableState<T>,
     private val dispatchers: List<OnBackPressedDispatcher>,
 ) : OnBackPressedCallback(true) {
-    private var current by mutableStateOf(initial)
+    private var current by selection
     var opening by mutableStateOf(false)
         private set
 
@@ -38,11 +39,23 @@ internal class MenuState<T>(
 }
 
 @Composable
-internal fun <T> rememberMenuState(closed: T, key: Any? = Unit, initial: T = closed): MenuState<T> {
+internal fun <T> rememberMenuState(closed: T, key: Any? = Unit, initial: T = closed) =
+    rememberMenuCallbacks(closed, retain(closed, key) { mutableStateOf(initial) })
+
+// Evidence belongs to one loaded snapshot. Drop it and its rows when the
+// view closes so the next load can't open a menu on stale data.
+@Composable
+internal fun <T> rememberTransientMenuState(closed: T, key: Any?) =
+    rememberMenuCallbacks(closed, remember(closed, key) { mutableStateOf(closed) })
+
+@Composable
+private fun <T> rememberMenuCallbacks(closed: T, selection: MutableState<T>): MenuState<T> {
     val window = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val activity = (LocalActivity.current as? ComponentActivity)?.onBackPressedDispatcher
-    val menu = remember(window, activity, closed, key) {
-        MenuState(closed, initial, listOfNotNull(window, activity).distinct())
+    // A lock removes the windows. Only the choice can outlive them, never
+    // the activity or either window's Back dispatcher.
+    val menu = remember(window, activity, selection) {
+        MenuState(closed, selection, listOfNotNull(window, activity).distinct())
     }
     DisposableEffect(menu) { onDispose { menu.remove() } }
     if (menu.opening) SideEffect { menu.settled() }

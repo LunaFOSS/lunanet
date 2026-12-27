@@ -19,10 +19,11 @@ import org.robolectric.annotation.GraphicsMode
 internal class HistorySettingsTest {
     @get:Rule val ui = createComposeRule()
     @get:Rule val files = HistoryFiles()
+    @get:Rule val bookmarks = HistoryFiles()
     private val store by lazy { files.store() }
 
     private fun openHistory(): History {
-        val history = History(store)
+        val history = History(store, archive = bookmarks::store)
         val navigation = HistoryNavigation()
         ui.setContent {
             LunaTheme(mapOf("theme" to "DARK")) {

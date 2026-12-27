@@ -1,17 +1,16 @@
 package com.lunanet.app
 
 import android.database.DatabaseErrorHandler
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.File
 import java.nio.ByteBuffer
-import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 private const val HISTORY_VERSION = 3
@@ -29,6 +28,18 @@ internal class HistoryStore(
 ) {
     constructor(vault: Vault) : this(vault.activityFile, { vault.read("history") }, { vault.write("history", it) })
 
+    companion object {
+        fun bookmarks(vault: Vault): HistoryStore {
+            val file = File(vault.activityFile.parentFile, "investigations.db")
+            return HistoryStore(file, {
+                vault.read("investigations").also { settings ->
+                    // Even an empty investigation may contain a note without any activity rows.
+                    check(!file.exists() || settings != null && Doc(settings).has("key"))
+                }
+            }, { vault.write("investigations", it) })
+        }
+    }
+
     private var db: SQLiteDatabase? = null
     private val nextId = AtomicLong()
     private class Pending(val n: Long, @Volatile var temporary: Boolean) {
@@ -36,23 +47,31 @@ internal class HistoryStore(
         @Volatile var size = 0L
     }
     private val pending = ConcurrentHashMap<String, Pending>()
+    // Only the serial writer finishes flows. Keep each owner pending until
+    // its row commits so a failed transaction cannot orphan stored chunks.
+    private val finishing = mutableListOf<String>()
     private val activeBytes = AtomicLong()
     val pendingBytes get() = activeBytes.get()
     // Negative activity IDs belong to this session. Chunks use the absolute ID,
     // reserved before we know if a connection will span a pause.
-    private var key = newKey()
-    private var sessionKey = newKey()
+    private var key = newCaptureKey()
+    private var sessionKey = newCaptureKey()
     private var hasSavedKey = false
+    val persistentKeyAvailable get() = hasSavedKey
     @Volatile private var saving = false
     private val chunkKeys = ConcurrentHashMap<Long, SecretKeySpec>()
     private fun rowKey(n: Long) = if (n < 0) sessionKey else key
-    private fun newKey() = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
     @get:Synchronized private val database: SQLiteDatabase
         get() = db ?: SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.CREATE_IF_NECESSARY, preserveHistory).also { opened ->
             try {
                 opened.execSQL("PRAGMA auto_vacuum=FULL")
                 opened.execSQL("CREATE TABLE IF NOT EXISTS activity (n INTEGER PRIMARY KEY, info BLOB NOT NULL, body BLOB)")
                 opened.execSQL("CREATE TABLE IF NOT EXISTS chunks (n INTEGER, slot INTEGER, data BLOB NOT NULL, PRIMARY KEY(n,slot)) WITHOUT ROWID")
+                // Sparse index for Data usage. Keep all app, day, route and byte
+                // information inside the original authenticated activity row.
+                opened.execSQL("CREATE TABLE IF NOT EXISTS usage_rows (n INTEGER PRIMARY KEY)")
+                opened.execSQL("""CREATE TRIGGER IF NOT EXISTS drop_usage AFTER DELETE ON activity
+                    WHEN OLD.n>0 BEGIN DELETE FROM usage_rows WHERE n=OLD.n; END""")
                 db = opened
             } catch (e: Exception) {
                 opened.close()
@@ -64,8 +83,8 @@ internal class HistoryStore(
 
     private fun discard() {
         close()
-        key = newKey()
-        sessionKey = newKey()
+        key = newCaptureKey()
+        sessionKey = newCaptureKey()
         saving = false
         hasSavedKey = false
         chunkKeys.clear()
@@ -97,7 +116,9 @@ internal class HistoryStore(
         )
     }
 
-    fun open(): HistoryState {
+    class Start(val options: HistoryOptions, val through: Long)
+
+    fun prepare(): Start {
         val document = readSettings()?.let(::Doc)
         val options = document?.options() ?: HistoryOptions()
         if (document == null || !document.has("key")) {
@@ -105,7 +126,7 @@ internal class HistoryStore(
             // must never turn a database with saved rows into a temporary file.
             if (options.persistent || hasSavedRows()) throw UnsupportedHistoryVersion()
             discard()
-            return HistoryState(options, ready = true)
+            return Start(options, 0)
         }
         val encoded = document.opt("key") as? String ?: throw UnsupportedHistoryVersion()
         val bytes = Base64.getDecoder().decode(encoded)
@@ -113,8 +134,13 @@ internal class HistoryStore(
         key = SecretKeySpec(bytes, "AES")
         hasSavedKey = true
         saving = options.persistent
-        removeUnfinished()
-        return readRows(options)
+        // Reserve every ID already on disk, including unfinished captures.
+        // Live writes can now start without racing a scan of older activity.
+        val through = DatabaseUtils.longForQuery(database, """SELECT max(
+            coalesce((SELECT max(n) FROM activity),0), coalesce(-(SELECT min(n) FROM activity),0),
+            coalesce((SELECT max(n) FROM chunks),0))""", null)
+        nextId.set(through)
+        return Start(options, through)
     }
 
     private fun hasSavedRows(): Boolean {
@@ -129,43 +155,111 @@ internal class HistoryStore(
         discard()
     }
 
-    fun readRows(options: HistoryOptions): HistoryState {
-        val events = mutableListOf<HistoryEntry>()
-        val totals = mutableListOf<HistoryEntry>()
-        var bytes = 0L
-        var captureBytes = 0L
-        database.rawQuery("""SELECT n,info,coalesce(length(body),0)+coalesce(extra,0)
-            FROM activity LEFT JOIN (SELECT n AS owner,sum(length(data)) AS extra FROM chunks GROUP BY n)
-            ON owner=abs(n) ORDER BY abs(n)""", null).use { rows ->
+    // Count only after both first pages are visible. Ignore live arrivals
+    // above the two cursors and holes left by earlier cleanup.
+    fun remaining(usage: Long, events: Long): Long {
+        val db = database
+        fun count(table: String, cursor: Long) = if (cursor <= 0) 0L else
+            DatabaseUtils.queryNumEntries(db, table, "n>0 AND n<=?", arrayOf(cursor.toString()))
+        return count("activity", events) - count("usage_rows", events) + count("usage_rows", usage)
+    }
+
+    fun page(through: Long, usage: Boolean, limit: Int): List<HistoryEntry> {
+        val source = if (usage) """usage_rows u CROSS JOIN activity a ON a.n=u.n
+            WHERE u.n>0 AND u.n<=? ORDER BY u.n DESC"""
+        else """activity a WHERE a.n>0 AND a.n<=? AND a.n NOT IN (SELECT n FROM usage_rows)
+            ORDER BY a.n DESC"""
+        return queryRows("$source LIMIT $limit", arrayOf(through.toString())).also { rows ->
+            if (usage) check(rows.all { it.status == "total" })
+        }
+    }
+
+    fun indexUsage(n: Long) {
+        database.execSQL("INSERT OR IGNORE INTO usage_rows(n) VALUES(?)", arrayOf(n))
+    }
+
+    private fun queryRows(source: String, args: Array<String>?): List<HistoryEntry> = buildList {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val labels = HashMap<String, String>()
+        val db = database
+        db.rawQuery("SELECT a.n,a.info,coalesce(length(a.body),0) FROM $source", args).use { rows ->
             while (rows.moveToNext()) {
                 val n = rows.getLong(0)
                 val info = rows.getBlob(1)
-                val captureSize = rows.getLong(2)
-                val size = info.size + captureSize
-                val data = Doc(decrypt(rowKey(n), binding(n, false), info).decodeToString())
+                var size = rows.getLong(2)
+                val data = Doc(decryptCapture(rowKey(n), binding(n, false), info, cipher).decodeToString())
+                // Only a flow with its own key can have extra capture pages.
+                // Avoid seeking through the large chunks table for every event.
                 if (data.has("chunkKey")) {
                     chunkKeys[n] = SecretKeySpec(Base64.getDecoder().decode(data.getString("chunkKey")), "AES")
+                    size += DatabaseUtils.longForQuery(db, "SELECT coalesce(sum(length(data)),0) FROM chunks WHERE n=?",
+                        arrayOf(abs(n).toString()))
                 }
-                val row = requireNotNull(data.historyEntry()).copy(diskId = n, diskSize = size, captureSize = captureSize)
-                if (row.status == "total") totals.add(row) else events.add(row)
-                nextId.accumulateAndGet(abs(n), ::maxOf)
-                bytes += size
-                captureBytes += captureSize
+                if (labels.size > 4096) labels.clear()
+                add(requireNotNull(data.historyEntry(n, info.size + size, size, labels)))
             }
         }
-        // A long capture reserves its row number before it closes. Restore the
-        // cleanup order by completion time, independent of that reservation.
-        events.sortBy { it.time + it.duration }
-        return HistoryState(options, events, totals, storageBytes = bytes, ready = true, completedCaptureBytes = captureBytes)
     }
 
-    fun transaction(block: () -> Unit) {
+    // Rollback recovery also needs the current session’s temporary rows.
+    fun readRows(options: HistoryOptions): HistoryState {
+        val rows = queryRows("activity a ORDER BY abs(a.n)", null)
+        val (totals, events) = rows.partition { it.status == "total" }
+        return HistoryState(options, events.sortedBy { it.time + it.duration }, totals,
+            storageBytes = rows.sumOf { it.diskSize }, ready = true, completedCaptureBytes = rows.sumOf { it.captureSize })
+    }
+
+    // A prior process could stop before committing a flow’s metadata. Never
+    // include IDs reserved by the current writer, even during a session change.
+    fun removeAbandoned(through: Long) {
+        if (through == 0L) return
+        // Use short autocommits so that the live writer gets turns even when
+        // the previous session left a large temporary capture behind.
+        val db = database
+        db.compileStatement("""DELETE FROM activity WHERE n IN
+            (SELECT n FROM activity WHERE n<0 AND n>=? LIMIT 128)""").use { statement ->
+            statement.bindLong(1, -through)
+            while (statement.executeUpdateDelete() > 0) Unit
+        }
+        var owner = 0L
+        var slot = -1L
+        while (true) {
+            var missing = false
+            val bounds = db.rawQuery("""SELECT n,slot FROM chunks WHERE n<=? AND (n,slot)>(?,?)
+                ORDER BY n,slot LIMIT 128""", arrayOf(through.toString(), owner.toString(), slot.toString())).use {
+                if (!it.moveToFirst()) return
+                // Most batches belong entirely to authenticated saved rows.
+                // Only take a write lock if this batch could contain an orphan.
+                do {
+                    if (!chunkKeys.containsKey(it.getLong(0))) {
+                        missing = true
+                        break
+                    }
+                } while (it.moveToNext())
+                it.moveToLast()
+                it.getLong(0) to it.getLong(1)
+            }
+            if (missing) db.execSQL("""DELETE FROM chunks WHERE (n,slot)>(?,?) AND (n,slot)<=(?,?)
+                AND n NOT IN (SELECT n FROM activity)""", arrayOf(owner, slot, bounds.first, bounds.second))
+            owner = bounds.first
+            slot = bounds.second
+        }
+    }
+
+    inline fun transaction(block: () -> Unit) {
         val d = database
         d.beginTransaction()
         try {
-            block()
-            d.setTransactionSuccessful()
-        } finally { d.endTransaction() }
+            try {
+                block()
+                d.setTransactionSuccessful()
+            } finally { d.endTransaction() }
+            releaseCommittedPages()
+        } finally { finishing.clear() }
+    }
+
+    private fun releaseCommittedPages() {
+        for (id in finishing) pending.remove(id)?.let { activeBytes.addAndGet(-it.size) }
     }
 
     // Only between sessions. A killed process may have written chunks for
@@ -174,12 +268,15 @@ internal class HistoryStore(
         if (!hasSavedKey) return discard()
         try {
             transaction {
+                database.execSQL("DELETE FROM chunks WHERE n IN (SELECT -n FROM activity WHERE n < 0)")
                 database.execSQL("DELETE FROM activity WHERE n < 0")
-                database.execSQL("DELETE FROM chunks WHERE n NOT IN (SELECT n FROM activity)")
+                for (owner in pending.values) {
+                    database.delete("chunks", "n=?", arrayOf(owner.n.toString()))
+                }
             }
         } finally {
             // Even if the disk is full, discard all keys for temporary data.
-            sessionKey = newKey()
+            sessionKey = newCaptureKey()
             pending.values.forEach { chunkKeys.remove(it.n) }
             chunkKeys.keys.removeAll { it < 0 }
             pending.clear()
@@ -200,14 +297,14 @@ internal class HistoryStore(
         // metadata can make it durable, without copying a potentially huge capture.
         val owner = pending.computeIfAbsent(id) {
             val n = nextId.incrementAndGet()
-            chunkKeys[n] = newKey()
+            chunkKeys[n] = newCaptureKey()
             Pending(n, !saving)
         }
         synchronized(owner) {
             if (!saving) owner.temporary = true
             require(index == owner.counts[kind])
             val slot = index.toLong() * capturePartNames.size + kind
-            val body = encrypt(chunkKeys.getValue(owner.n), chunkBinding(owner.n, slot), data)
+            val body = encryptCapture(chunkKeys.getValue(owner.n), chunkBinding(owner.n, slot), data)
             database.execSQL("INSERT INTO chunks(n,slot,data) VALUES(?,?,?)", arrayOf(owner.n, slot, body))
             owner.counts[kind]++
             owner.size += body.size
@@ -224,18 +321,18 @@ internal class HistoryStore(
         val slot = index.toLong() * capturePartNames.size + kind
         return database.rawQuery("SELECT data FROM chunks WHERE n=? AND slot=?",
             arrayOf(abs(n).toString(), slot.toString())).use { rows ->
-            if (!rows.moveToFirst()) null else decrypt(flowKey, chunkBinding(abs(n), slot), rows.getBlob(0))
+            if (!rows.moveToFirst()) null else decryptCapture(flowKey, chunkBinding(abs(n), slot), rows.getBlob(0))
         }
     }
 
     fun save(row: HistoryEntry, temporary: Boolean = !saving): HistoryEntry {
-        val owner = if (row.status == "total") null else pending.remove(row.id)
+        val owner = if (row.status == "total") null else pending[row.id]
         val id = owner?.n ?: abs(row.diskId).takeIf { it != 0L } ?: nextId.incrementAndGet()
         val n = if (temporary || owner?.temporary == true) -id else id
         val extra = owner?.size ?: 0L
-        activeBytes.addAndGet(-extra)
-        val metadata = row.metadata()
+        val metadata = row.metadata(forStorage = true)
         if (owner != null) {
+            finishing.add(row.id)
             val flowKey = chunkKeys.getValue(id)
             if (n != id) {
                 chunkKeys[n] = flowKey
@@ -243,9 +340,10 @@ internal class HistoryStore(
             }
             metadata.put("chunkKey", Base64.getEncoder().encodeToString(flowKey.encoded))
         }
-        val info = encrypt(rowKey(n), binding(n, false), metadata.toString().encodeToByteArray())
-        val body = row.payload?.let { encrypt(rowKey(n), binding(n, true), it.storageBytes()) }
+        val info = encryptCapture(rowKey(n), binding(n, false), metadata.toString().encodeToByteArray())
+        val body = row.payload?.let { encryptCapture(rowKey(n), binding(n, true), it.storageBytes()) }
         database.execSQL("INSERT OR REPLACE INTO activity(n,info,body) VALUES(?,?,?)", arrayOf(n, info, body))
+        if (row.status == "total" && n > 0 && row.diskId == 0L) indexUsage(n)
         val captureSize = extra + (body?.size ?: 0)
         return row.copy(diskId = n, diskSize = info.size + captureSize, captureSize = captureSize,
             payload = null, storedPayload = row.hasPayload && (body != null || extra > 0))
@@ -257,7 +355,7 @@ internal class HistoryStore(
         if (row.captureSize == 0L) return row
         val n = row.diskId
         val cleaned = row.withoutCapture()
-        val info = encrypt(rowKey(n), binding(n, false), cleaned.metadata().toString().encodeToByteArray())
+        val info = encryptCapture(rowKey(n), binding(n, false), cleaned.metadata(forStorage = true).toString().encodeToByteArray())
         database.execSQL("UPDATE activity SET info=?, body=NULL WHERE n=?", arrayOf(info, n))
         if (chunkKeys.remove(n) != null) database.delete("chunks", "n=?", arrayOf(abs(n).toString()))
         return cleaned.copy(diskSize = info.size.toLong())
@@ -318,22 +416,41 @@ internal class HistoryStore(
                 offset += part.size
             }
         } while (offset < body.size)
-        return CapturedBytes.fromStorage(decrypt(rowKey(row.diskId), binding(row.diskId, true), body))
+        return CapturedBytes.fromStorage(decryptCapture(rowKey(row.diskId), binding(row.diskId, true), body))
     }
 
     private fun binding(n: Long, body: Boolean) = ByteBuffer.allocate(9).putLong(n).put(if (body) 1 else 0).array()
 
+    // The investigation database uses this third binding for notes and membership.
+    // Positive IDs address the matching event. Negative IDs hold case definitions.
+    private fun annotationBinding(n: Long) = ByteBuffer.allocate(9).putLong(n).put(2).array()
+
+    fun prepareAnnotations() {
+        database.execSQL("CREATE TABLE IF NOT EXISTS annotations(n INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+    }
+
+    fun readAnnotations(accept: (Long, Doc, Int) -> Unit) {
+        database.rawQuery("SELECT n,data FROM annotations ORDER BY n DESC", null).use { rows ->
+            while (rows.moveToNext()) {
+                val n = rows.getLong(0)
+                val data = rows.getBlob(1)
+                accept(n, Doc(decryptCapture(key, annotationBinding(n), data).decodeToString()), data.size)
+            }
+        }
+    }
+
+    fun annotate(n: Long, note: Doc?): Int {
+        if (note == null) {
+            database.delete("annotations", "n=?", arrayOf(n.toString()))
+            return 0
+        }
+        val bytes = encryptCapture(key, annotationBinding(n), note.toString().encodeToByteArray())
+        database.execSQL("INSERT OR REPLACE INTO annotations(n,data) VALUES(?,?)", arrayOf(n, bytes))
+        return bytes.size
+    }
+
+    fun annotationBytes() = DatabaseUtils.longForQuery(database,
+        "SELECT coalesce(sum(length(data)),0) FROM annotations", null)
+
     private fun chunkBinding(n: Long, slot: Long) = ByteBuffer.allocate(16).putLong(n).putLong(slot).array()
-
-    private fun encrypt(key: SecretKeySpec, binding: ByteArray, bytes: ByteArray) = Cipher.getInstance("AES/GCM/NoPadding").run {
-        init(Cipher.ENCRYPT_MODE, key)
-        updateAAD(binding)
-        iv + doFinal(bytes)
-    }
-
-    private fun decrypt(key: SecretKeySpec, binding: ByteArray, bytes: ByteArray) = Cipher.getInstance("AES/GCM/NoPadding").run {
-        init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-        updateAAD(binding)
-        doFinal(bytes, 12, bytes.size - 12)
-    }
 }

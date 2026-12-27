@@ -83,7 +83,7 @@ internal fun Doc.accessDescription(p: Doc): String {
             "Tailscale devices and shared networks only"
             else "Blocked unless a rule allows it"
         "direct", "lan" -> {
-            if (p.optBoolean("noDirect")) return "Direct access blocked"
+            if (p.optBoolean("noDirect")) return "Traffic outside the VPN blocked"
             val label = if (key == "lan") "Local network only" else "Wi-Fi or mobile data without a VPN"
             tailBackupName(key, fallback)?.let { "$label · Backup via $it" } ?: label
         }
@@ -109,7 +109,7 @@ internal fun RuleWarning(message: String) {
 internal fun RouteAdvice(cfg: Doc, p: Doc, route: String, dns: Boolean = false) {
     when {
         route in listOf("direct", "lan") && p.optBoolean("noDirect") ->
-            RuleWarning("This profile blocks direct access.")
+            RuleWarning("This profile blocks traffic outside the VPN.")
         route == "direct" -> Caption(if (dns) "Your network may see the names you look up."
             else "Your network may see which sites you visit.")
         route == "lan" -> Caption("Local traffic goes outside the VPN.")
