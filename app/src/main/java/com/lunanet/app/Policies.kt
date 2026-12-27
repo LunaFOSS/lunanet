@@ -45,6 +45,7 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
                 }
             }
         }
+        Box(Modifier.widthIn(max = pageWidth()).padding(horizontal = 16.dp)) { AutomationSummary(app, cfg, p) }
         positions.SaveableStateProvider("${p.id}/${section.name}") {
             when (section) {
                 RuleSection.USER -> RulesPage(app, cfg, p, rules, view, savedRuleId, { savedRuleId = null },

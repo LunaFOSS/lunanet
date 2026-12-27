@@ -1,6 +1,7 @@
 package com.lunanet.app
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -41,24 +42,49 @@ internal fun SharedGroupFields(app: NetApplication, kind: SharedGroup, draft: Do
         }
         SharedGroup.NETWORKS -> {
             val environment by app.environment.collectAsStateWithLifecycle()
+            val cfg by app.settings.collectAsStateWithLifecycle()
             val current = environment.text("ssid")
             val names = draft.values("ssids")
+            val trusted = draft.values(TRUSTED)
             fun save(items: List<String>) = edit(draft.change("ssids" to JSONArray(items)))
+            fun saveTrusted(ids: List<String>) = edit(draft.change(TRUSTED to JSONArray(ids),
+                "ssids" to JSONArray(names.filterNot { it.isEmpty() })))
+            cfg?.let { settings ->
+                var manage by rememberMenuState(false)
+                val available = remember(settings) { settings.rows(TRUSTED).sortedBy { it.name.lowercase() } }
+                val summary = trusted.joinToString(limit = 3) { settings.trustedName(it) }
+                Disclosure("Trusted networks", summary.ifEmpty { "None" }, initiallyOpen = names.all { it.isBlank() }) {
+                    if (available.isNotEmpty()) CaptureList {
+                        items(available, key = { it.id }) { network ->
+                            val selected = network.id in trusted
+                            Line(network.name, onClick = {
+                                saveTrusted(if (selected) trusted - network.id else trusted + network.id)
+                            }) { GroupCheckbox(selected) }
+                        }
+                    }
+                    TextButton({ manage = true }) { Text("Manage trusted networks") }
+                }
+                if (manage) TrustedNetworksSheet(app, settings, { manage = false }) { id ->
+                    manage = false
+                    if (id !in trusted) saveTrusted(trusted + id)
+                }
+            }
             for ((index, name) in names.withIndex()) {
                 Field("Wi-Fi name", name, trailingIcon = {
-                    if (names.size > 1) CompactAction("Remove Wi-Fi name ${index + 1}", Icons.Outlined.Close) {
+                    if (names.size > 1 || trusted.isNotEmpty()) CompactAction("Remove Wi-Fi name ${index + 1}", Icons.Outlined.Close) {
                         save(names.toMutableList().apply { removeAt(index) })
                     }
                 }) { save(names.toMutableList().apply { set(index, it) }) }
             }
             FlowRow {
-                AddItem("Add network") { save(names + "") }
+                AddItem("Add Wi-Fi name") { save(names + "") }
                 if (current.isNotBlank() && current !in names) TextButton({
                     save(names.filterNot { it.isEmpty() } + current)
                 }) { Text("Use current Wi-Fi") }
             }
-            Caption("Names are case-sensitive. Different Wi-Fi networks can share a name.")
-            val cfg by app.settings.collectAsStateWithLifecycle()
+            if (trusted.isNotEmpty() && names.isNotEmpty())
+                Caption("Any one match counts. A Wi-Fi name alone can match even when trusted network checks fail.")
+            else if (trusted.isEmpty()) Caption("Names are case-sensitive. Different Wi-Fi networks can share a name.")
             cfg?.let { WifiNameAccess(app, it) }
         }
         SharedGroup.SERVICES -> {
@@ -156,7 +182,14 @@ internal fun SharedGroup.prepare(draft: Doc): Doc {
 }
 
 @Composable
-internal fun NetworkGroupField(app: NetApplication, profile: Doc, draft: Doc, change: (Doc) -> Unit) {
+internal fun NetworkGroupField(app: NetApplication, cfg: Doc, profile: Doc, draft: Doc, change: (Doc) -> Unit) {
+    val trusted = draft.text("trustedNetwork")
+    TrustedNetworkPicker(app, cfg, trusted) { change(draft.withTrustedCondition(it)) }
+    if (trusted.isNotEmpty()) Pick("Match trusted network", if (draft.optBoolean("exceptTrustedNetwork")) "outside" else "inside",
+        mapOf("inside" to "On this network", "outside" to "Outside this network"),
+        "Outside includes mobile data. Missing readings never grant access.") { mode ->
+        change(draft.withTrustedCondition(trusted, mode == "outside"))
+    }
     val group = draft.text("networkGroup")
     SharedGroupPicker(app, profile, SharedGroup.NETWORKS, group) { id ->
         change(draft.change("networkGroup" to id.ifEmpty { null },
@@ -167,8 +200,5 @@ internal fun NetworkGroupField(app: NetApplication, profile: Doc, draft: Doc, ch
         "Outside includes mobile data and other Wi-Fi networks.") { mode ->
         change(draft.change("exceptNetworkGroup" to true.takeIf { mode == "outside" }))
     }
-    if (group.isNotEmpty() || draft.text("ssid").isNotBlank()) {
-        val settings by app.settings.collectAsStateWithLifecycle()
-        settings?.let { WifiNameAccess(app, it) }
-    }
+    if (trusted.isEmpty() && (group.isNotEmpty() || draft.text("ssid").isNotBlank())) WifiNameAccess(app, cfg)
 }

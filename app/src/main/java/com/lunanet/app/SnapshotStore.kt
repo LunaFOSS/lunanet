@@ -56,6 +56,8 @@ internal fun Doc.snapshotNetwork(): Doc = doc(
     "selected" to text("selected"),
     "manualProfile" to manualProfile?.id,
     "automatic" to optBoolean("automatic"),
+    AUTOMATIONS to optJSONArray(AUTOMATIONS),
+    TRUSTED to optJSONArray(TRUSTED),
     "vpnFolders" to optJSONArray("vpnFolders"),
     "profiles" to JSONArray(profiles.map { it.change("learning" to null) }),
     "connections" to JSONArray(connections.map { it.change("recent" to null) }),
@@ -73,6 +75,8 @@ private fun sameContent(a: Any?, b: Any?): Boolean = when {
 }
 
 private fun Doc.beforeChange(next: Doc): String? {
+    if (!sameContent(opt(TRUSTED), next.opt(TRUSTED))) return "Before changing trusted networks"
+    if (!sameContent(opt(AUTOMATIONS), next.opt(AUTOMATIONS))) return "Before changing automations"
     if (opt("profiles") !== next.opt("profiles")) {
         val old = profiles
         val updated = next.profiles

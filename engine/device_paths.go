@@ -10,6 +10,7 @@ import (
 type devicePlan struct {
 	alternates []decision
 	facts      []devicePathFact
+	trace      []devicePathTrace
 	reason     string
 }
 
@@ -90,6 +91,9 @@ func (pr *profile) deviceDecision(p packet, at time.Time, mode decisionMode, hos
 		if issue != "" && d.Route != "block" {
 			d.Route, d.Reason = "block", issue
 		}
+		if mode == simulate {
+			plan.trace = append(plan.trace, tracePath(d))
+		}
 		if d.Route == "block" {
 			// If a rule selected just one path, explain why that path
 			// failed instead of a conflict on an unrelated path.
@@ -125,6 +129,8 @@ func (pr *profile) deviceDecision(p packet, at time.Time, mode decisionMode, hos
 
 func (d decision) skippedPathReason() string {
 	switch d.Reason {
+	case trustedUnknown, trustedAway:
+		return "Skipped local path · " + d.Reason
 	case "Device Wi-Fi unavailable":
 		return "Selected Wi-Fi unavailable"
 	case "Device route unavailable":
@@ -157,4 +163,72 @@ func (d decision) currentPath(old decision) decision {
 		}
 	}
 	return d
+}
+
+// Test a rule reports eligibility, not a connectivity probe. Keep the
+// configured path order even when a rule chooses a different first dial.
+type devicePathTrace struct {
+	devicePathFact
+	Rule        string `json:"rule,omitempty"`
+	Protection  string `json:"protection,omitempty"`
+	List        string `json:"list,omitempty"`
+	Interactive string `json:"interactive,omitempty"`
+	Selected    bool   `json:"selected,omitempty"`
+	Backup      bool   `json:"backup,omitempty"`
+}
+
+func tracePath(d decision) devicePathTrace {
+	path := devicePathTrace{devicePathFact: devicePathFact{Route: d.device.Route, IP: d.device.IP},
+		Rule: d.Rule, Protection: d.Protection, List: d.List}
+	if d.Route == "block" {
+		path.Issue = d.Reason
+	}
+	return path
+}
+
+func (r *router) traceDevicePaths(p packet, d decision, interactive string) []devicePathTrace {
+	var rows []devicePathTrace
+	if d.plan == nil {
+		rows = []devicePathTrace{tracePath(d)}
+	} else {
+		rows = d.plan.trace
+	}
+	mark := func(candidate decision, status string, backup bool) {
+		for i := range rows {
+			row := &rows[i]
+			if row.Route == candidate.device.Route {
+				row.Interactive = status
+				if candidate.Route == "block" {
+					row.Issue = candidate.Reason
+				} else if p.Network == "offline" {
+					row.Issue = "Network offline"
+				} else {
+					row.Selected, row.Backup = !backup, backup
+				}
+				return
+			}
+		}
+	}
+	mark(d, interactive, false)
+	if d.plan == nil {
+		return rows
+	}
+	// The live dialer checks the firewall again on each actual retry.
+	// A denial ends that chain, so later options are no longer eligible.
+	stopped := d.Route == "block"
+	for i, alternate := range d.plan.alternates {
+		if stopped {
+			alternate.Route, alternate.Reason = "block", d.Reason
+			mark(alternate, "", true)
+			continue
+		}
+		status := r.conf.Profile.previewAccess(p, &alternate, r.host)
+		mark(alternate, status, true)
+		if status == "block" {
+			d.plan.alternates = d.plan.alternates[:i]
+			stopped = true
+			d.Reason = alternate.Reason
+		}
+	}
+	return rows
 }

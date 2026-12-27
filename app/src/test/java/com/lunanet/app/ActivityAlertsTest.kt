@@ -69,6 +69,23 @@ internal class ActivityAlertsTest {
         assertEquals(setOf("first", "second"), alerts.records.value.mapTo(mutableSetOf()) { it.eventId })
     }
 
+    @Test fun queuedMatchesRemainMutedAfterTheAutomationEnds() {
+        val profile = requireNotNull(app.settings.value).profiles.single()
+        val event = HistoryEntry("muted", System.currentTimeMillis(), network = "mobile", status = "closed")
+        fun submit(row: HistoryEntry) = alerts.submit(history.state.value.copy(events = listOf(row)),
+            listOf(row), emptySet(), false)
+        // Hold the queue until the mute ends, then let the worker process the match.
+        synchronized(alerts) {
+            app.automation.publish(AutomationResult(profile, profile, emptyMap(), muted = true))
+            submit(event)
+            app.automation.reset()
+        }
+        await { alerts.records.value.singleOrNull()?.eventId == event.id }
+        submit(event.copy(diskId = 1))
+        await { alerts.records.value.singleOrNull()?.saved == true }
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
     @Test fun pausedEventsAppearOnlyInMemoryAndNotificationCarriesAnOpaqueLink() {
         history.recordEvent(fixture("wifi-event", network = "wifi"))
         history.recordEvent(fixture("secret-event"))

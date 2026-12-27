@@ -19,11 +19,13 @@ internal fun ProtectionAudit(
     val phase by app.phase.collectAsStateWithLifecycle()
     val applied by app.appliedProfile.collectAsStateWithLifecycle()
     val protections by app.appliedProtections.collectAsStateWithLifecycle()
+    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
     val android = policy ?: androidVpnProtection(app, phase)
-    var result by remember(cfg, p) { mutableStateOf<ProtectionAuditResult?>(null) }
-    LaunchedEffect(cfg, p) {
+    val live = app.liveProfile(cfg, p)
+    var result by remember(cfg, live) { mutableStateOf<ProtectionAuditResult?>(null) }
+    LaunchedEffect(cfg, live) {
         while (true) {
-            val audit = auditProtection(cfg, p, System.currentTimeMillis())
+            val audit = auditProtection(cfg, live, System.currentTimeMillis())
             result = audit
             val next = audit.nextExpiry ?: break
             delay(next - System.currentTimeMillis())
@@ -34,12 +36,14 @@ internal fun ProtectionAudit(
         Phase.STARTING -> "Starting…"
         Phase.STOPPING -> "Stopping…"
         Phase.ERROR -> "Connection error"
-        Phase.ON -> if (applied === p && protections === cfg.optJSONArray("protections"))
+        Phase.ON -> if (applied === p && protections === cfg.optJSONArray("protections") &&
+            trusted === cfg.optJSONArray(TRUSTED))
             "Active profile" else "Applying changes…"
     }
     Sheet("Protection audit", close, titleAction = { AuditHelp() }) {
         PageColumns(first = {
             Section("${p.name} · $state")
+            AutomationSummary(app, cfg, p)
             AuditRoutes(app, cfg, p, phase, android, result)
         }, second = {
             AuditRules(app, cfg, p, result)
@@ -51,7 +55,7 @@ internal fun ProtectionAudit(
 @Composable
 private fun AuditHelp() {
     HelpButton("What this checks") {
-        Line("Saved choices", "This checks the selected profile. Global protections can block any listed route, including backups. Recorded activity shows the paths Luna Net observed.")
+        Line("Current choices", "This checks the selected profile including active automations. Global protections can block any listed route, including backups. Recorded activity shows the paths Luna Net observed.")
         Line("Android VPN settings", "Always-on VPN restarts Luna Net. Turn on Block connections without VPN to keep apps offline while Luna Net is stopped.")
         Line("Traffic without a VPN", "Apps can reach the internet or local devices over your usual network. Luna still applies its firewall rules, even with Android’s VPN switches on.")
         Line("Rules", "Includes enabled, unexpired rules. Conditions, priority, stops and blocks can prevent a choice from applying. Use Test a rule in Tools for a specific request.")
@@ -64,6 +68,7 @@ private fun AuditHelp() {
 private fun AuditRoutes(
     app: NetApplication, cfg: Doc, p: Doc, phase: Phase, policy: AndroidVpnProtection, result: ProtectionAuditResult?,
 ) {
+    val live = app.liveProfile(cfg, p)
     var defaults by rememberMenuState(false, p.id)
     var setting by rememberMenuState<NetworkSetting?>(null, p.id)
     val system = when {
@@ -82,34 +87,34 @@ private fun AuditRoutes(
     }
     Section("Connections")
     Panel {
-        NetworkRow("Default connection", cfg.defaultDescription(p, includeFailure = false)) { defaults = true }
-        if (p.internet != "block") {
-            val failure = if (p.internet.directRoute && p.optBoolean("noDirect")) "Backup skipped · Traffic outside the VPN blocked"
-                else cfg.defaultFailure(p)
+        NetworkRow("Default connection", cfg.defaultDescription(live, includeFailure = false)) { defaults = true }
+        if (live.internet != "block") {
+            val failure = if (live.internet.directRoute && live.optBoolean("noDirect")) "Backup skipped · Traffic outside the VPN blocked"
+                else cfg.defaultFailure(live)
             NetworkRow("If it fails", failure) { setting = NetworkSetting.BACKUP }
         }
-        if (cfg.hasTailRule(p)) {
+        if (cfg.hasTailRule(live)) {
             val summary = when {
-                !p.optBoolean("tailRoutes") -> "Off"
-                cfg.connections.none { it.isTail && it.id in p.activeIds } -> "No network selected"
+                !live.optBoolean("tailRoutes") -> "Off"
+                cfg.connections.none { it.isTail && it.id in live.activeIds } -> "No network selected"
                 else -> "On · Your rules take priority"
             }
             NetworkRow(TAIL_RULE_TITLE, summary) { setting = NetworkSetting.PRIVATE_DEVICES }
         }
         val localPaths = result?.localDevicePaths.orEmpty()
         if (localPaths.isNotEmpty()) {
-            val summary = if (p.optBoolean("noDirect")) "Blocked outside the VPN"
+            val summary = if (live.optBoolean("noDirect")) "Blocked outside the VPN"
                 else localPaths.joinToString(limit = 3)
             NetworkRow("Local device paths", summary) { setting = NetworkSetting.DEVICES }
         }
-        NetworkRow("Unidentified apps", if (p.optBoolean("requireOwner")) "Blocked" else "Follow rules and defaults") {
+        NetworkRow("Unidentified apps", if (live.optBoolean("requireOwner")) "Blocked" else "Follow rules and defaults") {
             setting = NetworkSetting.PROTECTION
         }
     }
     Section("DNS")
     Panel {
-        NetworkRow("DNS lookups", cfg.auditDns(p)) { setting = NetworkSetting.DNS }
-        NetworkRow("If DNS fails", cfg.auditDnsBackup(p)) { setting = NetworkSetting.DNS }
+        NetworkRow("DNS lookups", cfg.auditDns(live)) { setting = NetworkSetting.DNS }
+        NetworkRow("If DNS fails", cfg.auditDnsBackup(live)) { setting = NetworkSetting.DNS }
     }
     if (defaults) AccessSettings(app, cfg, p) { defaults = false }
     setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
@@ -168,7 +173,7 @@ private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: Protection
                         Panel {
                             val note = item.auditNote(cfg, p)
                             if (note.isNotEmpty()) Caption(note)
-                            RuleLine(cfg, p, item.rule, item.index + 1, { edit = item.rule })
+                            RuleLine(cfg, p, item.rule, item.index + 1, { edit = p.rows("rules").find { it.id == item.rule.id } })
                         }
                         Spacer(Modifier.height(10.dp))
                     }

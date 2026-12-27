@@ -2,20 +2,21 @@ package com.lunanet.app
 
 import java.time.LocalTime
 
-internal fun Doc.hasConditions() = listOf("trigger", "wifi", "hours", "foreground").any { text(it).isNotBlank() }
+internal fun Doc.hasConditions() = listOf("trigger", "wifi", "trustedNetwork", "hours", "foreground").any { text(it).isNotBlank() }
 
 internal fun Doc.profile(env: Doc, now: LocalTime = LocalTime.now()): Doc {
+    if (optBoolean("automatic") && manualProfile == null && has(AUTOMATIONS))
+        return AutomationSession().evaluate(this, env, 0L, now).base
+    return scheduledProfile(env, now)
+}
+
+internal fun Doc.startProfile(env: Doc) = AutomationSession().evaluate(this, env, 0L).effective
+
+internal fun Doc.scheduledProfile(env: Doc, now: LocalTime): Doc {
     manualProfile?.let { return it }
     if (optBoolean("automatic")) profiles.firstOrNull { p ->
-        val trigger = p.text("trigger")
-        val ssid = p.text("wifi")
-        val hours = p.text("hours")
-        val foreground = p.text("foreground")
-        p.hasConditions() &&
-            (foreground.isEmpty() || foreground in env.values("foreground")) &&
-            (trigger.isEmpty() || trigger == env.text("network")) &&
-            (ssid.isEmpty() || ssid == env.text("ssid")) &&
-            (hours.isEmpty() || inWindow(now, hours))
+        p.hasConditions() && p.triggerMismatch(env, now) == null &&
+            (p.text("foreground").isEmpty() || p.text("foreground") in env.values("foreground"))
     }?.let { return it }
     return profiles.first { it.id == text("selected") }
 }
@@ -42,7 +43,7 @@ internal fun Doc.profileNameTaken(name: String, except: String = "") =
     profiles.any { it.id != except && it.name.trim().equals(name.trim(), ignoreCase = true) }
 
 internal fun Doc.copyProfile(name: String) = change("name" to name.trim(), "id" to newId(),
-    "hours" to "", "wifi" to "", "trigger" to "", "foreground" to "", "learning" to null)
+    "hours" to "", "wifi" to "", "trigger" to "", "foreground" to "", "trustedNetwork" to null, "exceptTrustedNetwork" to null, "learning" to null)
 
 internal fun Doc.createAndSwitch(name: String, source: String?): Doc {
     if (name.isBlank() || profileNameTaken(name)) throw InvalidSettings("Choose a different profile name.")
@@ -50,4 +51,14 @@ internal fun Doc.createAndSwitch(name: String, source: String?): Doc {
         else profiles.firstOrNull { it.id == source } ?: throw InvalidSettings("The original profile is no longer available.")
     val next = base.copyProfile(name)
     return withProfile(next).switchProfile(next.id)
+}
+
+// Nested editors can refresh rule labels or save grants while this form is open.
+internal fun Doc.saveProfileDetails(original: Doc?, submitted: Doc): Doc {
+    if (profileNameTaken(submitted.name, submitted.id)) throw InvalidSettings("Choose a different profile name.")
+    val latest = profiles.find { it.id == submitted.id }
+    val keys = listOf("name", "trigger", "wifi", "trustedNetwork", "exceptTrustedNetwork", "foreground", "hours")
+    if ((original == null) != (latest == null) || keys.any { original?.opt(it) != latest?.opt(it) })
+        throw InvalidSettings("This profile changed. Open it again.")
+    return withProfile(latest?.change(*keys.map { it to submitted.opt(it) }.toTypedArray()) ?: submitted)
 }

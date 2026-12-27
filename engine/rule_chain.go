@@ -8,6 +8,7 @@ const (
 	newFlow decisionMode = iota
 	recheckFlow
 	simulate
+	replayFlow
 )
 
 // Keep a single event's encrypted metadata small enough for a SQLite cursor

@@ -32,6 +32,36 @@ internal class StateConditionsTest {
         assertFalse(other.has("test_battery"))
     }
 
+    @Test fun sameWifiNameDoesNotReuseCurrentTrustAcrossSimulationOrChangedMeasurements() = runBlocking {
+        val saved = doc("id" to newId(), "name" to "Lab", "ssids" to JSONArray(listOf("Study")),
+            "gateways" to JSONArray(listOf("192.168.40.1"))).normalizedNetwork()
+        val env = doc("network" to "wifi", "ssid" to "Study", "trusted" to doc(saved.id to "match"), "metered" to false)
+        val settings = initial().replace(TRUSTED, saved)
+        val profile = settings.profiles.single().withDefault("direct")
+        val deny = newRule().change("name" to "Only at work").withTrustedCondition(saved.id, outside = true)
+        val proposal = profile.replace("rules", deny)
+        val packet = env.change("app" to "example.reader", "ip" to "192.0.2.44", "protocol" to "tcp", "port" to 443)
+        val fake = FailureScenario(network = "wifi", ssid = "Study")
+        fun test(scenario: FailureScenario) = Native.app.traceDecision(settings, proposal, env, packet, scenario)
+            .getJSONObject("decision")
+        assertEquals("direct", test(FailureScenario.empty).text("Route"))
+        assertEquals("Trusted network unavailable", test(fake).text("Reason"))
+        assertEquals("block", test(fake.copy(trusted = mapOf(saved.id to "away"))).text("Route"))
+        assertEquals("direct", test(fake.copy(trusted = mapOf(saved.id to "match"))).text("Route"))
+        assertFalse(packet.withTestState(doc(), env, simulatedNetwork = true).has("metered"))
+
+        val history = HistoryEntry("home", 1_800_000_000_000L, app = packet.text("app"), ip = packet.text("ip"),
+            protocol = "tcp", destPort = 443, network = "wifi", ssid = "Study", status = "closed",
+            details = doc("trustedReadings" to doc(saved.text("fingerprint") to "match")).toString())
+        val current = settings.withProfile(profile)
+        val draft = current.withProfile(proposal)
+        suspend fun preview(cfg: Doc) = RulePreviewPlan(current, profile, cfg, Native.app.ipDatabases.value)
+            .previewRules(listOf(history)).single()
+        assertNull(preview(draft).unknown)
+        val changed = saved.change("gateways" to JSONArray(listOf("192.168.40.2"))).normalizedNetwork()
+        assertTrue(preview(draft.replace(TRUSTED, changed)).unknown.orEmpty().contains("Trusted network"))
+    }
+
     @Test fun traceAndPreviewUseTheSameConditionalRule() = runBlocking {
         val cfg = initial()
         val profile = cfg.profiles.single().withDefault("direct")

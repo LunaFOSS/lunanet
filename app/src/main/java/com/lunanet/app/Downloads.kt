@@ -100,7 +100,7 @@ internal class ListUpdates(private val app: NetApplication) {
             try {
                 val text = withContext(Dispatchers.IO) { download(item.text("via"), item.text("url")) }
                 app.save { current ->
-                    val active = current.profile(app.environment.value)
+                    val active = app.currentProfile(current, app.environment.value)
                     if (active.id != p.id || active.rows("lists").none { it === item }) current
                     else current.withProfile(active.replace("lists", item.change("text" to text, "updated" to now)))
                 }

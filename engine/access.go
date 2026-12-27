@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -10,22 +11,24 @@ import (
 // A grant can narrow an existing route, but never chooses a path or
 // overrides an earlier firewall, DNS or filter-list denial.
 type accessScope struct {
-	App                string `json:"app"`
-	AppGroup           string `json:"appGroup,omitempty"`
-	ServiceGroup       string `json:"serviceGroup,omitempty"`
-	NetworkGroup       string `json:"networkGroup,omitempty"`
-	ExceptNetworkGroup bool   `json:"exceptNetworkGroup,omitempty"`
-	Schedule           string `json:"schedule,omitempty"`
-	Domain             string `json:"domain"`
-	IP                 string `json:"ip"`
-	Company            string `json:"company"`
-	Operator           string `json:"operator"`
-	ASN                string `json:"asn"`
-	DestinationGroup   string `json:"destinationGroup,omitempty"`
-	Network            string `json:"network"`
-	SSID               string `json:"ssid"`
-	Protocol           string `json:"protocol"`
-	Port               int    `json:"port"`
+	TrustedNetwork       string `json:"trustedNetwork,omitempty"`
+	ExceptTrustedNetwork bool   `json:"exceptTrustedNetwork,omitempty"`
+	App                  string `json:"app"`
+	AppGroup             string `json:"appGroup,omitempty"`
+	ServiceGroup         string `json:"serviceGroup,omitempty"`
+	NetworkGroup         string `json:"networkGroup,omitempty"`
+	ExceptNetworkGroup   bool   `json:"exceptNetworkGroup,omitempty"`
+	Schedule             string `json:"schedule,omitempty"`
+	Domain               string `json:"domain"`
+	IP                   string `json:"ip"`
+	Company              string `json:"company"`
+	Operator             string `json:"operator"`
+	ASN                  string `json:"asn"`
+	DestinationGroup     string `json:"destinationGroup,omitempty"`
+	Network              string `json:"network"`
+	SSID                 string `json:"ssid"`
+	Protocol             string `json:"protocol"`
+	Port                 int    `json:"port"`
 }
 
 type accessGrant struct {
@@ -145,7 +148,8 @@ func (s *accessScope) normalize(pr *profile) bool {
 	if s.AppGroup != "" && (s.App != "" || pr.shared.apps[s.AppGroup] == nil) ||
 		s.ServiceGroup != "" && pr.shared.services[s.ServiceGroup] == nil ||
 		(s.NetworkGroup != "" || s.ExceptNetworkGroup) && pr.shared.networks[s.NetworkGroup] == nil ||
-		!consistentWiFi(s.SSID, pr.shared.networks[s.NetworkGroup], s.ExceptNetworkGroup) ||
+		!pr.shared.validTrusted(s.TrustedNetwork, s.ExceptTrustedNetwork) ||
+		!pr.shared.networks[s.NetworkGroup].consistent(s.SSID, s.TrustedNetwork, s.ExceptTrustedNetwork, s.ExceptNetworkGroup) ||
 		s.Schedule != "" && pr.shared.schedules[s.Schedule] == nil {
 		return false
 	}
@@ -177,16 +181,17 @@ func (s *accessScope) normalize(pr *profile) bool {
 		return false
 	}
 	return s.App != "" || s.Domain != "" || s.IP != "" || s.Company != "" || s.Operator != "" || s.ASN != "" ||
-		s.DestinationGroup != "" || s.Network != "" || s.SSID != "" || s.AppGroup != "" || s.NetworkGroup != ""
+		s.DestinationGroup != "" || s.Network != "" || s.SSID != "" || s.AppGroup != "" || s.NetworkGroup != "" || s.TrustedNetwork != ""
 }
 
 // Fields participating in deduplication. A process with an unrecognized
 // package must never share a one-shot approval with another UID.
 type accessTarget struct {
 	accessScope
-	OtherName   string `json:"otherName,omitempty"`
-	DNS         bool   `json:"dns"`
-	Route       string `json:"route"`
+	Trusted     map[string]string `json:"trusted,omitempty"`
+	OtherName   string            `json:"otherName,omitempty"`
+	DNS         bool              `json:"dns"`
+	Route       string            `json:"route"`
 	uid         int
 	minute      int // policy time, excluded from prompt identity
 	unknownPort uint16
@@ -197,7 +202,7 @@ type accessTarget struct {
 func targetFor(p packet, src uint16, d decision, route string, host func(any, any) error) accessTarget {
 	t := accessTarget{accessScope: accessScope{App: appKey(p.App), Domain: p.Domain, Network: p.Network, SSID: p.SSID,
 		Protocol: p.Protocol, Port: p.Port, Company: catalog().classify(p.Domain).company},
-		Route: route, OtherName: p.otherName, DNS: p.Query, uid: -1, minute: d.minute}
+		Trusted: p.Trusted, Route: route, OtherName: p.otherName, DNS: p.Query, uid: -1, minute: d.minute}
 	if p.UID != nil {
 		t.uid = *p.UID
 	}
@@ -215,6 +220,11 @@ func targetFor(p packet, src uint16, d decision, route string, host func(any, an
 		t.Operator, t.ASN, _ = p.networkOwner(host)
 	}
 	return t
+}
+
+func (s accessScope) wifiCondition(pr *profile, t accessTarget) (bool, string) {
+	w := wifiReading{t.Network, t.SSID, t.Trusted}
+	return w.condition(s.SSID, s.TrustedNetwork, s.ExceptTrustedNetwork, pr.shared.networks[s.NetworkGroup], s.ExceptNetworkGroup)
 }
 
 func (s accessScope) matches(pr *profile, t accessTarget, deny bool) bool {
@@ -235,8 +245,7 @@ func (s accessScope) matches(pr *profile, t accessTarget, deny bool) bool {
 		s.Schedule != "" && !pr.shared.schedules[s.Schedule].contains(t.minute) {
 		return false
 	}
-	if (s.NetworkGroup != "" || s.SSID != "") &&
-		!matchesWiFi(t.Network, t.SSID, s.SSID, pr.shared.networks[s.NetworkGroup], s.ExceptNetworkGroup, deny) {
+	if possible, issue := s.wifiCondition(pr, t); !possible || issue != "" && !deny {
 		return false
 	}
 	if s.Operator != "" || s.ASN != "" {
@@ -258,8 +267,9 @@ func (t accessTarget) other() accessTarget {
 }
 
 func (t accessTarget) sameRequest(other accessTarget) bool {
-	t.minute = other.minute
-	return t == other
+	return t.accessScope == other.accessScope && t.OtherName == other.OtherName && t.DNS == other.DNS &&
+		t.Route == other.Route && t.uid == other.uid && t.unknownPort == other.unknownPort &&
+		t.addr == other.addr && t.realIP == other.realIP && maps.Equal(t.Trusted, other.Trusted)
 }
 
 func (c *interactiveConfig) candidates(t accessTarget) [5][]*accessGrant {

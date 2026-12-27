@@ -38,7 +38,7 @@ internal fun List<AlertRecord>.reconcile(
     }
 }
 
-private class AlertPoll(val cfg: Doc, var state: HistoryState, val reset: Boolean) {
+private class AlertPoll(val cfg: Doc, var state: HistoryState, val reset: Boolean, val muted: Boolean) {
     val events = linkedMapOf<String, HistoryEntry>()
     val removed = mutableSetOf<String>()
 }
@@ -68,10 +68,11 @@ internal class ActivityAlerts(private val app: NetApplication) {
     @Synchronized
     fun submit(state: HistoryState, updated: List<HistoryEntry>, removed: Set<String>, reset: Boolean): Boolean {
         val cfg = app.settings.value ?: return false
+        val muted = app.automation.result.value?.muted == true
         val poll = pending?.takeIf {
-            !reset && !it.reset && it.events.isNotEmpty() && it.cfg === cfg &&
+            !reset && !it.reset && it.events.isNotEmpty() && it.cfg === cfg && it.muted == muted &&
                 it.state.sessionStart == state.sessionStart && it.state.options == state.options
-        } ?: AlertPoll(cfg, state, reset).also { fresh ->
+        } ?: AlertPoll(cfg, state, reset, muted).also { fresh ->
             pending = fresh
             worker.launch {
                 synchronized(this@ActivityAlerts) { if (pending === fresh) pending = null }
@@ -155,9 +156,11 @@ internal class ActivityAlerts(private val app: NetApplication) {
         if (initializing || edited || additions.isNotEmpty() || kept != retained || error.value.isNotEmpty()) {
             publish(additions + kept)
         }
+        // A busy worker can finish after the automation has ended.
+        if (poll.muted) return
         for ((id, batch) in additions.groupBy { it.viewId }) {
             val view = enabled.first { it.id == id }
-            notices.show(view, batch.first(), batch.size)
+            if (app.automation.result.value?.muted != true) notices.show(view, batch.first(), batch.size)
         }
     }
 

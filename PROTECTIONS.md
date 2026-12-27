@@ -56,6 +56,22 @@ If a rule otherwise matches but a required reading is unavailable, Luna blocks t
 
 Luna rechecks open connections when it detects relevant changes, including local schedule boundaries. A connection that no longer fits the allowed route can close and the app may need to retry. Detection follows Android updates and the service polling loop. A state change can take effect after the physical event.
 
+### Trusted networks
+
+Luna checks the [saved criteria](GUIDE.md#trusted-networks) against the current Android connection. Each check accepts any of its alternatives. All configured checks must pass. A different Wi-Fi name, access point, gateway or subnet establishes a mismatch even if another reading is missing. Mobile data and Ethernet count as outside. Without a definite mismatch, any missing required reading leaves the result unknown.
+
+- **Unknown** satisfies neither *On this network* nor *Outside this network*. An otherwise matching rule blocks the request. An approval cannot grant access on that basis. A profile trigger won’t activate and a saved device skips the restricted local path. Choose a cautious fallback profile.
+- **Groups** match any confirmed member. A plain Wi-Fi name in a group can match independently of a trusted network in that group. Outside requires a definite mismatch for every member.
+- **History previews** reuse recorded results for the same checks. Renaming the network preserves the match. Changing a check can leave earlier events without usable evidence.
+
+Wi-Fi names, access point IDs and IP settings can be copied or reused. They cannot authenticate a network or server. Verify the server’s identity in the app or pin sensitive traffic to an authenticated tunnel.
+
+### Automatic actions
+
+[Automations](GUIDE.md#automations) run locally while Luna Net is running. A manual profile selection pauses them. Each evaluation starts from saved settings and applies temporary changes before the engine checks global protections. Disabling a profile rule can allow traffic that the rule blocked. Turning off a connection can activate an existing backup, including an explicitly selected direct backup.
+
+Missing app, power or network readings cannot satisfy the corresponding condition. **Unrecognized Wi-Fi** deliberately includes unverifiable Wi-Fi. Use a restrictive fallback for the period before a match or while an action waits to start. Android updates, app state access and Luna’s polling can delay changes. The automation decision log and timers live in memory for the current session. The saved criteria and actions are part of encrypted settings, snapshots and selected backups.
+
 ### Interactive approvals
 
 The [interactive firewall](GUIDE.md#interactive-firewall) is off by default. It checks traffic handled by the phone’s VPN interface, including intercepted DNS and new TCP and UDP flows. Existing policy blocks, filter lists, private network restrictions and DNS protections still apply. An approval gives permission to try the route and backups the profile already allows. The displayed route is the first intended candidate. Availability can change before a successful connection.
@@ -123,8 +139,8 @@ A [saved device](GUIDE.md#saved-devices-and-services) binds one virtual IP to an
 - Luna evaluates each path separately and tries eligible paths in order. If a local TCP connection has a backup, it gets up to two seconds to open. A failed socket open can advance to another saved path. Interactive permissions are checked again for that endpoint. An open stream stays on its chosen path. Luna never retries a failed sign-in, moves a live SMB session or resends unanswered UDP packets.
 - A Tailscale target needs a current peer address or advertised subnet on that account. An exit node alone is insufficient. WireGuard needs an allowed route to the real IP. A local target needs a current LAN route and permission to go outside the VPN.
 - A local path alongside a VPN path defaults to **Selected Wi-Fi networks**. The current name must match one of the saved names exactly. If Android hides it, Luna skips that path. [Background access](GUIDE.md#android-permissions) lets Luna read names while another app is open. Luna never substitutes a previously observed name.
-- **Any Wi-Fi** explicitly allows all Wi-Fi names, including hidden names. A hotel or guest network can reuse your home server’s IP and receive a connection. Both Wi-Fi options recheck the active Android network, the local route and any required name before binding the socket to that network. A default internet route alone is insufficient.
-- **Wi-Fi names can be copied.** A name and subnet match cannot authenticate a network or a server. For sensitive services, verify the server’s identity in the app or pin access to an authenticated tunnel. Connecting to the real IP directly follows ordinary rules, outside the saved path list.
+- **Trusted network** requires all [configured checks](#trusted-networks) to pass. **Any Wi-Fi** explicitly allows all Wi-Fi names, including hidden names. A hotel or guest network can reuse your home server’s IP and receive a connection.
+- All Wi-Fi options recheck the active Android network, the local route and any required checks before binding the socket to that network. A default internet route alone is insufficient. Connecting to the real IP directly follows ordinary rules, outside the saved path list.
 - Luna checks virtual addresses against known LAN routes, selected WireGuard addresses and routes, and current Tailscale routes. Conflicts block the virtual address. When a path disappears, Luna closes affected flows on recheck. New connections can use another permitted path. Default internet routes and split defaults do not reserve the entire virtual address pool.
 - Removing a device, changing its virtual IP or replacing every endpoint reserves the old virtual IP across profiles. This prevents cached answers from reaching a different server. The reservation stores only the address. These protections apply to traffic handled by Luna. When Luna is off, Android and the current network determine where apps can connect.
 

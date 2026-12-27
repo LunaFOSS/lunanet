@@ -19,8 +19,9 @@ type serviceGroup struct {
 	Services []service
 }
 type networkGroup struct {
-	ID, Name string
-	SSIDs    []string
+	ID, Name        string
+	SSIDs           []string
+	TrustedNetworks []string
 }
 type timeWindow struct {
 	Days  []int // ISO weekdays, Monday = 1
@@ -32,13 +33,18 @@ type schedule struct {
 }
 
 type groupIndex struct {
-	apps, networks map[string]map[string]bool
-	services       map[string]*serviceSet
-	schedules      map[string]*weekSchedule
+	apps      map[string]map[string]bool
+	trusted   map[string]string // ID to immutable definition fingerprint
+	networks  map[string]*wifiSet
+	services  map[string]*serviceSet
+	schedules map[string]*weekSchedule
 }
 
 func (idx *groupIndex) compile(pr *profile) error {
 	*idx = groupIndex{}
+	if err := idx.compileTrusted(pr.TrustedNetworks); err != nil {
+		return err
+	}
 	if len(pr.AppGroups)+len(pr.ServiceGroups)+len(pr.NetworkGroups)+len(pr.Schedules) == 0 {
 		return nil
 	}
@@ -67,12 +73,12 @@ func (idx *groupIndex) compile(pr *profile) error {
 		idx.apps[g.ID] = set
 	}
 	clear(names)
-	idx.networks = make(map[string]map[string]bool, len(pr.NetworkGroups))
+	idx.networks = make(map[string]*wifiSet, len(pr.NetworkGroups))
 	for _, g := range pr.NetworkGroups {
 		if !unique(g.ID, g.Name) || idx.networks[g.ID] != nil {
 			return errors.New("Give each network group a unique name and ID")
 		}
-		if len(g.SSIDs) == 0 {
+		if len(g.SSIDs)+len(g.TrustedNetworks) == 0 {
 			return errors.New("Add a Wi-Fi network to the group")
 		}
 		set := make(map[string]bool, len(g.SSIDs))
@@ -85,7 +91,14 @@ func (idx *groupIndex) compile(pr *profile) error {
 			}
 			set[ssid] = true
 		}
-		idx.networks[g.ID] = set
+		seen := make(map[string]bool, len(g.TrustedNetworks))
+		for _, id := range g.TrustedNetworks {
+			if idx.trusted[id] == "" || seen[id] {
+				return errors.New("Choose each saved trusted network once")
+			}
+			seen[id] = true
+		}
+		idx.networks[g.ID] = &wifiSet{names: set, trusted: g.TrustedNetworks}
 	}
 	clear(names)
 	idx.services = make(map[string]*serviceSet, len(pr.ServiceGroups))
@@ -129,19 +142,22 @@ func (idx *groupIndex) bind(r *rule) error {
 		}
 	}
 	r.services = idx.services[r.ServiceGroup]
-	r.ssids = idx.networks[r.NetworkGroup]
+	r.wifiGroup = idx.networks[r.NetworkGroup]
 	r.window = idx.schedules[r.Schedule]
 	if r.ServiceGroup != "" && r.services == nil {
 		return errors.New("Choose an existing service group")
 	}
-	if (r.NetworkGroup != "" || r.ExceptNetworkGroup) && r.ssids == nil {
+	if (r.NetworkGroup != "" || r.ExceptNetworkGroup) && r.wifiGroup == nil {
 		return errors.New("Choose an existing network group")
 	}
 	if r.Schedule != "" && r.window == nil {
 		return errors.New("Choose an existing schedule")
 	}
-	if !consistentWiFi(r.SSID, r.ssids, r.ExceptNetworkGroup) {
-		return errors.New("The Wi-Fi name and group can’t match together")
+	if !idx.validTrusted(r.TrustedNetwork, r.ExceptTrustedNetwork) {
+		return errors.New("Choose an existing trusted network")
+	}
+	if !r.wifiGroup.consistent(r.SSID, r.TrustedNetwork, r.ExceptTrustedNetwork, r.ExceptNetworkGroup) {
+		return errors.New("These Wi-Fi conditions can’t match together")
 	}
 	return nil
 }
@@ -290,32 +306,6 @@ func networkIssue(network, ssid string) string {
 	return ""
 }
 
-func consistentWiFi(name string, group map[string]bool, outside bool) bool {
-	return name == "" || group == nil || group[name] != outside
-}
-
-// A missing Wi-Fi name is neither trusted nor outside the group. Rules
-// and denials defer the failure until all other constraints have matched.
-func matchesWiFi(network, ssid, name string, group map[string]bool, outside, includeUnknown bool) bool {
-	if name == "" && group == nil {
-		return true
-	}
-	if networkIssue(network, ssid) != "" {
-		return includeUnknown && (network == "wifi" || group != nil)
-	}
-	if name != "" && (network != "wifi" || name != ssid) {
-		return false
-	}
-	return group == nil || (network == "wifi" && group[ssid]) != outside
-}
-
-func (r *rule) unknownWiFi(p *packet) string {
-	if r.ssids == nil && r.SSID == "" {
-		return ""
-	}
-	return networkIssue(p.Network, p.SSID)
-}
-
 func (r *rule) groupConditions(p *packet, at time.Time) bool {
 	if r.services != nil && !r.services.matches(p.Protocol, p.Port) {
 		return false
@@ -323,5 +313,6 @@ func (r *rule) groupConditions(p *packet, at time.Time) bool {
 	if r.window != nil && !r.window.contains(localWeekMinute(at, p.Offset)) {
 		return false
 	}
-	return matchesWiFi(p.Network, p.SSID, r.SSID, r.ssids, r.ExceptNetworkGroup, true)
+	possible, _ := r.wifiCondition(p)
+	return possible
 }

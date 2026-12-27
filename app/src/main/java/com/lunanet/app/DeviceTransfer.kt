@@ -12,10 +12,13 @@ internal fun Doc.checkDeviceFields() {
     require(keys().asSequence().all { it in deviceFields })
     require(!has("paths") || optJSONArray("paths") != null)
     val backups = rows("paths")
-    require(deviceWifiIssue(backups.isNotEmpty()) == null)
-    for (path in backups) {
-        require(path.keys().asSequence().all { it in devicePathFields })
-        require(path.deviceWifiIssue(multiplePaths = true) == null)
+    for (path in backups) require(path.keys().asSequence().all { it in devicePathFields })
+    for (path in devicePaths()) {
+        require(path.deviceWifiIssue(backups.isNotEmpty()) == null)
+        if (path.has("trustedNetwork")) {
+            val id = path.text("trustedNetwork")
+            require(UUID.fromString(id).toString() == id)
+        }
     }
     require(!has("services") || optJSONArray("services") != null)
     for (service in rows("services")) {

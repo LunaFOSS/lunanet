@@ -16,12 +16,12 @@ internal class SnapshotChange(
 )
 
 private class Names(
-    val profiles: Map<String, String>, val routes: Map<String, String>,
+    val profiles: Map<String, String>, val routes: Map<String, String>, val trusted: Map<String, String>,
     val groups: Map<SharedGroup, Map<String, String>> = emptyMap(),
 ) {
-    constructor(cfg: Doc) : this(cfg.profiles.associate { it.id to it.name }, cfg.lookupChoices())
+    constructor(cfg: Doc) : this(cfg.profiles.associate { it.id to it.name }, cfg.lookupChoices(), cfg.rows(TRUSTED).associate { it.id to it.name })
 
-    fun inProfile(profile: Doc?) = if (profile == null) this else Names(profiles, routes,
+    fun inProfile(profile: Doc?) = if (profile == null) this else Names(profiles, routes, trusted,
         SharedGroup.entries.associateWith { kind -> profile.rows(kind.collection).associate { it.id to it.name } })
 
     fun route(id: String) = when (id) {
@@ -80,7 +80,13 @@ private class Pairing(val before: Doc?, val after: Doc?, val from: Names, val to
             added = (next - old).map { to.format(it).take(500) }, apps = apps)
     }
 
+    fun trustedCondition() {
+        value("Trusted network", "trustedNetwork") { trusted[it] ?: "Unavailable" }
+        toggle("Trusted network match", "exceptTrustedNetwork", "Outside", "On")
+    }
+
     fun targets() {
+        trustedCondition()
         for (kind in SharedGroup.entries) value(kind.title, kind.field) { id ->
             if (id.isEmpty()) "" else groups[kind]?.get(id) ?: "Missing ${kind.noun}"
         }
@@ -215,7 +221,10 @@ private fun Pairing.groupChange(kind: SharedGroup, profile: String, profileId: S
     if (both) value("Name", "name")
     when (kind) {
         SharedGroup.APPS -> members("Apps", "apps", apps = true, read = { packages() })
-        SharedGroup.NETWORKS -> members("Wi-Fi names", "ssids")
+        SharedGroup.NETWORKS -> {
+            members("Wi-Fi names", "ssids")
+            members("Trusted networks", TRUSTED) { trusted[it] ?: "Unavailable" }
+        }
         SharedGroup.DESTINATIONS -> {
             members("Website names", "domains", read = { ruleItems(text("domains")) })
             members("IP addresses or ranges", "ips", read = { ruleItems(text("ips")) })
@@ -305,6 +314,7 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
     toggle("Default connection chosen", "explicitRoute")
     value("Network trigger", "trigger") { activityNetworkLabel(it) }
     value("Wi-Fi trigger", "wifi")
+    trustedCondition()
     value("Time trigger", "hours")
     value("Foreground app trigger", "foreground")
     value("Last VPN", "lastVpn") { route(it) }
@@ -332,6 +342,30 @@ internal fun snapshotDifferences(before: Doc, after: Doc): List<SnapshotChange> 
         buildList {
             change("Network setup", "Settings")?.let { add(it) }
             addAll(collection("profiles", ordered = true) { profileChanges() }.flatten())
+            addAll(collection(TRUSTED) {
+                if (both) value("Name", "name")
+                for ((key, label) in trustFields) members(label, key)
+                change(row.name, "Trusted network")
+            })
+            addAll(collection(AUTOMATIONS, ordered = true) {
+                if (both) value("Name", "name")
+                toggle("Enabled", "enabled")
+                value("Action", "action") { automationActions[it].orEmpty() }
+                value("Profile", "profileId") { profiles[it] ?: "Any profile" }
+                value("Target", "target") { profiles[it] ?: routes[it] ?: "Selected rule" }
+                value("Network", "trigger") { triggerNetworks[it].orEmpty() }
+                value("Wi-Fi", "wifi")
+                trustedCondition()
+                value("App", "foreground")
+                value("Hours", "hours")
+                for ((key, labels) in triggerStates) value(labels.first(), key) {
+                    when (it) { "yes" -> labels[1]; "no" -> labels[2]; else -> "Any" }
+                }
+                value("Start delay", "delay", "0") { timeoutLabel(it.toInt()) }
+                value("Closing delay", "hold", "0") { timeoutLabel(it.toInt()) }
+                value("Time limit", "duration", "0") { if (it == "0") "Until conditions end" else timeoutLabel(it.toInt()) }
+                change(row.name, "Automation")
+            })
             addAll(collection("connections") {
                 if (both) value("Name", "name")
                 value("Folder", "group")

@@ -20,6 +20,59 @@ internal class SavedDeviceModelTest {
     private val remote = doc("route" to tail.id, "ip" to "100.64.0.2")
     private val local = doc("route" to "lan", "ip" to device.text("ip"), "wifi" to "Home")
 
+    @Test fun savedDeviceUsesTheCurrentTrustedNetworkAndAnAppSpecificRuleCanStillBlockIt() {
+        val evidence = doc("gateways" to JSONArray(listOf("192.168.1.1")))
+        val trusted = networkDraft(home.change("wifiEvidence" to evidence)).normalizedNetwork()
+        val path = local.change("wifi" to null, "trustedNetwork" to trusted.id)
+        val both = device.withDevicePaths(listOf(path, remote))
+        val cfg = initial().replace(TRUSTED, trusted).replace("connections", tail).saveDevice(both)
+        val block = newRule().change("name" to "Block media", "route" to "block", "apps" to "example.player")
+            .targetDevice(both, media)
+        val profile = cfg.profiles.single().withDefault("direct").replace("rules", block)
+        fun preview(gateway: String?, app: String = "example.files"): Doc {
+            val readings = gateway?.let { doc("gateways" to JSONArray(listOf(it))) }
+            val env = home.change("wifiEvidence" to readings).withRecognition(cfg)
+            val packet = env.change("app" to app, "ip" to both.text("virtual"), "port" to 8096, "protocol" to "tcp")
+            return Native.request("trace", doc("settings" to cfg.payload(profile, env), "packet" to packet))
+        }
+        val allowed = preview("192.168.1.1")
+        assertEquals("Local network", allowed.devicePreviewTitle(cfg))
+        assertTrue(allowed.rows("devicePaths").first().optBoolean("selected"))
+        val blocked = preview("192.168.1.1", "example.player")
+        assertEquals("Blocked", blocked.devicePreviewTitle(cfg))
+        assertEquals("Block media", blocked.rows("devicePaths").first().text("rule"))
+        val changed = preview("192.168.1.254")
+        assertEquals("Outside trusted network", changed.rows("devicePaths").first().text("issue"))
+        val hidden = preview(null)
+        assertEquals("Trusted network unavailable", hidden.rows("devicePaths").first().text("issue"))
+        assertEquals("Blocked", hidden.devicePreviewTitle(cfg))
+    }
+
+    @Test fun trustedDevicePathsKeepTheirRestrictionOnReorderAndTransfer() {
+        val trusted = networkDraft(home).normalizedNetwork()
+        val path = device.change("trustedNetwork" to trusted.id)
+        val cfg = initial().replace(TRUSTED, trusted).saveDevice(path)
+        val moved = path.withDevicePaths(listOf(remote, path))
+        assertFalse(moved.has("trustedNetwork"))
+        assertEquals(trusted.id, moved.rows("paths").single().text("trustedNetwork"))
+        assertFalse(path.sameSavedDevice(device))
+        assertNotNull(initial().deviceProblem(path))
+        for (invalid in listOf(path.change("anyWifi" to true), path.change("wifi" to "Home"),
+            path.change("trustedNetwork" to ""), path.change("route" to tail.id))) {
+            assertNotNull(cfg.deviceProblem(invalid))
+            assertThrows(IllegalArgumentException::class.java) { invalid.checkDeviceFields() }
+        }
+        val file = TransferCatalog(cfg)
+        val selected = setOf(device.id)
+        val restored = initial().restoreSettings(file, selected, replace = false)
+        assertEquals(trusted.id, restored.rows("devices").single().text("trustedNetwork"))
+        assertEquals(trusted.text("fingerprint"), restored.rows(TRUSTED).single().text("fingerprint"))
+        val other = trusted.change("ssids" to JSONArray(listOf("Other"))).normalizedNetwork()
+        assertThrows(InvalidSettings::class.java) {
+            initial().replace(TRUSTED, other).restoreSettings(file, selected, replace = false)
+        }
+    }
+
     @Test fun addingReorderingAndRemovingPathsKeepTheSameVirtualEndpointAndServices() {
         val base = initial().replace("connections", tail).saveDevice(device)
         val both = base.saveDevice(device.withDevicePaths(listOf(local, remote)))

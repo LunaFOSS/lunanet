@@ -18,13 +18,14 @@ internal class SavedDeviceScreenTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as NetApplication
 
-    private fun openHomeWifiEditor(readWifi: Boolean): Doc {
+    private fun openHomeWifiEditor(readWifi: Boolean, trusted: Doc? = null): Doc {
         ui.awaitText("Network")
         app.vault.useTestKey()
         val tail = doc("id" to newId(), "name" to "Remote", "kind" to "tail", "host" to "phone")
         val device = doc("id" to newId(), "name" to "Storage", "route" to tail.id, "ip" to "100.64.0.2",
             "hostname" to "storage.home", "virtual" to "198.18.0.4")
-        val cfg = initial().replace("connections", tail).saveDevice(device).change("readWifi" to readWifi)
+        val base = initial().replace("connections", tail).saveDevice(device).change("readWifi" to readWifi)
+        val cfg = trusted?.let { base.replace(TRUSTED, it) } ?: base
         app.settings.value = cfg.withProfile(cfg.profiles.single().withDefault("direct"))
         app.environment.value = doc("network" to "wifi", "ssid" to if (readWifi) "Home Wi-Fi" else "")
         app.phase.value = Phase.ON
@@ -36,6 +37,34 @@ internal class SavedDeviceScreenTest {
         ui.onNodeWithText("Local IP").performScrollTo().performTextInput("192.168.1.42")
         ui.onNodeWithText("Save device").assertIsNotEnabled()
         return device
+    }
+
+    @Test fun trustedPathChecksTheChosenNetworkAgainForNewConnections() {
+        val env = doc("network" to "wifi", "ssid" to "Home Wi-Fi", "lanRoutes" to JSONArray(listOf("192.168.1.0/24")),
+            "wifiEvidence" to doc("gateways" to JSONArray(listOf("192.168.1.1"))))
+        val network = networkDraft(env).change("name" to "Apartment").normalizedNetwork()
+        openHomeWifiEditor(readWifi = true, trusted = network)
+        ui.onNodeWithText("Selected Wi-Fi networks").performScrollTo().performClick()
+        ui.onNodeWithText("Trusted network").performClick()
+        ui.onNodeWithText("Save device").assertIsNotEnabled()
+        ui.onNodeWithText("Choose a network").performScrollTo().performClick()
+        ui.onNodeWithText("Apartment").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodes(hasText("Save device") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Save device").performScrollTo().performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("Edit device").fetchSemanticsNodes().isEmpty() }
+        val cfg = app.settings.value!!
+        assertEquals(network.id, cfg.rows("devices").single().text("trustedNetwork"))
+        app.environment.value = env.withRecognition(cfg)
+        ui.onNodeWithText("New connection").performScrollTo().performClick()
+        ui.awaitText("Try first")
+        ui.onNodeWithText("Try first").performScrollTo().assertIsDisplayed()
+        ui.preview("saved-device-preview", dialogWithText("New connection"))
+        app.environment.value = env.change("wifiEvidence" to null).withRecognition(cfg)
+        ui.awaitText("Couldn’t verify the trusted network")
+        ui.onNodeWithText("Try first").assertDoesNotExist()
+        ui.onNodeWithText("Test another connection").performScrollTo().performClick()
+        ui.awaitText("Test a rule")
+        ui.onNodeWithText("IP address").assertTextContains("198.18.0.4")
     }
 
     @Test fun addingHomeWifiToATailscaleDeviceRequiresAnExplicitNetworkAndKeepsItsAddress() {

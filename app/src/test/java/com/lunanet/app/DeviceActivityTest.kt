@@ -107,6 +107,20 @@ internal class DeviceActivityTest {
     private val local = storage.copy(id = "lan", route = "lan", reason = "Saved device", details = lanDetails.toString())
     private val remote = storage.copy(id = "tail", route = "personal", reason = "Saved device", details = remoteDetails.toString())
 
+    @Test fun previewReusesAnOpenVirtualConnectionWithoutCopyingItsOriginalNetworkOrPath() {
+        val device = doc("id" to "one", "virtual" to remote.ip, "services" to JSONArray(listOf(
+            doc("name" to "Web", "protocol" to "tcp", "port" to 8443))))
+        val sample = remote.copy(status = "active", app = "example.files", destPort = 445, network = "mobile",
+            background = true, down = 512L)
+        val bypass = sample.copy(id = "raw", ip = sharedIp, destPort = 22, down = 4096L)
+        val other = work.copy(status = "active", down = 8192L)
+        val stale = sample.copy(id = "old", status = "closed", destPort = 80, down = 8192L)
+        val rows = listOf(other, bypass, stale, sample.copy(dns = true, down = 8192L))
+        assertEquals(TraceTarget(ip = remote.ip, port = 8443, background = null), device.previewTarget(rows))
+        assertEquals(TraceTarget(ip = remote.ip, port = 445, app = "example.files", background = true),
+            device.previewTarget(rows + sample))
+    }
+
     @Test fun skippedLocalPathsDistinguishAnUnreadableNameFromTheWrongNetwork() {
         val hidden = remote.copy(network = "wifi", status = "active")
         val different = hidden.copy(ssid = "Guest")

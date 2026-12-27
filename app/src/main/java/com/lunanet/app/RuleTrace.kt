@@ -11,7 +11,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class TraceTarget(val ip: String = "", val dnsName: String = "")
+internal data class TraceTarget(
+    val ip: String = "", val dnsName: String = "", val protocol: String = "tcp", val port: Int = 443,
+    val app: String = "", val background: Boolean? = false,
+)
+
+internal fun NetApplication.traceDecision(
+    cfg: Doc, profile: Doc, env: Doc, packet: Doc, scenario: FailureScenario = FailureScenario.empty,
+): Doc {
+    val links = cfg.simulationLinks()
+    val settings = doc("profile" to profile.withProtections(cfg), "env" to env,
+        "dir" to noBackupFilesDir.absolutePath, "connections" to links)
+    val conditions = packet.withTestState(deviceReadings.sample(), env, scenario.network.isNotEmpty())
+    return Native.request("trace", doc("settings" to settings, "packet" to conditions,
+        "simulation" to scenario.payload(), "links" to links))
+}
 
 internal fun Doc.ruleMatchSummary(): String {
     val count = optJSONArray("matches")?.length() ?: 0
@@ -56,9 +70,11 @@ internal fun Doc.tailTraceDetail(response: Doc): String {
 }
 
 @Composable
-internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () -> Unit, target: TraceTarget = TraceTarget()) {
+internal fun Trace(app: NetApplication, cfg: Doc, configured: Doc, env: Doc, close: () -> Unit, target: TraceTarget = TraceTarget()) {
+    val p = app.liveProfile(cfg, configured)
     var dnsTest by remember { mutableStateOf(target.dnsName.isNotEmpty()) }
-    var packet by remember { mutableStateOf(env.change("protocol" to "tcp", "port" to "443",
+    var packet by remember { mutableStateOf(doc("protocol" to target.protocol, "port" to target.port.toString(),
+        "app" to target.app, "background" to target.background,
         "followProtocol" to "tcp", "followPort" to "443",
         "ip" to target.ip, "domain" to target.dnsName)) }
     var scenario by remember(cfg, p) { mutableStateOf(FailureScenario.empty) }
@@ -98,9 +114,11 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
             Field("App package name", packet.text("app")) { field("app", it.trim()) }
             if (!dnsTest) Field("Port", packet.text("port")) { field("port", it) }
             Pick("Protocol", proto, ruleProtocols - "") { field(if (dnsTest) "dnsProtocol" else "protocol", it) }
-            Toggle("App in background", "", packet.optBoolean("background")) { field("background", it) }
-            StateTestFields(cfg, p, packet, scenario.down, network == "offline",
-                network != env.text("network") || ssid != env.text("ssid"), ::field)
+            Pick("App state", packet.text("background"),
+                mapOf("" to "Unknown", "false" to "Foreground", "true" to "Background")) {
+                packet = packet.change("background" to it.toBooleanStrictOrNull())
+            }
+            StateTestFields(cfg, p, packet, scenario.down, network == "offline", scenario.network.isNotEmpty(), ::field)
         }
         if (dnsTest) {
             val followProtocol = packet.text("followProtocol")
@@ -120,15 +138,16 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
         if (history) FailureHistory(app, cfg, p, scenario) { history = false }
         // Changing the sample or active network cancels this run and drops stale results and errors.
         key(packet, dnsTest, scenario, cfg, p, phase, env.optJSONArray("servers")?.toString(), env.text("handle"), env.text("network"), env.text("ssid"),
-            env.opt("metered"), env.opt("roaming"), env.optJSONArray("lanRoutes")?.toString()) {
+            env.opt("metered"), env.opt("roaming"), env.optJSONObject("trusted")?.toString(),
+            env.opt("offset"), env.optJSONArray("lanRoutes")?.toString()) {
             val invalidBattery = packet.invalidTestBattery()
             val invalidPort = dnsTest && (followPort !in 1..65535 || followPort == 53)
             if (invalidBattery) RuleWarning("Enter a battery level from 0 to 100%.")
             if (invalidPort) RuleWarning("For the connection after DNS, choose a port from 1 to 65535 other than DNS port 53.")
             val sample = packet.change("port" to (port.toIntOrNull() ?: -1), "protocol" to proto, "query" to dnsTest,
-                "network" to network, "ssid" to ssid, "followPort" to followPort.takeIf { dnsTest },
+                "network" to network, "ssid" to ssid, "offset" to env.opt("offset"), "followPort" to followPort.takeIf { dnsTest },
                 "followProtocol" to packet.text("followProtocol").takeIf { dnsTest },
-                "ip" to if (dnsTest) null else packet.text("ip"), "background" to packet.optBoolean("background"))
+                "ip" to if (dnsTest) null else packet.text("ip"))
             TraceRun(app, cfg, p, env, phase, sample, scenario,
                 enabled = !invalidBattery && !invalidPort && (!dnsTest || packet.text("domain").isNotBlank()))
         }
@@ -155,14 +174,7 @@ private fun TraceRun(
         scope.launch {
             try {
                 require(packet.getInt("port") in 1..65535)
-                result = withContext(Dispatchers.IO) {
-                    val links = cfg.simulationLinks()
-                    val settings = doc("profile" to profile.withProtections(cfg), "env" to env,
-                        "dir" to app.noBackupFilesDir.absolutePath, "connections" to links)
-                    val conditions = packet.withTestState(app.deviceReadings.sample(), env)
-                    Native.request("trace", doc("settings" to settings, "packet" to conditions,
-                        "simulation" to scenario.payload(), "links" to links))
-                }
+                result = withContext(Dispatchers.IO) { app.traceDecision(cfg, profile, env, packet, scenario) }
             } catch (e: InvalidSettings) {
                 error = e.message?.takeIf { it.startsWith("Couldn’t load protected") }
                     ?: "Check the address. Try a numeric IP such as 192.0.2.1."
@@ -247,6 +259,9 @@ private fun TraceResult(
                 Line("Device path", cfg.routeName(res.text("deviceRoute")))
                 if (res.text("devicePathReason").isNotEmpty()) Line("Path selection", res.text("devicePathReason"))
                 if (attempts.size > 1) Line("If unavailable", attempts.drop(1).joinToString(" → ") { cfg.routeName(it) })
+            }
+            if (!dnsTest && res.rows("devicePaths").isNotEmpty()) Disclosure("Access paths") {
+                DeviceTracePaths(cfg, res)
             }
         }
         if (scenario.checksOutcome) {

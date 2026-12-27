@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Unit) {
     val readWifi = cfg.optBoolean("readWifi")
+    var trusted by rememberMenuState(false)
     var permissions by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     val updates = remember(app, readWifi, revision) { app.networkDetails(readWifi) }
@@ -29,7 +30,11 @@ internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Uni
         if (info == null) LinearProgressIndicator() else NetworkSummary(info,
             permissions = { permissions = true },
             location = { app.openSettings(Settings.ACTION_LOCATION_SOURCE_SETTINGS) })
+        if (info?.type == LinkType.WIFI || cfg.rows(TRUSTED).isNotEmpty()) {
+            Panel { Line("Trusted networks", "Save current network or check a match", Icons.Outlined.Wifi, { trusted = true }) }
+        }
     }
+    if (trusted) TrustedNetworksSheet(app, cfg, { trusted = false })
     if (permissions) PermissionsSheet(app, cfg) { permissions = false }
 }
 

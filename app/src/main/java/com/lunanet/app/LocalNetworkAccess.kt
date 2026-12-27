@@ -62,7 +62,8 @@ internal fun ConnectionPermissions(app: NetApplication, cfg: Doc) {
     if (Build.VERSION.SDK_INT < 33) return
     val activity = LocalActivity.current ?: return
     val phase by app.phase.collectAsStateWithLifecycle()
-    val profile by app.appliedProfile.collectAsStateWithLifecycle()
+    val applied by app.appliedProfile.collectAsStateWithLifecycle()
+    val profile = applied?.let { app.liveProfile(cfg, it) }
     val localAccess = phase == Phase.ON && profile?.let {
         !it.optBoolean("noDirect") && (cfg.modeOf(it) == NetMode.FIREWALL || cfg.hasDeviceOn("lan"))
     } == true

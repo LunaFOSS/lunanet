@@ -58,7 +58,7 @@ internal fun SavedDevices(app: NetApplication, cfg: Doc, p: Doc, close: () -> Un
         val terms = term.vpnSearchTerms()
         if (term.isEmpty()) devices else devices.filter { device ->
             val fields = listOf(device.name, device.text("virtual"), device.text("hostname")) +
-                device.devicePaths().flatMap { listOf(it.text("ip"), it.deviceWifiLabel(), cfg.deviceRouteLabel(it)) } +
+                device.devicePaths().flatMap { listOf(it.text("ip"), it.deviceWifiLabel(cfg), cfg.deviceRouteLabel(it)) } +
                 device.rows("services").map { joinFields(it.name, it.serviceLabel()) }
             terms.all { word -> fields.any { it.contains(word, true) } }
         }
@@ -158,6 +158,7 @@ private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Do
 @Composable
 private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc) {
     val env = deviceEnvironment(app, cfg)
+    val profile = app.liveProfile(cfg, p)
     val phase by app.phase.collectAsStateWithLifecycle()
     val links by app.links.collectAsStateWithLifecycle()
     val paths = remember(device) { device.devicePaths() }
@@ -175,17 +176,20 @@ private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc)
         if (paths.size > 1) Caption("Use this ${if (name.isBlank()) "IP" else "hostname or IP"} in your apps for automatic switching.")
     }
     CurrentDeviceActivity(app, device, p)
+    if (phase == Phase.ON) {
+        SavedDevicePreview(app, cfg, profile, device, env, statuses)
+    }
     if (paths.size > 1) Section("Access paths")
     for ((index, path) in paths.withIndex()) {
         val route = path.text("route")
         val network = cfg.connection(route)
-        val link = if (phase == Phase.ON && route in p.activeIds) links.status(route) else null
+        val link = if (phase == Phase.ON && route in profile.activeIds) links.status(route) else null
         val check = statuses[route]
         val peer = check?.peer?.takeIf { link?.isReady() == true }
         val status = when {
             route != "lan" && network == null -> "The chosen network was removed. Edit this device to choose another."
-            route == "lan" && p.optBoolean("noDirect") -> "This profile blocks traffic outside the VPN."
-            route != "lan" && route !in p.activeIds -> "Off in ${p.name}. Turn on ${network?.name} in Network."
+            route == "lan" && profile.optBoolean("noDirect") -> "This profile blocks traffic outside the VPN."
+            route != "lan" && route !in profile.activeIds -> "Off in ${profile.name}. Turn on ${network?.name} in Network."
             phase == Phase.OFF -> "Luna Net is off"
             phase == Phase.STARTING -> "Starting…"
             phase == Phase.STOPPING -> "Stopping…"
@@ -203,11 +207,12 @@ private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc)
                 if (paths.size > 1) Section(pathPriority(index))
                 DetailField("Route", cfg.deviceRouteLabel(path))
                 DetailField("Device IP", path.text("ip"))
-                if (path.has("wifi") || path.optBoolean("anyWifi")) DetailField("Wi-Fi", path.deviceWifiLabel())
+                if (path.has("trustedNetwork")) DetailField("Trusted network", cfg.trustedReason(path.text("trustedNetwork"), env))
+                else if (path.has("wifi") || path.optBoolean("anyWifi")) DetailField("Wi-Fi", path.deviceWifiLabel())
                 DetailField("Status", status)
-                if (route == "lan" && !p.optBoolean("noDirect")) {
+                if (route == "lan" && !profile.optBoolean("noDirect")) {
                     LocalNetworkAccess(app)
-                    if (path.has("wifi")) WifiNameAccess(app, cfg, env)
+                    if (path.has("wifi") || path.has("trustedNetwork")) WifiNameAccess(app, cfg, env)
                 }
             }
             if (peer != null) Disclosure("Tailscale details", peer.text("Name")) { TailPeerDetails(peer) }
@@ -220,6 +225,7 @@ private fun DeviceService(
     app: NetApplication, cfg: Doc, p: Doc, device: Doc, service: Doc, createRule: () -> Unit, close: () -> Unit,
 ) {
     var edit by rememberMenuState(false)
+    var test by rememberMenuState(false)
     Sheet(service.name, close, titleAction = {
         CompactAction("Edit service", Icons.Outlined.Edit) { edit = true }
     }) {
@@ -229,11 +235,14 @@ private fun DeviceService(
             DetailField("Protocol", service.text("protocol").uppercase())
         }
         Panel {
+            Line("Test a new connection", service.serviceLabel(), Icons.Outlined.Science, { test = true })
+            HorizontalDivider()
             Line("Create a rule", joinFields(p.name, service.serviceLabel()), Icons.AutoMirrored.Outlined.Rule, createRule)
             HorizontalDivider()
             SavedServiceActivity(app, device, service, p)
         }
     }
+    if (test) Trace(app, cfg, p, deviceEnvironment(app, cfg), { test = false }, device.serviceTarget(service))
     if (edit) DeviceServiceEditor(app, cfg, p, device, service, onSaved = close) { edit = false }
 }
 

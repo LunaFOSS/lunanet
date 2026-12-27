@@ -15,6 +15,7 @@ private val dnsFailures = mapOf(
     "primary" to "All primary servers time out", "all" to "All servers time out",
 )
 private val networkChoices = (ruleNetworks - "") + ("offline" to "Offline")
+private val trustedChoices = mapOf("" to "Unavailable", "match" to "On this network", "away" to "Outside this network")
 private val expectations = mapOf(
     "" to "Show any result", "protected" to "Never go outside a VPN",
     "vpn" to "Use a VPN", "direct" to "Direct (no VPN)", "block" to "Block by policy",
@@ -29,15 +30,20 @@ internal data class FailureScenario(
     val network: String = "",
     val ssid: String = "",
     val expected: String = "",
+    val trusted: Map<String, String> = emptyMap(),
 ) {
     val active get() = this != empty
     val checksOutcome get() = expected.isNotBlank()
 
     fun payload() = doc("down" to JSONArray(down), "private" to JSONArray(privateRoutes),
-        "dns" to dns, "servers" to JSONArray(servers), "network" to network, "ssid" to ssid, "expected" to expected)
+        "dns" to dns, "servers" to JSONArray(servers), "network" to network, "ssid" to ssid, "expected" to expected,
+        "trusted" to if (trusted.isEmpty()) null else Doc(trusted))
 
     fun summary(cfg: Doc): String = buildList {
         if (network.isNotEmpty()) add(joinFields(networkChoices[network].orEmpty(), ssid))
+        if (trusted.size == 1) trusted.entries.single().let { (id, state) ->
+            add(if (state == "match") "On “${cfg.trustedName(id)}”" else "Outside “${cfg.trustedName(id)}”")
+        } else if (trusted.isNotEmpty()) add("${trusted.size} network checks")
         if (down.isNotEmpty()) add(if (down.size == 1) "${cfg.routeName(down.first())} off" else "${down.size} VPNs off")
         if (privateRoutes.isNotEmpty()) add("Private routes unavailable")
         if (dns.isNotEmpty()) add(dnsFailures.getValue(dns))
@@ -95,9 +101,25 @@ internal fun ScenarioChooser(
             }
             val default = if (env == null) "As recorded" else "Current network"
             Pick("Network", draft.network, mapOf("" to default) + networkChoices) {
-                draft = draft.copy(network = it, ssid = if (it == "wifi") draft.ssid else "")
+                draft = draft.copy(network = it, ssid = if (it == "wifi") draft.ssid else "",
+                    trusted = if (it == "wifi") draft.trusted else emptyMap())
             }
-            if (draft.network == "wifi") Field("Wi-Fi name", draft.ssid) { draft = draft.copy(ssid = it) }
+            if (draft.network == "wifi") {
+                Field("Wi-Fi name", draft.ssid) { draft = draft.copy(ssid = it) }
+                val networks = remember(cfg) { cfg.rows(TRUSTED) }
+                if (networks.isNotEmpty()) Disclosure("Trusted networks",
+                    if (draft.trusted.isEmpty()) "No readings" else "${draft.trusted.size} set") {
+                    Caption("Set the result of each network check separately from the simulated Wi-Fi name.")
+                    CaptureList {
+                        items(networks, key = { it.id }) { network ->
+                            Pick(network.name, draft.trusted[network.id].orEmpty(), trustedChoices) { reading ->
+                                val next = if (reading.isEmpty()) draft.trusted - network.id else draft.trusted + (network.id to reading)
+                                draft = draft.copy(trusted = next)
+                            }
+                        }
+                    }
+                }
+            }
         }
         Panel {
             RoutePick(cfg, "Expected result", draft.expected, expectations + active.associate { it.id to it.name }) {

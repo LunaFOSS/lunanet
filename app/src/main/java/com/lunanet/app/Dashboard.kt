@@ -99,20 +99,23 @@ internal fun Dashboard(
     val importing by app.importing.collectAsStateWithLifecycle()
     val applied by app.appliedProfile.collectAsStateWithLifecycle()
     val protections by app.appliedProtections.collectAsStateWithLifecycle()
+    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
     val fault by app.serviceFault.collectAsStateWithLifecycle()
-    val updating = phase == Phase.ON && (applied !== p || protections !== cfg.optJSONArray("protections"))
+    val updating = phase == Phase.ON && (applied !== p || protections !== cfg.optJSONArray("protections") ||
+        trusted !== cfg.optJSONArray(TRUSTED))
     val on = phase != Phase.OFF
     val working = phase == Phase.STOPPING || phase == Phase.STARTING || updating
-    val mode = cfg.modeOf(p)
-    val active = cfg.connections.filter { it.id in p.activeIds }
-    val vpn = cfg.connection(p.internet)
-    val primary = links.status(p.internet)
+    val live = app.liveProfile(cfg, p)
+    val mode = cfg.modeOf(live)
+    val active = cfg.connections.filter { it.id in live.activeIds }
+    val vpn = cfg.connection(live.internet)
+    val primary = links.status(live.internet)
     val needsLogin = active.firstOrNull { links.status(it.id)?.needsLogin() == true }
     val offline = phase == Phase.ON && env.text("network") == "offline"
     val missingExit = vpn?.isTail == true && primary?.optJSONObject("Tail")?.optBoolean("ExitReady") != true
     val noReply = links.any { it.text("State") in listOf("Retrying","Unconfirmed","NeedsMachineAuth","Stopped") }
     val ready = active.all { links.status(it.id)?.isReady() == true }
-    val warning = cfg.planWarning(p)
+    val warning = cfg.planWarning(live)
     val title = when {
         phase == Phase.OFF -> "Luna Net is off"
         phase == Phase.STOPPING -> "Stopping…"
@@ -124,7 +127,7 @@ internal fun Dashboard(
         noReply -> "Check connections"
         !ready -> "Connecting…"
         missingExit -> "Exit node unavailable"
-        mode == NetMode.TAILSCALE && p.internet == "block" -> "Private devices only"
+        mode == NetMode.TAILSCALE && live.internet == "block" -> "Private devices only"
         mode == NetMode.CUSTOM -> "Custom mode is on"
         warning != null -> "Check your settings"
         mode == NetMode.FIREWALL -> "Firewall is on"
@@ -142,7 +145,7 @@ internal fun Dashboard(
         needsLogin != null -> needsLogin.name
         missingExit -> "Check the exit node in Tailscale settings."
         noReply -> null
-        mode == NetMode.TAILSCALE && p.internet == "block" -> if (changing) "Internet blocked unless a rule allows it." else null
+        mode == NetMode.TAILSCALE && live.internet == "block" -> if (changing) "Internet blocked unless a rule allows it." else null
         warning != null -> warning
         mode == NetMode.FIREWALL -> "Regular internet · No VPN"
         mode == NetMode.TAILSCALE && changing -> "Internet access outside Tailscale"
@@ -155,7 +158,8 @@ internal fun Dashboard(
             StatusControl(title, if (on) "Stop Luna Net" else startLabel, if (on) Icons.Filled.Stop else startIcon, working,
                 if (on) phase != Phase.STOPPING else canStart, if (on) stop else start)
             if (detail != null) Caption(detail)
-            if (phase == Phase.ON && !updating && remember(cfg, p) { cfg.usesLocalNetwork(p) }) LocalNetworkAccess(app)
+            AutomationSummary(app, cfg, p)
+            if (phase == Phase.ON && !updating && remember(cfg, live) { cfg.usesLocalNetwork(live) }) LocalNetworkAccess(app)
             if (importing) Caption("Checking VPN files…")
             if (enrolling.isNotEmpty()) cfg.connection(enrolling)?.let { c ->
                 Line("Tailscale sign-in", if (links.status(c.id)?.needsLogin() == true) "Continue in your browser" else "Contacting Tailscale…",

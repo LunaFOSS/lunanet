@@ -48,7 +48,11 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     var warn by remember { mutableStateOf<String?>(null) }
     var stop by remember { mutableStateOf(false) }
     val env by app.environment.collectAsStateWithLifecycle()
-    val p = cfg.profile(env)
+    val applied by app.appliedProfile.collectAsStateWithLifecycle()
+    val p = remember(cfg, env, applied) {
+        applied?.takeIf { cfg.manualProfile == null && cfg.optBoolean("automatic") &&
+            cfg.has(AUTOMATIONS) && it in cfg.profiles } ?: cfg.profile(env)
+    }
     val planKey = remember(p) { p.routingChoices().toString() }
     var draft by retain(p.id, planKey, p.has("customPlan")) { mutableStateOf<ModeChoice?>(null) }
     var confirmMode by remember(p.id) { mutableStateOf<ModeRequest?>(null) }
@@ -138,7 +142,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
         }
     }
     fun requestStart() {
-        val warning = cfg.planWarning(p)
+        val warning = cfg.planWarning(cfg.startProfile(app.network()))
         if (warning != null) warn = warning else start()
     }
     fun commit(request: ModeRequest) {
@@ -150,7 +154,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
             if (!request.live && !app.serviceStarted) start()
         }, onError = { message -> applying = false; app.error.value = message }) { current ->
             val envNow = app.network()
-            if (request.live != app.serviceStarted || current.profile(envNow) !== request.profile ||
+            if (request.live != app.serviceStarted || app.currentProfile(current, envNow) !== request.profile ||
                 current.connections != request.config.connections) {
                 app.environment.value = envNow
                 throw InvalidSettings("Your connections changed. Review the mode and try again.")
@@ -176,7 +180,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
                 if (!app.serviceStarted) start()
             }
         }) { current ->
-            if (current.profile(app.network()) !== p || current.connections != cfg.connections)
+            if (app.currentProfile(current, app.network()) !== p || current.connections != cfg.connections)
                 throw InvalidSettings("Connections changed. Choose the server again.")
             current.chooseServer(p.id, server.id, keep)
         }
@@ -217,7 +221,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     fun toggle(c: Doc, enable: Boolean, confirmed: Boolean = false) {
         if (!enable && !confirmed && cfg.disconnectWarning(p, c, on) != null) disable = c
         else app.save { current ->
-            if (current.profile(app.network()) !== p || current.connections != cfg.connections)
+            if (app.currentProfile(current, app.network()) !== p || current.connections != cfg.connections)
                 throw InvalidSettings("Connections changed. Try again.")
             current.updateProfile(p.id) { profile -> profile.toggleLink(c.id, enable) }
         }

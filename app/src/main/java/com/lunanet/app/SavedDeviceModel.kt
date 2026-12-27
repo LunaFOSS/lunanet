@@ -6,7 +6,7 @@ import org.json.JSONArray
 
 internal const val MAX_DEVICE_PATHS = 8
 internal const val MAX_DEVICE_WIFI_NAMES = 32
-internal val devicePathFields = setOf("route", "ip", "wifi", "otherWifi", "anyWifi")
+internal val devicePathFields = setOf("route", "ip", "wifi", "otherWifi", "anyWifi", "trustedNetwork")
 
 private fun Doc.accessPath() = Doc().also { path ->
     for (field in devicePathFields) path.put(field, opt(field))
@@ -26,11 +26,12 @@ internal fun Doc.deviceWifiNames() = if (has("wifi")) listOf(text("wifi")) + val
 
 internal fun Doc.withDeviceWifiNames(names: List<String>) = change(
     "wifi" to names.firstOrNull(), "otherWifi" to if (names.size > 1) JSONArray(names.drop(1)) else null,
-    "anyWifi" to null,
+    "anyWifi" to null, "trustedNetwork" to null,
 )
 
-internal fun Doc.deviceWifiLabel() = when {
+internal fun Doc.deviceWifiLabel(cfg: Doc? = null) = when {
     text("route") != "lan" -> ""
+    has("trustedNetwork") -> cfg?.trustedName(text("trustedNetwork")) ?: "Trusted network"
     optBoolean("anyWifi") -> "Any Wi-Fi"
     !has("wifi") -> "Any local network"
     else -> deviceWifiNames().joinToString(", ") { "“$it”" }
@@ -38,6 +39,7 @@ internal fun Doc.deviceWifiLabel() = when {
 
 internal fun Doc.sameDevicePath(other: Doc) =
     text("route") == other.text("route") && deviceAddress(text("ip")) == deviceAddress(other.text("ip")) &&
+        text("trustedNetwork") == other.text("trustedNetwork") &&
         optBoolean("anyWifi") == other.optBoolean("anyWifi") && deviceWifiNames().toSet() == other.deviceWifiNames().toSet()
 
 internal fun Doc.deviceWifiIssue(multiplePaths: Boolean): String? {
@@ -46,8 +48,13 @@ internal fun Doc.deviceWifiIssue(multiplePaths: Boolean): String? {
         has("otherWifi") && (more == null || (0 until more.length()).any { more.opt(it) !is String }))
         return "Invalid Wi-Fi settings."
     if (text("route") != "lan") {
-        return if (has("wifi") || has("otherWifi") || optBoolean("anyWifi"))
+        return if (has("wifi") || has("otherWifi") || optBoolean("anyWifi") || has("trustedNetwork"))
             "Only a local network path can specify Wi-Fi." else null
+    }
+    if (has("trustedNetwork")) return when {
+        opt("trustedNetwork") !is String || text("trustedNetwork").isBlank() -> "Choose a trusted network."
+        has("wifi") || has("otherWifi") || has("anyWifi") -> "Choose only one Wi-Fi restriction."
+        else -> null
     }
     if (optBoolean("anyWifi")) return if (has("wifi") || has("otherWifi"))
         "Choose either specific networks or Any Wi-Fi." else null
@@ -176,6 +183,8 @@ internal fun Doc.deviceProblem(device: Doc, env: Doc? = null, links: List<Doc> =
         if (!routes.add(route)) return "Choose a different network for each path."
         path.deviceWifiIssue(paths.size > 1)?.let { return it }
         if (route == "lan") {
+            if (path.has("trustedNetwork") && rows(TRUSTED).none { it.id == path.text("trustedNetwork") })
+                return "This trusted network is missing. Choose another network."
             if (!address.localAddress()) return "Use a private LAN address for this path."
         } else if (connection(route) == null) return "Choose a saved VPN, Tailscale network or local network."
     }
@@ -260,6 +269,14 @@ private fun tailPathStatus(link: Doc?, ip: InetAddress): DevicePathStatus {
 private fun Doc.localPathIssue(env: Doc, ip: InetAddress): String? {
     val wifi = env.text("network") == "wifi"
     if (optBoolean("anyWifi") && !wifi) return "Waiting for Wi-Fi"
+    if (has("trustedNetwork")) {
+        if (!wifi) return "Waiting for Wi-Fi"
+        when (env.optJSONObject("trusted")?.text(text("trustedNetwork"))) {
+            "away" -> return "Outside the trusted network"
+            "match" -> Unit
+            else -> return "Can’t verify the trusted network"
+        }
+    }
     if (has("wifi")) {
         val ssid = env.text("ssid")
         if (wifi && (ssid.isBlank() || ssid == UNKNOWN_WIFI_NAME)) return "Wi-Fi name unavailable"

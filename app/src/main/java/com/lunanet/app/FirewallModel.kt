@@ -32,14 +32,16 @@ internal fun Doc.editFirewall(profile: Doc, edit: (Doc) -> Doc): Doc = updatePro
 
 // Only intentional constraints may cross from a request into a persistent decision.
 internal val firewallKeys = listOf("app", "domain", "ip", "company", "operator", "asn",
-    "network", "ssid", "protocol", "port", "exceptNetworkGroup") + SharedGroup.entries.map { it.field }
+    "network", "ssid", "protocol", "port", "exceptNetworkGroup", "trustedNetwork", "exceptTrustedNetwork") +
+    SharedGroup.entries.map { it.field }
 
 internal fun Doc.firewallScope() = Doc().also { scope ->
     for (key in firewallKeys) {
         val value = text(key).trim()
         if (value.isEmpty()) continue
-        if (key == "exceptNetworkGroup") {
-            if (optBoolean(key) && text("networkGroup").isNotEmpty()) scope.put(key, true)
+        if (key == "exceptNetworkGroup" || key == "exceptTrustedNetwork") {
+            val target = if (key == "exceptNetworkGroup") "networkGroup" else "trustedNetwork"
+            if (optBoolean(key) && text(target).isNotEmpty()) scope.put(key, true)
         } else if (key == "domain" || key == "ip") {
             val host = parseLookupTarget(value)
             if (host == null || host.reverse != (key == "ip")) throw InvalidSettings(
@@ -54,8 +56,42 @@ internal fun Doc.firewallScope() = Doc().also { scope ->
     if (!scope.hasFirewallTarget()) throw InvalidSettings("Choose an app, destination or network.")
 }
 
-private val accessTargets = firewallKeys - setOf("port", "protocol", "serviceGroup", "schedule", "exceptNetworkGroup")
+private val accessTargets = firewallKeys - setOf("port", "protocol", "serviceGroup", "schedule", "exceptNetworkGroup", "exceptTrustedNetwork")
 internal fun Doc.hasFirewallTarget() = accessTargets.any { text(it).isNotBlank() }
+
+// Use the readings captured with the request. Opening Luna can change
+// visibility of Wi-Fi information after the request was made.
+internal fun Doc.requestOnTrusted(id: String): Boolean? = when (optJSONObject("trusted")?.text(id)) {
+    "match" -> true.takeIf { text("network") == "wifi" }
+    "away" -> false
+    else -> null
+}
+
+internal fun Doc.requestOnGroup(group: Doc): Boolean? {
+    val names = group.values("ssids")
+    val ssid = text("ssid")
+    var unknown = names.isNotEmpty() && when (text("network")) {
+        "wifi" -> ssid.isEmpty() || ssid == UNKNOWN_WIFI_NAME
+        "mobile", "ethernet", "other" -> false
+        else -> true
+    }
+    if (text("network") == "wifi" && ssid in names) return true
+    for (id in group.values(TRUSTED)) when (requestOnTrusted(id)) {
+        true -> return true
+        null -> unknown = true
+        false -> Unit
+    }
+    return if (unknown) null else false
+}
+
+private fun Boolean.networkLabel(name: String) = if (this) "On “$name”" else "Outside “$name”"
+
+internal fun Doc.requestTrustedNetworks(cfg: Doc): Map<String, String> = buildMap {
+    for (network in cfg.rows(TRUSTED)) {
+        val on = requestOnTrusted(network.id) ?: continue
+        put(network.id, on.networkLabel(network.name))
+    }
+}
 
 // A remembered decision must cover the waiting request. Offer only the
 // applicable side of each Wi-Fi group, including on mobile data.
@@ -63,15 +99,7 @@ internal fun Doc.requestGroups(profile: Doc, kind: SharedGroup): Map<String, Str
     for (group in profile.rows(kind.collection)) {
         val name = when (kind) {
             SharedGroup.APPS -> if (text("app").ifEmpty { "?" } in group.packages()) group.name else continue
-            SharedGroup.NETWORKS -> when (text("network")) {
-                "wifi" -> when (text("ssid")) {
-                    "", UNKNOWN_WIFI_NAME -> continue
-                    in group.values("ssids") -> "On “${group.name}”"
-                    else -> "Outside “${group.name}”"
-                }
-                "mobile", "ethernet", "other" -> "Outside “${group.name}”"
-                else -> continue
-            }
+            SharedGroup.NETWORKS -> requestOnGroup(group)?.networkLabel(group.name) ?: continue
             SharedGroup.SERVICES -> if (serviceProblem(group) == null) group.name else continue
             else -> group.name
         }
@@ -100,8 +128,8 @@ internal fun Doc.firewallDestination(profile: Doc, companyName: String = text("c
         groupLabel(SharedGroup.DESTINATIONS, profile))
         .ifEmpty { "All destinations" }
 
-internal fun Doc.firewallConditions(profile: Doc): String = joinFields(
-    activityNetworkLabel(text("network")), text("ssid"), text("protocol").uppercase(),
+internal fun Doc.firewallConditions(profile: Doc, cfg: Doc?): String = joinFields(
+    activityNetworkLabel(text("network")), text("ssid"), trustedCondition(cfg), text("protocol").uppercase(),
     text("port").let { if (it.isBlank() || it == "0") "" else "Port $it" },
     sharedConditions(profile))
 

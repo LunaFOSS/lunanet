@@ -58,9 +58,7 @@ internal fun Context.wifiDetails(caps: NetworkCapabilities, namesAllowed: Boolea
         if (identity != null) {
             val name = identity.ssid?.removeSurrounding("\"")
             if (!name.isNullOrBlank() && name != UNKNOWN_WIFI_NAME) add("Network name" to name)
-            val bssid = identity.bssid
-            if (!bssid.isNullOrBlank() && bssid != "02:00:00:00:00:00" && bssid != "00:00:00:00:00:00")
-                add("BSSID" to bssid)
+            usableBssid(identity.bssid)?.let { add("BSSID" to it) }
         }
         val rssi = radio?.rssi?.takeIf { it in -126..-1 } ?: caps.signalStrength
         if (rssi in -126..-1) add("Signal" to "$rssi dBm")

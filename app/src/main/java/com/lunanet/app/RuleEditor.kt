@@ -175,7 +175,7 @@ private fun RuleConditions(
     SharedGroupPicker(app, p, SharedGroup.SERVICES, draft.text("serviceGroup")) { set("serviceGroup", it) }
     Pick("Network", draft.text("network"), ruleNetworks) { set("network", it) }
     Field("Wi-Fi name", draft.text("ssid")) { set("ssid", it) }
-    NetworkGroupField(app, p, draft, update)
+    NetworkGroupField(app, cfg, p, draft, update)
     if (draft.text("ssid").isNotBlank() && draft.text("network") !in listOf("", "wifi"))
         RuleWarning("This Wi-Fi name can’t match the selected network.")
     Pick("When the app is", draft.text("phase"), rulePhases) { set("phase", it) }
@@ -252,7 +252,7 @@ internal fun RuleEditorPage(
     val groupId = draft.text("destinationGroup")
     val showGroup = showAllTargets || initial.text("destinationGroup").isNotEmpty()
     val showOperator = showAllTargets || initial.hasOperatorScope()
-    val problem = draft.sharedReferenceProblem(p) ?: draft.stateConditionProblem() ?: draft.ruleProblem(allTraffic)
+    val problem = draft.sharedReferenceProblem(p, cfg) ?: draft.stateConditionProblem() ?: draft.ruleProblem(allTraffic)
     val labels = draft.appLabels()
     val autoName = remember(cfg, p, draft, labels) { draft.ruleName(cfg, labels, p) }
     val keyCount = ruleConditionFields.count { draft.text(it).isNotBlank() }
@@ -390,12 +390,13 @@ internal fun RuleEditorPage(
             if (!prominentScope && showAllTargets) {
                 DomainScopePicker(draft, ::set)
             }
+            val conditions = if (keyCount > 0) draft.ruleConditions(p, cfg).ifBlank { "$keyCount set" } else null
             val restrictions = listOfNotNull(
                 p.sharedGroup(SharedGroup.DESTINATIONS, groupId)?.name?.takeUnless { showGroup },
                 draft.operatorScope().takeIf { !showOperator && it.isNotEmpty() },
                 draft.countryScope().takeIf { !showCountries && it.isNotEmpty() },
                 if (!prominentScope && !showAllTargets && draft.hasDomainScope()) draft.domainScope() else null,
-                if (keyCount > 0) draft.ruleConditions(p, cfg).ifBlank { "$keyCount set" } else null,
+                conditions,
                 if (!showIPs && draft.text("ips").isNotBlank()) "IP addresses" else null,
                 if (!showSites && domainRule) "Website names" else null,
                 if (!showApps) draft.appTargets(labels, p).ifEmpty { null } else null,
@@ -451,6 +452,7 @@ internal fun RuleEditorPage(
             if (problem != null) Caption(problem)
             else Panel {
                 Text(cfg.rulePreview(draft, labels, p), style = MaterialTheme.typography.titleMedium)
+                if (conditions != null) Caption("Conditions · $conditions")
                 draft.ruleStopSummary().takeIf(String::isNotBlank)?.let { Caption(it) }
                 draft.dnsSummary(cfg).takeIf(String::isNotBlank)?.let { Caption(it) }
                 if (hasFailover && (!tailBackup || deviceRoutes.isNotEmpty())) Caption("If unavailable · ${backupChoices[backup] ?: "Block"}")

@@ -5,6 +5,7 @@
 | I want to… | Where to start |
 | --- | --- |
 | Switch servers, add a tailnet or use an exit node | [Network](#network) · [Tailscale exit nodes](#tailscale-exit-nodes) · [Profiles](#profiles) |
+| Change settings when I move networks or open an app | [Trusted networks](#trusted-networks) · [Automations](#automations) |
 | Route traffic or restrict access | [Rules](#rules) · [Interactive firewall](#interactive-firewall) · [Groups and schedules](#groups-and-schedules) · [Preview a change](#preview-a-rule-change) |
 | Control website lookups and filtering | [DNS and filters](#dns-and-filters) · [Website rules](#website-rules) · [Domain categories](#domain-categories-and-companies) |
 | Investigate traffic or get notified | [Activity](#activity) · [Bookmarks and investigations](#bookmarks-and-investigations) · [Network reports](#network-reports) · [Saved views and alerts](#saved-views-and-alerts) |
@@ -65,6 +66,17 @@ To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the de
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
 - **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
 
+### Trusted networks
+
+Save a network once to use it across profiles, rules, firewall decisions and local device paths. If you have an **Unrecognized Wi-Fi** automation, changes to this list affect when it runs.
+
+1. Enable [Wi-Fi name access](#android-permissions). Open **Settings → Trusted networks** or **Tools → Current network → Trusted networks**. Choose **Save current network** or **Add manually**.
+2. Give it a label such as *Home*. Enter at least one exact, case-sensitive **Wi-Fi name**. Review the optional **Access point ID (BSSID)**, **Gateway** and **Local subnet** checks. Saving the current network can fill these in for you.
+3. Use **Add another** for alternatives. For example, if you roam between two access points, add both IDs. One value in **each** section you use must match. For networks with different combinations of names and gateways, save separate entries to keep the pairs together.
+4. Tap **Save network**. Open the entry to see which checks match and where you use it. Editing the checks affects all listed uses.
+
+These details can be copied. [Check the limits](PROTECTIONS.md#trusted-networks) before granting access to a sensitive service.
+
 ### Saved devices and services
 
 Use **Network → Saved devices → Add device** to give a private server its own address on this phone. For a Tailscale peer you can also open its entry under **Devices** and tap **Save device**.
@@ -76,6 +88,7 @@ Use **Network → Saved devices → Add device** to give a private server its ow
 
 **One file server at home and away.** Open its Tailscale peer and tap **Save device**, or edit an existing saved device. Select **Prefer home Wi-Fi** and enter the server’s local IP. Under **Use local IP on**, choose which networks can reach the server outside the VPN.
 
+- **Trusted network** requires a [saved network](#trusted-networks) to match. For example, save *Home* with both a Wi-Fi name and an access point ID to require both before trying the local address.
 - **Selected Wi-Fi networks** is the default with a backup. Choose **Use current Wi-Fi** or type an exact name. **Add Wi-Fi name** lets several networks share the same local IP. Follow [Wi-Fi name access](#android-permissions) to keep names available while using other apps. Luna skips this path if the name is hidden or doesn’t match.
 - **Any Wi-Fi** lets Luna try the address on any Wi-Fi with a local route to it, even with Wi-Fi name access off. **Another network may have a different server at the same IP.** Apps could send it data or sign-in details. For file shares, prefer selected networks.
 - **Any local network** is available for devices with only a local path. It also allows other connections with a matching local route, such as Ethernet.
@@ -89,6 +102,10 @@ Save the device and use its virtual IP or saved hostname, such as `files.home`, 
 Two different servers can also share a private IP such as `192.168.1.42`. Save them as separate devices on their respective networks and assign distinct virtual addresses. A connection to the original IP or a peer’s usual MagicDNS name still follows ordinary routing rules.
 
 Open the saved device or its Tailscale peer to see **Active now**. Tap a path and open a connection to see why Luna chose that route when it started. **Access paths** shows current availability, which can change during a transfer. The peer’s Tailscale link can be idle while the local path carries traffic. For retained activity, open the saved device and check **Traffic by path**, **Traffic by service**, **Observed responses** or **Device report**. In **Activity**, use **Device path** to filter or group the records. Luna sends no availability probes.
+
+While Luna Net is running, expand **New connection** on the saved device. Compare the first path Luna would try with **Active now**. A transfer opened on Tailscale can stay there even after local access becomes available. Check the reason beside each skipped path and open **Test another connection** to change the app, service or network. This preview sends no requests to the server.
+
+The example uses the app, protocol, port and recorded app state of the open virtual connection with the most traffic. With no such connection, Luna uses your first saved service or TCP port 443 with the app unidentified. You can also open a saved service and choose **Test a new connection**. A real connection can fail or use a backup even when the first path meets all checks.
 
 For a Tailscale peer, **Direct over Tailscale** means the two peers are communicating through Tailscale without a relay. Luna shows the relay when available. **Last TCP connect** measures how long a recent successful connection to the peer’s own address took to open. It expires after two minutes or a network change. Connections through a subnet router or exit node do not measure the peer itself.
 
@@ -107,6 +124,27 @@ Choose **None** and save to clear an exit. A missing exit stays selected until y
 Tap the profile name on Home, Network, Rules or Tools to switch. **New profile** copies the current configuration without its triggers. Turn off **Copy** for a blank profile that blocks unmatched traffic. Profiles share the VPN library and sign-ins. Each has its own enabled clients, defaults, rules, DNS and lists.
 
 Under **Manage profiles**, combine network type, Wi-Fi name, time and foreground app. The first matching profile wins. The selected profile is the fallback. Picking a profile manually pauses automation until you choose **Resume automatic switching**.
+
+For a home profile, edit it and open **When to switch automatically → Trusted network**. Choose *Home*, save and enable **Switch automatically**. Choose a profile suitable for unfamiliar networks under **When nothing matches**. If Luna cannot verify *Home*, the home trigger won’t activate.
+
+### Automations
+
+Open **Settings → Profiles and automation → Automations → Add automation**. Give it a name, choose **When** and **Then**, and save. Enable **Switch automatically** to run automations and profile conditions while Luna Net is running.
+
+| Goal | When | Then |
+| --- | --- | --- |
+| Use the home profile | Choose *Home* under **Trusted network** | **Switch profile** to the home profile |
+| Reach home while away | Choose *Home* and enable **Outside this network** with **Any connection** | **Turn on a VPN or Tailscale** and select the tailnet |
+| Use a specific VPN while streaming | Choose the player under **While an app is open** | **Use VPN as default** and choose a server. Under **Timing and priority**, set **Restore after closing app** to five minutes |
+| Tighten the firewall on unfamiliar Wi-Fi | **Unrecognized Wi-Fi** | Switch to a stricter profile or enable a block rule in a particular profile |
+
+All selected conditions must match. Combine an app, network, time window, screen or lock state, power, metering and roaming. App conditions need **App state access**. **Outside this network** requires a known mismatch. **Unrecognized Wi-Fi** also covers Wi-Fi where Luna cannot verify any saved network, including when Android hides a reading. Use a restrictive action for that case.
+
+- **Priority** starts at 1. The first eligible profile action wins. Otherwise Luna checks profile conditions in order, then uses **When nothing matches**. Actions for that profile and actions for any profile can run together. When actions disagree about a rule, connection or default, the higher one wins.
+- **Turn on** makes a connection available for routing. **Use VPN as default** also changes where unmatched traffic goes. For just one app, create a routing rule for that app and automate turning on its VPN. Turning off a connection leaves its configured fallback or block policy in effect. **Mute Activity notifications** keeps matches visible in Luna.
+- **Start after** requires a continuous match. Reopening the app during a closing delay cancels the countdown. Other conditions must still match. **Maximum time active** starts when the action wins and prevents it from running again until its conditions reset.
+- **Pause automation** or pick a profile manually to use saved settings. Choose **Resume automation** to start checking again. Network and Rules show which switches an action controls. Pause automation to edit those switches. Temporary actions leave the saved profile intact. Global protections apply throughout.
+- **Automation history** shows the last 150 decision changes, including missing readings and priority conflicts. Clear it at any time. Stopping Luna Net clears it and all timers.
 
 ## Rules
 
@@ -138,6 +176,7 @@ For example, use these rules in order to give Firefox a private exception and re
 - Tap **ⓘ** next to a field for syntax. `192.168.0.0/16` matches addresses beginning with `192.168.`. `local` covers private and link-local addresses. `example.org` includes its subdomains, `*.example.org` matches just the subdomains, and `=nas` matches only the exact name. `?` matches an unidentified app.
 - **Add rule → Block by country** matches any selected country. For routing, use **Choose a connection → Destination countries**. Countries narrow the other targets, even with **Any list (OR)**. The match uses the public destination IP. Private addresses and DNS lookups are excluded. **Unknown country** matches public IPs without a country in the offline file.
 - Combine network, Wi-Fi name, time, app activity, ports and protocols with [shared groups and schedules](#groups-and-schedules) and [device or VPN conditions](PROTECTIONS.md#device-and-connection-conditions). All selected conditions must match. A rule can also expire.
+- Under **Conditions → Trusted network**, choose a [saved network](#trusted-networks) and **On this network** or **Outside this network**. Outside includes mobile data and Ethernet. If the result is unknown and the rest of the rule matches, Luna blocks the request.
 - **Tools → Test a rule** calculates the decision without sending traffic. Inspect matching rules, stops, lists, route candidates and the effect of a failed connection. Open an event in **Activity** and tap **Rules** to see its matches and why processing stopped. **Routing and firewall** shows the connection attempts. For very large sets of matches, history keeps about 64 KiB of rule labels per event along with the total count and deciding rule. The simulator lists all matches.
 
 ### Local DNS answers
@@ -184,6 +223,8 @@ All matching protections must allow the route. Priority, stop conditions, approv
 3. Optionally choose an **Expected result**. **Never go outside a VPN** allows traffic to stop. **Use a VPN** requires an available tunnel. **Block by policy** requires an explicit denial. Tap **Apply to test**, then **Run test**.
 4. Review the route, remaining backups, DNS attempts and any protection that restricted the choice. **Compare with History** tests the scenario against other events. The app never sends those requests again.
 
+For a simulated Wi-Fi connection, expand **Trusted networks** to set each result to **On this network**, **Outside this network** or **Unavailable**. Typing a Wi-Fi name alone leaves the checks unavailable.
+
 The same controls are available in rule and configuration previews. Only the second side of a comparison gets the simulated failures. The chosen profile stays fixed. A simulation models configured paths using available evidence. It cannot verify reachability, predict a remote response or reconstruct a missing network map. Use **Reset simulation** to clear the test conditions.
 
 ### Interactive firewall
@@ -200,6 +241,7 @@ Open the notification or tap the shield with a count to review waiting requests.
 
 - **Allow once** or **Block once** answers the current request and matching retries already waiting. Approving a DNS lookup once can cover one matching connection from the same app within 15 seconds.
 - **Always allow**, **Always block** and **Temporary decision** open a review. The starting scope is the app and exact website, or the IP when no name is available. Pick a group to cover several apps or add a schedule to limit the hours. All selected fields must match. For example, restricting an approval to a TCP port excludes a separate UDP DNS lookup. A network operator can serve many unrelated sites.
+- **Trusted network** narrows a decision to requests on or outside a saved network. The review offers only choices that match the waiting request.
 - **Saved decisions** lets you search, add, edit and remove decisions. A block takes priority over an approval. **Temporary decisions** last 5 minutes to 24 hours and can be ended early. These expire when Luna stops or the active profile or network changes. See [approval limits](PROTECTIONS.md#interactive-approvals).
 
 ### Learn an allowlist
@@ -218,7 +260,7 @@ Go to **Rules → Firewall → Groups and schedules** or create a group while ed
 - **App groups** let several rules share one list of apps. A rule or firewall watch can also include individual apps alongside the group. A saved decision can target one app or a group.
 - **Destination groups** match any listed website or IP range. See [destination groups and network operators](#destination-groups-and-network-operators).
 - **Service groups** pair each protocol with its own ports. A group with TCP 443 and UDP 53 matches either pair. It leaves UDP 443 alone. Separate port and protocol conditions narrow the match further.
-- **Wi-Fi groups** match exact, case-sensitive names. **Outside these Wi-Fi networks** includes mobile data and other Wi-Fi. Two unrelated networks can share a name. Enable Wi-Fi name access in Settings so Luna can tell which name is in use.
+- **Wi-Fi groups** match any listed exact, case-sensitive Wi-Fi name or [trusted network](#trusted-networks). Adding a plain name alongside a trusted network lets that name match on its own, even if the access point differs. **Outside these Wi-Fi networks** requires every member to be ruled out.
 - **Schedules** match any of their time windows in local time. Leave the hours blank for a whole day. A Friday window of `22:00-06:00` starts on Friday at 22:00 and ends on Saturday at 06:00. The end minute is excluded.
 
 For example, select a *Streaming* app group, choose a VPN, then open **Conditions** and choose **Outside these Wi-Fi networks** for a *Home* Wi-Fi group. Add **Device and connection → Network cost → Metered** to limit the rule to metered networks away from home. Use **Tools → Test a rule** to try different conditions.
@@ -285,7 +327,7 @@ If two accounts claim the same destination, choose **Create exception** on the i
 
 If the server has separate local and Tailscale IPs, use [saved device paths](#saved-devices-and-services). If a Tailscale subnet router advertises the same IP you use at home, choose **Regular internet · no VPN** or **Local network only**, then a Tailscale backup under **If that fails**. Pick a named network or **Auto-match a Tailscale network**. Automatic matching requires exactly one connected tailnet advertising the device or subnet. These backups work independently of **Automatic Tailscale routing**.
 
-When only Tailscale has a route to that private address, Luna Net skips the direct attempt. With a matching local route or unknown route information, Luna Net tries direct first. A failed TCP connection or a two-second timeout can trigger the backup. Unanswered UDP packets are never replayed. To avoid reaching a different device at the same address on another Wi-Fi network, restrict the direct rule to your home Wi-Fi name.
+When only Tailscale has a route to that private address, Luna Net skips the direct attempt. With a matching local route or unknown route information, Luna Net tries direct first. A failed TCP connection or a two-second timeout can trigger the backup. Unanswered UDP packets are never replayed. To reduce the risk of reaching a different device at the same address, restrict the direct rule to a [trusted network](#trusted-networks) with access point checks.
 
 For WireGuard provider and group routes, recent handshakes and observed TCP connection times guide selection. TCP can try another candidate if dialing fails. Established sessions do not migrate. Luna Net sends no background latency probes.
 
@@ -537,13 +579,15 @@ Open **Settings → Configuration history** to save a working setup before exper
 4. Use **Preview traffic** to evaluate both setups against retained History. You can choose profiles, change the time period, [simulate failures](#simulate-failures) and inspect the events behind each count. Both versions use your current global protections. Incomplete observations, including unfamiliar Tailscale routes, can give an **Unknown** result.
 5. Choose **Restore setup** to review the whole network, or open a profile, rule or shared group and choose its restore action. If you added an item after saving the snapshot, the corresponding action removes it. The review shows the actual changes, dependencies and any warnings. You can preview traffic again for just this selection. Choose **Apply changes**, then **Restore** to confirm.
 
+A full snapshot includes trusted networks and automations. Restoring a single profile or rule leaves the current trusted network checks and automations in place. Traffic previews evaluate the chosen profiles without replaying app launches or automation timers.
+
 For example, if a new rule broke a service, open the older snapshot, tap the rule and choose **Restore rule**. This also restores its priority relative to the other rules where possible. Your other edits stay in place. A missing VPN or required group can prevent a partial restore. Restore the dependency first or review the entire setup.
 
 ### Undo and retention
 
 **Undo last restore** opens the setup saved immediately before the last restore. Review it like any other snapshot. A full restore also replaces any edits made since that point. Each successful restore replaces the previous undo copy, even when automatic saving is off. Use the bookmark icon on an automatic or undo copy to keep it under a permanent name.
 
-**Automatic snapshots** is off by default. Turn on **Save before changes** and choose how many copies to keep, from 1 to 100. Changes to profiles, VPNs, DNS, firewall policies, list contents and shared groups can create copies. Opening a VPN, changing a favorite, observing an app or editing the appearance alone does not. Turning the option off keeps the existing copies. Use the trash icon beside an entry or **Manage storage** to remove snapshots without changing the active setup.
+**Automatic snapshots** is off by default. Turn on **Save before changes** and choose how many copies to keep, from 1 to 100. Changes to profiles, trusted networks, automations, VPNs, DNS, firewall policies, list contents and shared groups can create copies. Opening a VPN, changing a favorite, observing an app or editing the appearance alone does not. Turning the option off keeps the existing copies. Use the trash icon beside an entry or **Manage storage** to remove snapshots without changing the active setup.
 
 Snapshots are encrypted locally. They include WireGuard private keys and filter lists. **Removing a VPN leaves its saved copies intact.** Snapshots exclude Tailscale sign-ins, device permissions, app lock, traffic history, bookmarks, saved Activity views and ongoing observation windows. If a restored profile removes a group used by a saved view, the view keeps its current apps as a fixed selection. Undo does not relink it.
 
@@ -558,6 +602,8 @@ In **Settings → Permissions and app lock**, turn on **Require screen lock** to
 Switching apps keeps your place, including when you need to unlock Luna Net on return. If Android has ended the process, restoring the task brings back only the main tabs you visited. Searches, drafts and open records stay in memory.
 
 Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, saved devices, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+
+A selection includes the trusted networks it needs. The full network setup includes automations. An **Unrecognized Wi-Fi** action depends on every trusted network, so the full export includes them all. Imports merge trusted networks. Review the resulting list if you use that action. A conflicting name or different checks for the same identity stop the import.
 
 A saved device includes its services, ordered paths, Wi-Fi name restrictions and associated VPN configurations when available. Review the selection before export. Importing an identical device preserves its original network bindings. A conflicting device name, hostname, virtual address or retired address stops the import. Replacing the network setup or restoring a configuration snapshot keeps the phone’s saved devices. If their original network is removed, edit the devices to choose a new route.
 

@@ -32,13 +32,16 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 	}
 	if d.device != nil && !p.Query {
 		switch d.Reason {
-		case "Device route unavailable", "Virtual address conflict", "Device Wi-Fi unavailable":
+		case "Device route unavailable", "Virtual address conflict", "Device Wi-Fi unavailable", trustedUnknown, trustedAway:
 			info["devicePath"] = d.Reason
 		default:
 			if d.Route != "block" {
 				info["devicePath"] = "available"
 			}
 		}
+	}
+	if readings := r.conf.Profile.trustedReadings(p.Trusted); len(readings) != 0 {
+		info["trustedReadings"] = readings
 	}
 	p.noteState(info)
 	if sample := r.lastTunnels.Load(); len(p.TunnelStates) > 0 && sample != nil {

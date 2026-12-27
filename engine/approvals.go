@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -113,7 +114,8 @@ func (old settings) keepTemporary(next settings) bool {
 	a, b := &old.Profile, &next.Profile
 	c, d := &a.Interactive, &b.Interactive
 	return a.ID != "" && a.ID == b.ID && old.Env.Handle == next.Env.Handle && old.Env.Network == next.Env.Network &&
-		old.Env.SSID == next.Env.SSID && c.Mode == d.Mode && slices.Equal(c.Apps, d.Apps) &&
+		old.Env.SSID == next.Env.SSID && maps.Equal(old.Env.Trusted, next.Env.Trusted) &&
+		maps.Equal(a.shared.trusted, b.shared.trusted) && c.Mode == d.Mode && slices.Equal(c.Apps, d.Apps) &&
 		c.AppGroup == d.AppGroup && slices.Equal(c.Watches, d.Watches) &&
 		reflect.DeepEqual(a.Protections, b.Protections) &&
 		reflect.DeepEqual(a.Devices, b.Devices) && slices.Equal(a.RetiredVirtual, b.RetiredVirtual) &&
@@ -124,7 +126,7 @@ func (old settings) keepTemporary(next settings) bool {
 			return x.ID == y.ID && slices.Equal(x.Services, y.Services)
 		}) &&
 		slices.EqualFunc(a.NetworkGroups, b.NetworkGroups, func(x, y networkGroup) bool {
-			return x.ID == y.ID && slices.Equal(x.SSIDs, y.SSIDs)
+			return x.ID == y.ID && slices.Equal(x.SSIDs, y.SSIDs) && slices.Equal(x.TrustedNetworks, y.TrustedNetworks)
 		}) &&
 		slices.EqualFunc(a.Schedules, b.Schedules, func(x, y schedule) bool {
 			return x.ID == y.ID && reflect.DeepEqual(x.Windows, y.Windows)

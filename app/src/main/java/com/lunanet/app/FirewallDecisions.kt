@@ -33,14 +33,14 @@ internal fun SavedDecisions(app: NetApplication, cfg: Doc, profile: Doc, close: 
         grants.flatMap { it.groupApps(profile) + it.text("app") }.filter { it.isNotBlank() && it != "?" }.toSet()
     }
     val names = rememberAppNames(packages)
-    val visible = remember(search, grants, names, companies, profile) {
+    val visible = remember(search, grants, names, companies, profile, cfg) {
         val term = search.trim()
         if (term.isBlank()) grants else grants.filter { grant ->
             firewallKeys.any { grant.text(it).contains(term, true) } ||
                 names[grant.text("app")]?.contains(term, true) == true ||
                 grant.groupApps(profile).any { it.contains(term, true) || names[it]?.contains(term, true) == true } ||
                 grant.groupLabel(SharedGroup.APPS, profile).contains(term, true) ||
-                grant.sharedConditions(profile).contains(term, true) ||
+                grant.firewallConditions(profile, cfg).contains(term, true) ||
                 grant.firewallDestination(profile, companies[grant.text("company")].orEmpty()).contains(term, true) ||
                 grant.text("action").contains(term, true)
         }
@@ -60,7 +60,7 @@ internal fun SavedDecisions(app: NetApplication, cfg: Doc, profile: Doc, close: 
                 val pkg = grant.text("app")
                 val company = companies[grant.text("company")] ?: grant.text("company")
                 Line(joinFields(actions[grant.text("action")].orEmpty(), names[pkg] ?: grant.firewallApps(profile)),
-                    grant.firewallDestination(profile, company), description = grant.firewallConditions(profile),
+                    grant.firewallDestination(profile, company), description = grant.firewallConditions(profile, cfg),
                     leading = { if (grant.text("appGroup").isNotEmpty()) Icon(Icons.Outlined.Apps, null) else AppIcon(pkg) },
                     onClick = { editing = grant })
             }
@@ -108,14 +108,14 @@ internal fun DecisionEditor(app: NetApplication, cfg: Doc, profile: Doc, origina
             }
         }
         Panel {
-            Disclosure("Network, port and time", draft.firewallConditions(profile)) {
+            Disclosure("Network, port and time", draft.firewallConditions(profile, cfg)) {
                 Pick("Network", draft.text("network"), ruleNetworks) {
                     set("network", it)
                     if (it != "wifi") set("ssid", "")
                 }
                 if (draft.text("network") == "wifi" || draft.has("ssid"))
                     Field("Wi-Fi name", draft.text("ssid")) { set("ssid", it) }
-                NetworkGroupField(app, profile, draft) { draft = it }
+                NetworkGroupField(app, cfg, profile, draft) { draft = it }
                 Pick("Protocol", draft.text("protocol"), ruleProtocols) { set("protocol", it) }
                 Field("Port", draft.text("port")) { set("port", it) }
                 SharedGroupPicker(app, profile, SharedGroup.SERVICES, draft.text("serviceGroup")) { set("serviceGroup", it) }
@@ -125,9 +125,9 @@ internal fun DecisionEditor(app: NetApplication, cfg: Doc, profile: Doc, origina
         val snapshot = draft
         if (snapshot.hasFirewallTarget()) {
             Caption("All selected conditions must match.")
-            DecisionPreview(profile, snapshot, actions.getValue(action), "Always", companies[snapshot.text("company")].orEmpty())
+            DecisionPreview(cfg, profile, snapshot, actions.getValue(action), "Always", companies[snapshot.text("company")].orEmpty())
         } else Caption("Choose an app, destination or network.")
-        val issue = snapshot.sharedReferenceProblem(profile)
+        val issue = snapshot.sharedReferenceProblem(profile, cfg)
         if (issue != null) RuleWarning(issue)
         FirewallSave(app, cfg, profile, close, snapshot.hasFirewallTarget() && issue == null, "Save decision") {
             if (saved && it.rows("grants").find { g -> g.id == original.id } !== original)
@@ -149,7 +149,7 @@ internal fun DecisionEditor(app: NetApplication, cfg: Doc, profile: Doc, origina
 }
 
 @Composable
-internal fun TemporaryDecisions(app: NetApplication, profile: Doc, rows: List<Doc>, close: () -> Unit) {
+internal fun TemporaryDecisions(app: NetApplication, cfg: Doc, profile: Doc, rows: List<Doc>, close: () -> Unit) {
     var ending by remember { mutableStateOf("") }
     val companies = rememberCompanies()
     SheetFrame("Temporary decisions", close) {
@@ -162,7 +162,7 @@ internal fun TemporaryDecisions(app: NetApplication, profile: Doc, rows: List<Do
                 val title = joinFields(actions[row.text("action")].orEmpty(), grant.firewallApps(profile))
                 Line(title, grant.firewallDestination(profile, company),
                     leading = { if (grant.text("appGroup").isNotEmpty()) Icon(Icons.Outlined.Apps, null) else AppIcon(pkg) },
-                    description = joinFields(grant.firewallConditions(profile), "Until ${learningTime(row.optLong("expires"))}"),
+                    description = joinFields(grant.firewallConditions(profile, cfg), "Until ${learningTime(row.optLong("expires"))}"),
                     action = { CompactAction("End decision", Icons.Outlined.TimerOff) { ending = row.id } })
             }
         }

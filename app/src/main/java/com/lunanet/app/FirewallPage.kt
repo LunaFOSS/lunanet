@@ -97,7 +97,7 @@ internal fun FirewallPage(app: NetApplication, cfg: Doc, profile: Doc) {
         "inbox" -> FirewallInbox(app, cfg, profile, "", close)
         "learn" -> FirewallLearning(app, profile, close)
         "decisions" -> SavedDecisions(app, cfg, profile, close)
-        "temporary" -> TemporaryDecisions(app, profile, queue.temporary, close)
+        "temporary" -> TemporaryDecisions(app, cfg, profile, queue.temporary, close)
     }
     groups?.let { SharedGroupList(app, profile, it, { groups = null }) }
 }

@@ -31,13 +31,17 @@ private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
     if (file.links.isNotEmpty()) put("VPNs and Tailscale", file.links.map {
         SettingItem(it.id, it.name, listOf(it.infoLine(), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
     })
+    if (file.trusted.isNotEmpty()) put("Trusted networks", file.trusted.map { entry ->
+        val checks = trustFields.filterKeys { entry.values(it).isNotEmpty() }.values
+        SettingItem(entry.id, entry.name, checks.joinToString())
+    })
     if (file.devices.isNotEmpty()) put("Saved devices", file.devices.map { device ->
         val count = device.rows("services").size
         val label = joinFields(device.text("hostname"), device.text("virtual"),
             when (count) { 0 -> ""; 1 -> "1 service"; else -> "$count services" },
             if (device.id in keptDevices) "Already saved · Keeps original paths" else "")
         val paths = device.devicePaths().joinToString("\n") { path ->
-            joinFields(path.text("ip"), file.data.deviceRouteLabel(path), path.deviceWifiLabel())
+            joinFields(path.text("ip"), file.data.deviceRouteLabel(path), path.deviceWifiLabel(file.data))
         }
         SettingItem(device.id, device.name, "$label\n$paths")
     })
@@ -86,12 +90,17 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
             }
         }
         if (review.error.isNotBlank()) item { RuleWarning(review.error) }
+        if (file.complete(selected) && file.data.rows(AUTOMATIONS).isNotEmpty()) item {
+            Caption(if (!review.importing) "Includes automations with the full network setup."
+                else if (review.replace) "Restores automations. Review actions and priority before starting Luna Net."
+                else "Choose Replace network setup to restore automations.")
+        }
         if (review.importing && file.protections.any { it.id in selected })
             item { Caption("Imported protections apply across all profiles. Your existing protections stay in effect.") }
         if (review.importing && file.devices.any { it.id in selected }) {
             item { Caption("Imported devices and services apply across all profiles. Conflicting addresses or hostnames stop the import.") }
             if (!review.current.optBoolean("readWifi") && file.devices.any { device ->
-                    device.id in selected && device.devicePaths().any { it.has("wifi") }
+                    device.id in selected && device.devicePaths().any { it.has("wifi") || it.has("trustedNetwork") }
                 }) item { Caption("Paths tied to a Wi-Fi name stay off until you enable Wi-Fi name access in Settings.") }
             if (file.devices.any { device ->
                     device.id in selected && device.id !in review.keptDevices && device.devicePaths().any { it.optBoolean("anyWifi") }
@@ -118,7 +127,7 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
                 Panel {
                     Line(title, when (title) {
                         "Profiles" -> "$count of ${rows.size} · Rules and filter lists"
-                        "VPNs and Tailscale", "Saved devices" -> {
+                        "VPNs and Tailscale", "Saved devices", "Trusted networks" -> {
                             val needed = rows.count { it.id in required }
                             "$count of ${rows.size}" + if (needed == 0) "" else " · $needed required"
                         }

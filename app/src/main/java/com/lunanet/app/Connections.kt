@@ -78,7 +78,9 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     var rename by remember { mutableStateOf("") }
     var manage by retain(p, cfg) { mutableStateOf("") }
     val available = phase != Phase.STOPPING && phase != Phase.STARTING
-    val ids = remember(p) { p.activeIds.toSet() }
+    val live = app.liveProfile(cfg, p)
+    val controls = app.automationControls(p)
+    val ids = remember(live) { live.activeIds.toSet() }
     val first = p.awaitingMode()
     val library = rememberLazyListState()
     val list = if (filters.searching) rememberLazyListState() else library
@@ -88,7 +90,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     BackHandler(enabled = filters.searching || filter != ServerFilter.ALL) {
         if (filters.searching) filters.closeSearch() else filters.filter = ServerFilter.ALL
     }
-    val ordered = remember(cfg, p, query, filter, exits) {
+    val ordered = remember(cfg, live, query, filter, exits) {
         val terms = query.vpnSearchTerms()
         connections.filter { c ->
             when (filter) {
@@ -100,7 +102,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                 ServerFilter.ALL -> true
             } && c.matchesVpnQuery(terms, exits[c.id])
         }.sortedWith(if (filter == ServerFilter.RECENT) compareByDescending { it.optLong("recent") }
-            else compareBy({ it.id != p.internet }, { it.id !in ids }, { it.text("provider") }, { it.text("country") }, { it.name }))
+            else compareBy({ it.id != live.internet }, { it.id !in ids }, { it.text("provider") }, { it.text("country") }, { it.name }))
     }
     if (rename.isNotEmpty()) FolderNameDialog(rename, { rename = "" }, cfg::vpnFolderNameError) { name ->
         val from = rename
@@ -155,7 +157,8 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     }
     @Composable
     fun defaultsPanel() {
-        NetworkDefaults(app, cfg, p, defaults, switchVpn) { setting = it }
+        AutomationSummary(app, cfg, p)
+        NetworkDefaults(app, cfg, live, defaults, switchVpn) { setting = it }
         if (!on && !first) {
             Spacer(Modifier.height(10.dp))
             MainButton("Start Luna Net", onClick = start)
@@ -251,18 +254,20 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                     val selected = c.id in ids
                     val state = links.status(c.id)
                     val inUse = selected && on
-                    ConnectionCard(c, state, exits[c.id], cfg.connectionUse(p, c), selected, on, available, compact,
+                    val control = controls["link/${c.id}"]
+                    val role = joinFields(cfg.connectionUse(live, c), control?.let { "Automation · $it" }.orEmpty())
+                    ConnectionCard(c, state, exits[c.id], role, selected, on, available && control == null, compact,
                         edit, favorite, toggle, options = { manage = c.id }) {
                         when {
                             inUse && state?.needsLogin() == true -> FilledTonalButton(onClick = { edit(c) }) { Text("Sign in") }
                             first && !on && c.isVpn -> FilledTonalButton(onClick = { select(c, true) }) {
                                 Text(if (c.readyForQuickConnect) "Connect VPN" else "Review and connect")
                             }
-                            on && switchVpn != null && c.isVpn && c.id != p.internet && !cfg.needsSwitchReview(p, c) ->
+                            on && "default" !in controls && switchVpn != null && c.isVpn && c.id != p.internet && !cfg.needsSwitchReview(p, c) ->
                                 TextButton(onClick = { swap(c) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                                     Text("Switch here")
                                 }
-                            c.id != p.internet && (c.isVpn || c.text("exit").isNotEmpty()) ->
+                            "default" !in controls && c.id != p.internet && (c.isVpn || c.text("exit").isNotEmpty()) ->
                                 TextButton(onClick = { select(c, false) }, enabled = available,
                                     contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Use as default") }
                             c.isTail && inUse && state?.isReady() == true -> TextButton(onClick = { edit(c) },

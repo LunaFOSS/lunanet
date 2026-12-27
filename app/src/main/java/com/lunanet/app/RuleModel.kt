@@ -9,7 +9,7 @@ internal fun Doc.packages(): List<String> = ruleItems(text("apps"))
 private val targetFields = listOf("apps", "domains", "ips", "destinationGroup")
 internal val ruleTargetFields = targetFields + listOf("appGroup", "category", "company", "countries", "operators", "asns")
 internal val ruleConditionFields = listOf("network", "ssid", "phase", "hours", "protocol", "ports",
-    "serviceGroup", "networkGroup", "schedule") + stateConditionFields
+    "serviceGroup", "networkGroup", "trustedNetwork", "schedule") + stateConditionFields
 private val ruleFields = ruleTargetFields + ruleConditionFields
 internal val connectionTasks = setOf("route", "targets")
 internal val appTasks = setOf("app", "route")

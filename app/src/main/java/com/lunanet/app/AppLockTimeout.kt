@@ -28,12 +28,12 @@ internal class AppLockGrace {
     }
 }
 
-private val presets = linkedMapOf(
+private val timePresets = linkedMapOf(
     0 to "Immediately", 15 to "15 seconds", 30 to "30 seconds", 60 to "1 minute",
     300 to "5 minutes", 900 to "15 minutes", 3600 to "1 hour",
 )
 
-private fun timeoutLabel(value: Int) = presets[value] ?: buildList {
+internal fun timeoutLabel(value: Int) = timePresets[value] ?: buildList {
     if (value >= 3600) add("${value / 3600} h")
     if (value / 60 % 60 > 0) add("${value / 60 % 60} min")
     if (value % 60 > 0) add("${value % 60} s")
@@ -41,20 +41,25 @@ private fun timeoutLabel(value: Int) = presets[value] ?: buildList {
 
 @Composable
 internal fun AppLockTimeout(seconds: Int, locked: Boolean, save: (Int) -> Unit) {
-    var custom by rememberMenuState(false)
-    val options = remember(seconds) {
-        (presets.keys + seconds).sorted().associate { it.toString() to timeoutLabel(it) } + ("custom" to "Custom…")
-    }
-    Pick("App lock timeout", seconds.toString(), options, searchable = false,
-        hint = if (locked) "Time away before Luna Net locks again."
-            else "This timeout applies when Require screen lock is on.") {
-        if (it == "custom") custom = true else save(it.toInt())
-    }
-    if (custom) CustomTimeout(seconds, { custom = false }, save)
+    TimeChoice("App lock timeout", seconds, if (locked) "Time away before Luna Net locks again."
+        else "This timeout applies when Require screen lock is on.", save = save)
 }
 
 @Composable
-private fun CustomTimeout(initial: Int, close: () -> Unit, save: (Int) -> Unit) {
+internal fun TimeChoice(title: String, seconds: Int, hint: String = "", zero: String = "Immediately",
+    limit: Int = Int.MAX_VALUE, save: (Int) -> Unit) {
+    var custom by rememberMenuState(false)
+    val options = remember(seconds, zero) {
+        (timePresets.keys + seconds).sorted().associate { it.toString() to if (it == 0) zero else timeoutLabel(it) } + ("custom" to "Custom…")
+    }
+    Pick(title, seconds.toString(), options, searchable = false, hint = hint) {
+        if (it == "custom") custom = true else save(it.toInt())
+    }
+    if (custom) CustomTimeout(seconds, { custom = false }, limit, zero, save)
+}
+
+@Composable
+private fun CustomTimeout(initial: Int, close: () -> Unit, limit: Int, zero: String, save: (Int) -> Unit) {
     var hours by remember { mutableStateOf((initial / 3600).initialValue()) }
     var minutes by remember { mutableStateOf((initial / 60 % 60).initialValue()) }
     var seconds by remember { mutableStateOf((initial % 60).initialValue()) }
@@ -76,12 +81,13 @@ private fun CustomTimeout(initial: Int, close: () -> Unit, save: (Int) -> Unit) 
                 TimePart("Hours", hours, maxHours) { hours = it }
                 TimePart("Minutes", minutes, 59) { minutes = it }
                 TimePart("Seconds", seconds, 59) { seconds = it }
-                if (total == 0) Caption("Lock immediately when you leave Luna Net.")
+                if (total == 0) Caption(if (limit == Int.MAX_VALUE) "Lock immediately when you leave Luna Net." else zero)
+                if (total != null && total > limit) RuleWarning("Choose a time up to ${timeoutLabel(limit)}.")
             }
         },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
         confirmButton = {
-            Button(enabled = total != null, onClick = { total?.let(save); close() }) { Text("Save") }
+            Button(enabled = total != null && total <= limit, onClick = { total?.let(save); close() }) { Text("Save") }
         })
 }
 

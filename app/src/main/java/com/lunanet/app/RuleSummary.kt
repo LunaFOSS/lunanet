@@ -23,6 +23,7 @@ internal fun Doc.ruleConditions(profile: Doc, cfg: Doc): String = buildList {
     if (text("protocol").isNotBlank()) add(text("protocol").uppercase())
     if (text("network").isNotBlank()) add(ruleNetworks[text("network")] ?: text("network"))
     if (text("ssid").isNotEmpty()) add(text("ssid"))
+    trustedCondition(cfg).takeIf { it.isNotEmpty() }?.let(::add)
     if (text("phase").isNotBlank()) add(rulePhases[text("phase")] ?: text("phase"))
     if (text("hours").isNotBlank()) add(text("hours"))
     sharedConditions(profile).takeIf { it.isNotEmpty() }?.let(::add)

@@ -37,9 +37,33 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
             }
         }
         if (blockers.isNotEmpty()) return RestorePlan(current, warnings.toList(), blockers.toList())
-        val next = preserveViews(proposed)
+        val checked = if (target.kind == RestoreKind.NETWORK) proposed else reviewTrust(proposed, target)
+        val next = preserveViews(checked)
+        try {
+            next.checkTrustedNetworks()
+        } catch (_: InvalidSettings) {
+            throw InvalidSettings("Restore the network setup first. A trusted network is missing.")
+        }
         next.checkStructure()
         return RestorePlan(next, warnings.toList(), emptyList())
+    }
+
+    private fun reviewTrust(proposed: Doc, target: RestoreTarget): Doc {
+        val p = proposed.profiles.find { it.id == target.profileId } ?: return proposed
+        val references = when (target.kind) {
+            RestoreKind.RULE -> setOf(p.rows("rules").find { it.id == target.itemId }?.text("trustedNetwork"))
+            RestoreKind.GROUP -> p.rows("networkGroups").find { it.id == target.itemId }?.values(TRUSTED).orEmpty().toSet()
+            else -> p.trustedReferences()
+        }
+        var updated = proposed
+        for (prior in saved.rows(TRUSTED).filter { it.id in references }) {
+            val now = current.rows(TRUSTED).find { it.id == prior.id } ?: continue
+            if (now.text("fingerprint") != prior.text("fingerprint"))
+                warnings += "This restore uses the current checks for “${now.name}”, which differ from the snapshot."
+            if (now.name != prior.name)
+                updated = updated.refreshTrustedRuleNames(prior, now, p.id, target.itemId)
+        }
+        return updated
     }
 
     private fun network(): Doc {
@@ -88,7 +112,20 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         }
         // Copy only network choices. Permissions, locks, recording and other
         // device preferences always come from this installation.
+        val trusted = saved.rows(TRUSTED).toMutableList()
+        val protected = current.rows("devices").flatMap { it.devicePaths() }.map { it.text("trustedNetwork") }.toSet()
+        for (network in current.rows(TRUSTED).filter { it.id in protected }) {
+            val prior = trusted.find { it.id == network.id }
+            if (prior == null) trusted.add(network)
+            else if (prior.text("fingerprint") != network.text("fingerprint"))
+                throw InvalidSettings("A saved device uses different checks for ${network.name}. Review its paths before restoring.")
+        }
+        if (trusted.distinctBy { it.name.lowercase() }.size != trusted.size)
+            throw InvalidSettings("A saved device needs a different trusted network with the same name.")
+        if (saved.rows(AUTOMATIONS).isNotEmpty()) warnings += "Restores automatic actions and their priority."
         return current.change(
+            TRUSTED to JSONArray(trusted).takeIf { trusted.isNotEmpty() },
+            AUTOMATIONS to saved.remapAutomations(fresh).optJSONArray(AUTOMATIONS),
             "profiles" to JSONArray(restored), "connections" to JSONArray(clients),
             "selected" to saved.text("selected"), "manualProfile" to saved.manualProfile?.id,
             "automatic" to saved.opt("automatic"), "vpnFolders" to saved.opt("vpnFolders"),

@@ -114,7 +114,8 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
             // A group and explicit apps are a union. Compare that whole set before checking stops.
             val expanded = if (rule.text("appGroup").isEmpty()) rule else rule.change(
                 "apps" to rule.selectedPackages(profile).joinToString(), "appGroup" to null)
-            val scope = ScopeKey(expanded.reviewFields(reviewTargets), rule.reviewFields(ruleConditionFields + "exceptNetworkGroup"),
+            val scope = ScopeKey(expanded.reviewFields(reviewTargets),
+                rule.reviewFields(ruleConditionFields + listOf("exceptNetworkGroup", "exceptTrustedNetwork")),
                 rule.optBoolean("matchAnyTarget"))
             val action = ActionKey(rule.text("route"), rule.text("fallback"), rule.dnsAction(),
                 rule.text("stop"), rule.optBoolean("bypass"), rule.until())
@@ -133,7 +134,7 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
                 add(RuleCheck.SKIPPED, "The first rule stops checking before the second can apply. Review Later rules or change the priority.", stop)
                 continue
             }
-            val conflict = rule.sharedReferenceProblem(profile)
+            val conflict = rule.sharedReferenceProblem(profile, cfg)
             if (conflict != null || rule.text("ssid").isNotEmpty() && rule.text("network") !in listOf("", "wifi")) {
                 val note = if (action.stop == "miss") " This still skips later rules when the targets match." else ""
                 add(RuleCheck.IMPOSSIBLE, (conflict ?: "A Wi-Fi name can only match on Wi-Fi.") + note)

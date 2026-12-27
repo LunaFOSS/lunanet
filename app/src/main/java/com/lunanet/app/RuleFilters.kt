@@ -19,7 +19,7 @@ internal enum class RuleStatus(val title: String) { ENABLED("Enabled"), DISABLED
 internal enum class RuleScope(val title: String) {
     APPS("Selected apps"), DOMAINS("Websites"), IPS("IP addresses"), COUNTRIES("Countries"),
     GROUPS("Destination groups"), APP_GROUPS("App groups"), SERVICES("Service groups"), WIFI("Wi-Fi groups"),
-    SCHEDULES("Schedules"), STATE("Device or connection state"), OPERATORS("Operators or AS numbers"),
+    TRUSTED("Trusted networks"), SCHEDULES("Schedules"), STATE("Device or connection state"), OPERATORS("Operators or AS numbers"),
     CATALOG("Category or company"), CONDITIONS("Conditions"), ALL("All traffic")
 }
 
@@ -37,10 +37,14 @@ internal data class RuleQuery(
         }
         val appGroups = if (app == null) emptySet() else profile.rows("appGroups").asSequence()
             .filter { app in it.packages() }.mapTo(hashSetOf()) { it.id }
-        return rules.filter { (_, rule) -> accepts(rule, now, destinations[rule.text("destinationGroup")], appGroups) }
+        val trustedGroups = if (scope != RuleScope.TRUSTED) emptySet() else profile.rows("networkGroups").asSequence()
+            .filter { it.values(TRUSTED).isNotEmpty() }.mapTo(hashSetOf()) { it.id }
+        return rules.filter { (_, rule) ->
+            accepts(rule, now, destinations[rule.text("destinationGroup")], appGroups, trustedGroups)
+        }
     }
 
-    private fun accepts(rule: Doc, now: Long, group: Doc?, appGroups: Set<String>): Boolean {
+    private fun accepts(rule: Doc, now: Long, group: Doc?, appGroups: Set<String>, trustedGroups: Set<String>): Boolean {
         val matchesStatus = when (status) {
             null -> true
             RuleStatus.ENABLED -> rule.optBoolean("enabled")
@@ -57,6 +61,7 @@ internal data class RuleQuery(
             RuleScope.APP_GROUPS -> rule.text("appGroup").isNotEmpty()
             RuleScope.SERVICES -> rule.text("serviceGroup").isNotEmpty()
             RuleScope.WIFI -> rule.text("networkGroup").isNotEmpty()
+            RuleScope.TRUSTED -> rule.text("trustedNetwork").isNotEmpty() || rule.text("networkGroup") in trustedGroups
             RuleScope.SCHEDULES -> rule.text("schedule").isNotEmpty()
             RuleScope.STATE -> stateConditionFields.any { rule.text(it).isNotBlank() }
             RuleScope.DOMAINS -> rule.text("domains").isNotBlank() || !group?.text("domains").isNullOrBlank()
@@ -223,9 +228,9 @@ internal fun matchingRules(cfg: Doc, profile: Doc, indexed: List<IndexedValue<Do
     val labels = rememberAppNames(remember(indexed, profile) { indexed.flatMap { it.value.selectedPackages(profile) }.toSet() })
     val choices = remember(cfg) { cfg.lookupChoices() + cfg.ruleChoices() + (TAIL_BACKUP to TAIL_BACKUP_LABEL) +
         (LOCAL_ANSWER to LOCAL_ANSWER_LABEL) }
-    val groups = remember(profile, term) {
+    val groups = remember(profile, cfg, term) {
         SharedGroup.entries.associate { kind ->
-            kind.field to profile.rows(kind.collection).filter { kind.matches(it, term) }.mapTo(hashSetOf()) { it.id }
+            kind.field to profile.rows(kind.collection).filter { kind.matches(it, term, cfg) }.mapTo(hashSetOf()) { it.id }
         }
     }
     return remember(indexed, term, labels, choices, groups, cfg, profile) {

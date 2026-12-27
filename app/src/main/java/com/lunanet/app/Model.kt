@@ -45,8 +45,9 @@ internal fun Doc.withProtections(cfg: Doc): Doc {
     val protections = cfg.optJSONArray("protections")
     val devices = cfg.optJSONArray("devices")
     val retired = cfg.optJSONArray("retiredVirtual")
-    return if (opt("protections") === protections && opt("devices") === devices && opt("retiredVirtual") === retired) this
-        else change("protections" to protections, "devices" to devices, "retiredVirtual" to retired)
+    val networks = cfg.optJSONArray(TRUSTED)
+    return if (opt(TRUSTED) === networks && opt("protections") === protections && opt("devices") === devices && opt("retiredVirtual") === retired) this
+        else change(TRUSTED to networks, "protections" to protections, "devices" to devices, "retiredVirtual" to retired)
 }
 
 internal fun Doc.payload(p: Doc, env: Doc) =

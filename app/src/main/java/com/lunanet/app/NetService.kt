@@ -114,8 +114,10 @@ internal class NetService : VpnService() {
     // One set of interface and policy state per start, even if Android reuses
     // this Service. All session work runs on the serial control dispatcher.
     private inner class Session(private val running: Job) {
+        private val automation = AutomationSession()
         private val ruleRevisions = RuleRevisions()
         private var installed: Doc? = null
+        private var lastObservation = ""
         private var lastEnv = ""
         private var installedLinks: JSONArray? = null
         private var appliedSize = 0
@@ -151,18 +153,24 @@ internal class NetService : VpnService() {
 
         private suspend fun applyAndPoll() {
             val cfg = app.settings.value ?: throw InvalidSettings("Settings unavailable")
-            val env = app.network()
-            val profile = cfg.profile(env)
+            val env = app.network(cfg = cfg)
+            val decision = automation.evaluate(cfg, env, android.os.SystemClock.elapsedRealtime())
+            val profile = decision.effective
             val size = app.history.state.value.options.captureKiB
-            val fingerprint = env.toString()
+            val observation = env.toString()
+            if (lastObservation != observation) {
+                app.environment.value = env
+                lastObservation = observation
+            }
+            val routing = env.routingEnvironment()
+            val fingerprint = if (routing === env) observation else routing.toString()
             val connections = cfg.optJSONArray("connections")
             val protections = cfg.optJSONArray("protections")
             val effective = profile.withProtections(cfg)
             if (lastEnv != fingerprint || !effective.sameNetworkPolicy(installed) || installedLinks !== connections ||
                 protections !== app.appliedProtections.value) {
-                app.environment.value = env
                 val revision = ruleRevisions.next(effective)
-                val payload = cfg.payload(profile, env).put("dir", app.identities.directory.absolutePath)
+                val payload = cfg.payload(profile, routing).put("dir", app.identities.directory.absolutePath)
                     .put("ruleRevision", revision)
                 running.ensureActive()
                 app.configureEngine(payload, preview = doc("limitKiB" to size))
@@ -176,14 +184,18 @@ internal class NetService : VpnService() {
             appliedSize = size
             installed = effective
             running.ensureActive()
+            // The new policy is already forwarding. Publish it before History
+            // queues its first alerts or waits on a long batch of writes.
+            app.appliedProtections.value = protections
+            app.appliedTrustedNetworks.value = cfg.optJSONArray(TRUSTED)
+            app.automation.publish(decision)
+            app.appliedProfile.value = decision.base
             val result = poll()
             if (installed == null) return // The poll belongs to the lost interface.
 
             app.serviceFault.value = ""
             val links = result.rows("links")
             app.links.value = links
-            app.appliedProtections.value = protections
-            app.appliedProfile.value = profile
             publish(Phase.ON)
             val totals = if (app.history.state.value.recordingReady) app.history.totals.value else null
             notice.update(connectionStatus(cfg, profile, env, links), totals)
@@ -224,7 +236,9 @@ internal class NetService : VpnService() {
             app.serviceFault.value = message
             app.links.value = emptyList()
             app.appliedProfile.value = null
+            app.automation.result.value = null
             app.appliedProtections.value = null
+            app.appliedTrustedNetworks.value = null
             publish(Phase.ERROR)
         }
 
@@ -341,7 +355,9 @@ internal class NetService : VpnService() {
             } finally {
                 app.links.value = emptyList()
                 app.appliedProfile.value = null
+                app.automation.reset()
                 app.appliedProtections.value = null
+                app.appliedTrustedNetworks.value = null
                 app.systemPolicyKnown.value = false
                 app.history.endSession()
                 cleared.join()

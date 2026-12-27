@@ -16,12 +16,13 @@ type simulationLink struct {
 }
 
 type failureScenario struct {
+	Trusted                      map[string]string
 	Down, Private, Servers       []string
 	DNS, Network, SSID, Expected string
 }
 
 func (s failureScenario) active() bool {
-	return len(s.Down)+len(s.Private)+len(s.Servers) != 0 || s.DNS != "" || s.Network != "" || s.Expected != ""
+	return len(s.Down)+len(s.Private)+len(s.Servers)+len(s.Trusted) != 0 || s.DNS != "" || s.Network != "" || s.Expected != ""
 }
 
 func (s failureScenario) failed(id string) bool { return slices.Contains(s.Down, id) }
@@ -48,11 +49,28 @@ func simulationRouter(pr *profile, links []simulationLink, scenario failureScena
 	return r
 }
 
-func (s failureScenario) apply(p *packet, needed map[string]bool, links []connection) {
-	if s.Network != "" && (s.Network != p.Network || s.SSID != p.SSID) {
-		p.Network, p.SSID = s.Network, s.SSID
-		p.Metered, p.Roaming = nil, nil
+func (s failureScenario) apply(p *packet, pr *profile, links []connection) {
+	// A different access point can have the same Wi-Fi name. An explicit
+	// network override cannot inherit live or historical trust readings.
+	if s.Network != "" {
+		if s.Network != p.Network || s.SSID != p.SSID {
+			p.Metered, p.Roaming = nil, nil
+		}
+		p.Network, p.SSID, p.Trusted = s.Network, s.SSID, nil
+		if (p.Network == "mobile" || p.Network == "ethernet") && len(pr.shared.trusted) > 0 {
+			p.Trusted = make(map[string]string, len(pr.shared.trusted))
+			for id := range pr.shared.trusted {
+				p.Trusted[id] = "away"
+			}
+		}
 	}
+	if len(s.Trusted) > 0 {
+		readings := make(map[string]string, len(p.Trusted))
+		maps.Copy(readings, p.Trusted)
+		maps.Copy(readings, s.Trusted)
+		p.Trusted = readings
+	}
+	needed := pr.stateTunnels
 	if len(needed) == 0 || len(s.Down) == 0 && p.Network != "offline" {
 		return
 	}

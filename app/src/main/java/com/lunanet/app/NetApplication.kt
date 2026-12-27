@@ -13,6 +13,7 @@ internal class NetApplication : Application() {
     val control = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
     val changes = Channel<Unit>(Channel.CONFLATED)
     val serviceFault = MutableStateFlow("")
+    val automation = AutomationMonitor()
     val appActivity = AppActivity(this)
     val deviceReadings = DeviceReadings(this)
     val vault by lazy { Vault(this) }
@@ -36,6 +37,7 @@ internal class NetApplication : Application() {
     val phase = MutableStateFlow(Phase.OFF)
     val appliedProfile = MutableStateFlow<Doc?>(null)
     val appliedProtections = MutableStateFlow<JSONArray?>(null)
+    val appliedTrustedNetworks = MutableStateFlow<JSONArray?>(null)
     val alwaysOn = MutableStateFlow(false)
     val lockdown = MutableStateFlow(false)
     val systemPolicyKnown = MutableStateFlow(false)
@@ -138,6 +140,8 @@ internal class NetApplication : Application() {
         val next = edit(current)
         if (current === next) return@work
         check(next.opt("version") == SETTINGS_VERSION)
+        next.checkTrustedNetworks()
+        next.checkAutomations()
         next.profile(Doc())
         val viewsChanged = next.activityViewsChanged(current)
         if (viewsChanged) next.activityViews()
@@ -153,6 +157,7 @@ internal class NetApplication : Application() {
             removed = identities.prepareRemoval(current, next)
             vault.write("settings", serialized)
             settings.value = next
+            if (current.optBoolean("importance") && !next.optBoolean("importance")) appActivity.reset()
         }
         if (viewsChanged) history.refreshAlerts()
         changes.trySend(Unit)

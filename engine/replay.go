@@ -126,6 +126,7 @@ type replayRow struct {
 }
 
 type replayFacts struct {
+	TrustedReadings                                                    map[string]string
 	DevicePaths                                                        []devicePathFact
 	DeviceID, DeviceIP, DeviceRoute, DevicePath                        string
 	Charging, Locked, Metered, Roaming                                 *bool
@@ -222,8 +223,13 @@ type replayDecision struct {
 }
 
 func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (replayDecision, string) {
+	p.Trusted = pr.recordedTrust(f.TrustedReadings)
 	if pr.simulation.active() {
-		pr.simulation.apply(&p, pr.stateTunnels, pr.router.conf.Connections)
+		if pr.simulation.Network != "" {
+			// An explicit network has no historical cost or roaming data.
+			p.Metered, p.Roaming = nil, nil
+		}
+		pr.simulation.apply(&p, pr.profile, pr.router.conf.Connections)
 	}
 	at := time.UnixMilli(row.Time)
 	if !p.Query && pr.needsWebsite(&p, at) {
@@ -277,7 +283,7 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 	var d decision
 	if !p.Query && pr.devices.virtual[p.IP] != nil {
 		var unknown bool
-		d = pr.deviceDecision(p, at, simulate, nil, pr.activeTail, func(v *savedDevice) string {
+		d = pr.deviceDecision(p, at, replayFlow, nil, pr.activeTail, func(v *savedDevice) string {
 			issue, confirmed := pr.recordedPath(v, p, row, f)
 			unknown = unknown || !confirmed
 			return issue
@@ -287,7 +293,7 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		}
 		p.mapped, tail = d.device, d.automatic
 	} else {
-		d = pr.decideFor(p, at, tail, simulate, nil)
+		d = pr.decideFor(p, at, tail, replayFlow, nil)
 		d.automatic = tail
 	}
 	if d.stateIssue != "" {
@@ -387,12 +393,16 @@ func (pr *replayPolicy) recordedPath(v *savedDevice, p packet, row *replayRow, f
 		slices.Contains(pr.simulation.Private, v.Route) {
 		return "Device route unavailable", true
 	}
-	if !v.onNetwork(p.network) {
-		return "Device Wi-Fi unavailable", true
+	if issue := v.networkIssue(p.network); issue != "" {
+		return issue, issue != trustedUnknown || p.Trusted[v.TrustedNetwork] == "unknown"
+	}
+	if v.Route == "lan" && pr.simulation.Network != "" {
+		return "", false
 	}
 	if f.DeviceID == v.ID && p.Network == row.Network && p.SSID == row.SSID {
 		for _, path := range f.DevicePaths {
-			if path.Route == v.Route && path.IP == v.IP && path.Issue != "Device Wi-Fi unavailable" {
+			if path.Route == v.Route && path.IP == v.IP && path.Issue != "Device Wi-Fi unavailable" &&
+				path.Issue != trustedUnknown && path.Issue != trustedAway {
 				return path.Issue, true
 			}
 		}
@@ -515,7 +525,7 @@ func (plan *replayPlan) compare(row *replayRow, details bool) replayResult {
 }
 
 func (pr *replayPolicy) missingPermission(t accessTarget, missingOffset bool) string {
-	if networkIssue(t.Network, t.SSID) != "" || missingOffset && len(pr.Schedules) > 0 || t.Operator == "" && publicAddress(t.addr) {
+	if len(pr.shared.trusted) != 0 || networkIssue(t.Network, t.SSID) != "" || missingOffset && len(pr.Schedules) > 0 || t.Operator == "" && publicAddress(t.addr) {
 		for _, grants := range pr.Interactive.candidates(t) {
 			for _, grant := range grants {
 				g := grant.accessScope
@@ -523,11 +533,9 @@ func (pr *replayPolicy) missingPermission(t accessTarget, missingOffset bool) st
 				if probe.Network == "" && g.Network != "" {
 					probe.Network, issue = g.Network, "The network type wasn’t recorded."
 				}
-				if g.SSID != "" && missingSSID(probe.SSID) && (probe.Network == "wifi" || probe.Network == "") {
-					probe.Network, probe.SSID, issue = "wifi", g.SSID, "The Wi-Fi name wasn’t recorded."
-				}
-				if g.NetworkGroup != "" && networkIssue(probe.Network, probe.SSID) != "" {
-					g.NetworkGroup, issue = "", "The network group couldn’t be checked."
+				if _, missing := g.wifiCondition(pr.profile, probe); missing != "" {
+					g.SSID, g.NetworkGroup, g.TrustedNetwork = "", "", ""
+					issue = missing + " for this event."
 				}
 				if g.Schedule != "" && missingOffset {
 					g.Schedule, issue = "", "The local time zone wasn’t recorded."

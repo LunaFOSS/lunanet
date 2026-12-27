@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 internal enum class SettingsPage(val title: String, val icon: ImageVector) {
+    TRUST("Trusted networks", Icons.Outlined.Wifi),
     PROFILES("Profiles and automation", Icons.Outlined.Schedule),
     PROTECTION("Stay protected", Icons.Outlined.Security),
     HISTORY("Activity settings", Icons.Outlined.History),
@@ -42,6 +43,8 @@ private fun availableSettings(
 ) = buildList {
     fun add(page: SettingsPage, label: String, aliases: String = "") = add(Setting(page, label, aliases))
     add(SettingsPage.PROFILES, "Switch automatically", "schedule triggers change profile wifi")
+    add(SettingsPage.TRUST, "Trusted networks", "save current network home wifi bssid access point ssid gateway local subnet")
+    add(SettingsPage.PROFILES, "Automations", "trigger delay activity history rules app foreground conditions")
     add(SettingsPage.PROFILES, "Edit profiles", "rename copy delete add new create")
     add(SettingsPage.PROTECTION, "Always-on VPN", "android reconnect")
     add(SettingsPage.PROTECTION, "Block connections without VPN", "kill switch killswitch android lockdown")

@@ -11,8 +11,9 @@ import (
 type connection struct{ ID, Name, Kind, Host, Config, Exit, Provider, Group string }
 
 type profile struct {
-	Devices                                           []savedDevice `json:"devices,omitempty"`
-	RetiredVirtual                                    []netip.Addr  `json:"retiredVirtual,omitempty"`
+	TrustedNetworks                                   []trustedNetwork `json:"trustedNetworks,omitempty"`
+	Devices                                           []savedDevice    `json:"devices,omitempty"`
+	RetiredVirtual                                    []netip.Addr     `json:"retiredVirtual,omitempty"`
 	devices                                           deviceIndex
 	localNames                                        localNames
 	usesSchedule                                      bool
@@ -41,6 +42,8 @@ type profile struct {
 }
 
 type rule struct {
+	TrustedNetwork       string `json:"trustedNetwork,omitempty"`
+	ExceptTrustedNetwork bool   `json:"exceptTrustedNetwork,omitempty"`
 	stateCondition
 	Answer                                                                 string `json:"answer,omitempty"`
 	DNSNoFallback                                                          bool   `json:"dnsNoFallback,omitempty"`
@@ -52,7 +55,7 @@ type rule struct {
 	ExceptNetworkGroup                                                     bool   `json:"exceptNetworkGroup,omitempty"`
 	Schedule                                                               string `json:"schedule,omitempty"`
 	services                                                               *serviceSet
-	ssids                                                                  map[string]bool
+	wifiGroup                                                              *wifiSet
 	window                                                                 *weekSchedule
 	ASNs                                                                   string `json:"asns,omitempty"`
 	Operators                                                              string `json:"operators,omitempty"`
@@ -84,6 +87,7 @@ type filterList struct {
 }
 
 type network struct {
+	Trusted               map[string]string `json:"trusted,omitempty"`
 	Metered, Roaming      *bool
 	Network, SSID, Handle string
 	Servers               []string
@@ -169,7 +173,7 @@ func (r *rule) compile() error {
 	}
 	if r.Stop == "miss" && r.Protocol == "" && r.Network == "" && strings.TrimSpace(r.SSID) == "" &&
 		r.Phase == "" && r.Hours == "" && r.Ports == "" && r.ServiceGroup == "" &&
-		r.NetworkGroup == "" && r.Schedule == "" && !r.hasState() {
+		r.NetworkGroup == "" && r.TrustedNetwork == "" && r.Schedule == "" && !r.hasState() {
 		return errors.New("Add a condition before skipping later rules when it fails")
 	}
 	if r.Fallback == matchingTail && r.Route != "direct" && r.Route != "lan" {
@@ -302,6 +306,9 @@ func (pr *profile) compile() error {
 }
 
 func (pr *profile) compileRules() error {
+	if err := pr.shared.compile(pr); err != nil {
+		return err
+	}
 	if err := pr.compileDevices(); err != nil {
 		return err
 	}
@@ -313,9 +320,6 @@ func (pr *profile) compileRules() error {
 		len(pr.Interactive.Watches) != 0 || len(pr.Interactive.Grants) != 0)
 	pr.usesDevice, pr.stateTunnels = false, nil
 	pr.usesOperator = false
-	if err := pr.shared.compile(pr); err != nil {
-		return err
-	}
 	if err := pr.compileGroups(); err != nil {
 		return err
 	}

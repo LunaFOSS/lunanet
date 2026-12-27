@@ -9,16 +9,16 @@ internal enum class SharedGroup(
     APPS("appGroup", "appGroups", "App group", "App groups", "Apps that share rules, decisions or Activity filters"),
     DESTINATIONS("destinationGroup", "destinationGroups", "Destination group", "Destination groups", "Websites, IP addresses and ranges"),
     SERVICES("serviceGroup", "serviceGroups", "Service group", "Service groups", "Ports and protocols"),
-    NETWORKS("networkGroup", "networkGroups", "Wi-Fi group", "Wi-Fi groups", "Wi-Fi networks by exact name"),
+    NETWORKS("networkGroup", "networkGroups", "Wi-Fi group", "Wi-Fi groups", "Trusted networks or exact Wi-Fi names"),
     SCHEDULE("schedule", "schedules", "Schedule", "Schedules", "Days and times, including overnight hours");
 
     val noun get() = if (this == SCHEDULE) "schedule" else "group"
     val shortTitle get() = if (this == NETWORKS) title else title.lowercase()
 
-    fun summary(group: Doc): String = when (this) {
+    fun summary(group: Doc, cfg: Doc? = null): String = when (this) {
         APPS -> RuleList.APPS.summary(group.text("apps"))
         DESTINATIONS -> joinFields(RuleList.SITES.summary(group.text("domains")), RuleList.IPS.summary(group.text("ips")))
-        NETWORKS -> group.values("ssids").joinToString(limit = 3)
+        NETWORKS -> (group.trustedLabels(cfg) + group.values("ssids")).joinToString(limit = 3)
         SERVICES -> group.rows("services").joinToString(" · ", limit = 3) {
             it.text("protocol").uppercase().ifEmpty { "TCP/UDP" } + " " +
                 RuleList.PORTS.summary(it.text("ports")).ifEmpty { "all ports" }
@@ -34,14 +34,16 @@ internal enum class SharedGroup(
         }
     }
 
-    fun matches(group: Doc, term: String): Boolean = group.name.contains(term, true) || when (this) {
+    fun matches(group: Doc, term: String, cfg: Doc? = null): Boolean = group.name.contains(term, true) || when (this) {
         APPS -> group.text("apps").contains(term, true)
         DESTINATIONS -> group.text("domains").contains(term, true) || group.text("ips").contains(term, true)
-        NETWORKS -> group.values("ssids").any { it.contains(term, true) }
+        NETWORKS -> (group.trustedLabels(cfg) + group.values("ssids")).any { it.contains(term, true) }
         SERVICES -> group.rows("services").any { it.text("protocol").contains(term, true) || it.text("ports").contains(term, true) }
         SCHEDULE -> summary(group).contains(term, true) || group.rows("windows").any { it.text("hours").contains(term, true) }
     }
 }
+
+private fun Doc.trustedLabels(cfg: Doc?) = values(TRUSTED).map { cfg?.trustedName(it) ?: "Trusted network" }
 
 internal val dayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 internal val everyDay = (1..7).toSet()
@@ -101,9 +103,12 @@ private fun SharedGroup.contentProblem(group: Doc): String? {
             "Add a website or IP address." else null
         SharedGroup.NETWORKS -> {
             val names = group.values("ssids")
+            val networks = group.values(TRUSTED)
             when {
-                names.isEmpty() || names.any { it.isBlank() || it == UNKNOWN_WIFI_NAME || '\n' in it } -> "Enter each Wi-Fi name."
+                names.isEmpty() && networks.isEmpty() -> "Choose a trusted network or enter a Wi-Fi name."
+                names.any { it.isBlank() || it == UNKNOWN_WIFI_NAME || '\n' in it } -> "Enter each Wi-Fi name."
                 names.distinct().size != names.size -> "Remove duplicate Wi-Fi names."
+                networks.distinct().size != networks.size || networks.any { it.isBlank() } -> "Choose each trusted network once."
                 else -> null
             }
         }
@@ -183,7 +188,7 @@ internal fun Doc.refreshGroupName(kind: SharedGroup, before: Doc, group: Doc): D
     return change("name" to name.replaceRange(index, index + token.length, groupPhrase(kind, group.name)))
 }
 
-internal fun Doc.sharedReferenceProblem(profile: Doc): String? {
+internal fun Doc.sharedReferenceProblem(profile: Doc, cfg: Doc? = null): String? {
     for (kind in SharedGroup.entries) {
         val id = text(kind.field)
         if (id.isNotEmpty() && profile.sharedGroup(kind, id) == null) return "Choose an available ${kind.shortTitle}."
@@ -193,11 +198,25 @@ internal fun Doc.sharedReferenceProblem(profile: Doc): String? {
         return "Choose a destination group with at least one website name."
     }
     val group = profile.sharedGroup(SharedGroup.NETWORKS, text("networkGroup"))
+    val trusted = text("trustedNetwork")
+    val onTrusted = trusted.isNotEmpty() && !optBoolean("exceptTrustedNetwork")
+    if (onTrusted && text("network") !in listOf("", "wifi")) return "A trusted network can only match on Wi-Fi."
+    if (trusted.isNotEmpty() && cfg != null) {
+        val saved = cfg.rows(TRUSTED).firstOrNull { it.id == trusted }
+            ?: return "Choose an available trusted network."
+        val names = saved.values("ssids")
+        if (onTrusted && names.isNotEmpty() && text("ssid").isNotEmpty() && text("ssid") !in names)
+            return "This Wi-Fi name isn’t part of the trusted network."
+    }
     if (group != null) {
         val outside = optBoolean("exceptNetworkGroup")
         if (!outside && text("network") !in listOf("", "wifi")) return "A Wi-Fi group can only match on Wi-Fi."
-        if (text("ssid").isNotEmpty() && (text("ssid") in group.values("ssids")) == outside)
+        val names = group.values("ssids")
+        val networks = group.values(TRUSTED)
+        if (text("ssid").isNotEmpty() && (text("ssid") in names) == outside && (outside || networks.isEmpty()))
             return "The Wi-Fi name and group can’t match together."
+        if (trusted in networks && onTrusted == outside && (outside || names.isEmpty() && networks.size == 1))
+            return "The trusted network and Wi-Fi group can’t match together."
     }
     val services = profile.sharedGroup(SharedGroup.SERVICES, text("serviceGroup"))
     return if (services == null) null else serviceProblem(services)

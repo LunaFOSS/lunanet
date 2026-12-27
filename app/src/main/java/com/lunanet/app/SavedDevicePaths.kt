@@ -22,7 +22,7 @@ internal fun pathPriority(index: Int) = if (index == 0) "Preferred" else "Backup
 internal fun deviceEnvironment(app: NetApplication, cfg: Doc): Doc {
     val phase by app.phase.collectAsStateWithLifecycle()
     if (phase != Phase.OFF) return app.environment.collectAsStateWithLifecycle().value
-    val snapshot = remember(app, cfg.optBoolean("readWifi")) {
+    val snapshot = remember(app, cfg.optBoolean("readWifi"), cfg.optJSONArray(TRUSTED)) {
         flow {
             emit(withContext(Dispatchers.IO) {
                 try { app.network() } catch (_: SecurityException) { Doc() }
@@ -49,7 +49,7 @@ internal fun DevicePathsEditor(
         HelpButton("About access paths") {
             Line("One address", "Use the hostname or virtual IP in your apps. Connecting to a real IP directly skips this path list.")
             Line("In order", "For new connections, Luna uses the first available path your rules allow. If none is available, the connection is blocked.")
-            Line("Local access", "Local traffic goes outside the VPN. Choose trusted Wi-Fi names. Other networks can share the same name or IP address.")
+            Line("Local access", "Local traffic goes outside the VPN. Choose a trusted network to check more than the Wi-Fi name.")
         }
     }
     for ((index, path) in paths.withIndex()) {
@@ -128,11 +128,13 @@ private fun WifiRestriction(
     app: NetApplication, cfg: Doc, env: Doc, multi: Boolean, path: Doc, edit: (Doc) -> Unit,
 ) {
     val mode = when {
+        path.has("trustedNetwork") -> "trusted"
         path.optBoolean("anyWifi") -> "wifi"
         multi || path.has("wifi") -> "named"
         else -> "local"
     }
     val choices = buildMap {
+        put("trusted", "Trusted network")
         put("named", "Selected Wi-Fi networks")
         put("wifi", "Any Wi-Fi")
         if (!multi) put("local", "Any local network")
@@ -141,18 +143,25 @@ private fun WifiRestriction(
     var previousNames by remember { mutableStateOf(emptyList<String>()) }
     Pick("Use local IP on", mode, choices) { choice ->
         if (choice == mode) return@Pick
-        if (choice == "named") edit(path.withDeviceWifiNames(previousNames.ifEmpty { listOf("") }))
-        else pending = choice
+        if (path.has("wifi")) previousNames = path.deviceWifiNames()
+        when (choice) {
+            "trusted" -> edit(path.withDeviceWifiNames(emptyList()).change("trustedNetwork" to ""))
+            "named" -> edit(path.withDeviceWifiNames(previousNames.ifEmpty { listOf("") }))
+            else -> pending = choice
+        }
     }
     if (pending.isNotEmpty()) {
         val wifiOnly = pending == "wifi"
         DecisionDialog(if (wifiOnly) "Use any Wi-Fi?" else "Use any local network?",
             "Another network could have a different device at this IP. Apps could send it private data or sign-in details outside the VPN.",
             "Allow", { pending = "" }) {
-            if (path.has("wifi")) previousNames = path.deviceWifiNames()
             edit(path.withDeviceWifiNames(emptyList()).change("anyWifi" to true.takeIf { wifiOnly }))
             pending = ""
         }
+    }
+    if (mode == "trusted") {
+        TrustedNetworkPicker(app, cfg, path.text("trustedNetwork"), required = true) { edit(path.change("trustedNetwork" to it)) }
+        return
     }
     if (mode != "named") {
         if (mode == "wifi") Caption("Uses the local IP on any Wi-Fi with a route to it, even when the Wi-Fi name is hidden.")

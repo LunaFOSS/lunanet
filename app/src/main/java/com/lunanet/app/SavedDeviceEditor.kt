@@ -96,7 +96,7 @@ internal fun SavedDeviceEditor(
             }
             if (retire) RuleWarning("Luna will block $oldAlias permanently. Update apps and rules that use it.")
             else if (original != null && useOld && checked != null && issue == null) {
-                updated.accessChange(original)?.let { Caption(it) }
+                updated.accessChange(original, cfg)?.let { Caption(it) }
             }
             if (validIP && !manual && automatic == "") RuleWarning("No free virtual IP found. Choose an address under Virtual IP.")
             else if (issue != null && (paths.size > 1 || ip.isNotEmpty() && routes.first().isNotEmpty()) && draft.name.isNotBlank() &&
@@ -118,14 +118,14 @@ internal fun SavedDeviceEditor(
     }
 }
 
-private fun Doc.accessChange(original: Doc): String? {
+private fun Doc.accessChange(original: Doc, cfg: Doc): String? {
     val before = original.devicePaths()
     val added = devicePaths().filter { path -> before.none { it.sameDevicePath(path) } }
     if (added.isEmpty()) return null
     val local = added.firstOrNull { it.text("route") == "lan" }
     val address = text("hostname").ifEmpty { text("virtual") }
     if (local == null) return "Apps using $address can use the new paths in any profile that enables these networks."
-    val wifi = local.deviceWifiLabel()
+    val wifi = local.deviceWifiLabel(cfg)
     return "Apps using $address can reach ${local.text("ip")} outside the VPN on $wifi. This change applies to all profiles."
 }
 

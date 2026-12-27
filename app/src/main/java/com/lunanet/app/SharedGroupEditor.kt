@@ -29,15 +29,16 @@ internal fun SharedGroupList(
 ) {
     var edit by rememberMenuState<Doc?>(null, profile.id)
     var search by remember(profile.id) { mutableStateOf("") }
+    val cfg by app.settings.collectAsStateWithLifecycle()
     val all = remember(profile, kind) { profile.rows(kind.collection).sortedBy { it.name.lowercase() } }
     val apps = remember(all, kind) {
         if (kind == SharedGroup.APPS) all.flatMapTo(mutableSetOf()) { it.packages() } else emptySet()
     }
     val labels = rememberAppNames(apps)
-    val groups = remember(all, search, labels) {
+    val groups = remember(all, search, labels, cfg) {
         val term = search.trim()
         if (term.isEmpty()) all else all.filter { group ->
-            kind.matches(group, term) || kind == SharedGroup.APPS &&
+            kind.matches(group, term, cfg) || kind == SharedGroup.APPS &&
                 group.packages().any { labels[it]?.contains(term, true) == true }
         }
     }
@@ -61,7 +62,7 @@ internal fun SharedGroupList(
                 val summary = if (kind == SharedGroup.APPS) {
                     val packages = group.packages()
                     if (packages.size > 2) "${packages.size} apps" else packages.joinToString { labels[it] ?: it }
-                } else remember(group) { kind.summary(group) }
+                } else remember(group, cfg) { kind.summary(group, cfg) }
                 Line(group.name, summary, onClick = { if (choose == null) edit = group else choose(group.id) },
                     leading = if (kind == SharedGroup.APPS) ({ AppIcon(group.packages().firstOrNull().orEmpty()) }) else null,
                     action = if (choose == null) null else ({
@@ -115,7 +116,7 @@ private fun SharedGroupEditor(
                             row.has("action") -> {
                                 val action = if (row.text("action") == "block") "Block" else "Allow"
                                 Line("$action · ${row.firewallApps(profile)}", row.firewallDestination(profile),
-                                    description = row.firewallConditions(profile))
+                                    description = row.firewallConditions(profile, settings))
                             }
                             row === profile.interactive -> Line("Unfamiliar traffic", "Profile default")
                             else -> Line(row.name, row.ruleGroup, leading = { row.ruleIcon(profile)?.let { RuleIconImage(it) } })

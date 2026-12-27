@@ -91,7 +91,7 @@ internal fun AppPolicies(
                     val company = grant.text("company")
                     Line(joinFields(action, if (shared) grant.firewallApps(profile) else "This app"),
                         grant.firewallDestination(profile, companies[company] ?: company),
-                        description = grant.firewallConditions(profile), onClick = { editing = grant },
+                        description = grant.firewallConditions(profile, cfg), onClick = { editing = grant },
                         leading = { if (shared) Icon(Icons.Outlined.Apps, null) else AppIcon(appKey) })
                     HorizontalDivider()
                 }

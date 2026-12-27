@@ -8,6 +8,11 @@ import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import android.net.wifi.WifiManager
 import java.net.InetAddress
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +27,10 @@ class LanRoutesTest {
     private val app get() = RuntimeEnvironment.getApplication() as NetApplication
     private val cm get() = app.connectivity
     private val network get() = requireNotNull(cm.activeNetwork)
+
+    @org.junit.Before fun awaitInitialSettings() {
+        runBlocking { withTimeout(10_000) { app.settings.filterNotNull().first() } }
+    }
 
     // RouteInfo constructors are hidden from the public Android SDK.
     private fun route(address: String, bits: Int, type: Int = RouteInfo.RTN_UNICAST): RouteInfo =
@@ -67,6 +76,49 @@ class LanRoutesTest {
             addRoute(route("10.0.0.0", 8))
         })
         assertFalse(app.network().has("lanRoutes"))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun trustedSocketRechecksLiveAccessPointRouteAndSavedCriteriaBeforeBinding() {
+        val caps = requireNotNull(cm.getNetworkCapabilities(network))
+        shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(cm).setNetworkCapabilities(network, caps)
+        val link = LinkProperties().apply { addRoute(route("192.168.50.0", 24)) }
+        shadowOf(cm).setLinkProperties(network, link)
+        shadowOf(app.getSystemService(LocationManager::class.java)).setLocationEnabled(true)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        val info = shadowOf(app.getSystemService(WifiManager::class.java).connectionInfo)
+        val accessPoint = "02:11:22:33:44:55"
+        info.setSSID("Studio")
+        info.setBSSID(accessPoint)
+        val base = initial().change("readWifi" to true)
+        app.settings.value = base
+        val saved = networkDraft(app.network(inspectWifi = true)).normalizedNetwork()
+        assertEquals(listOf(accessPoint), saved.values("bssids"))
+        assertEquals(listOf("192.168.50.0/24"), saved.values("subnets"))
+        app.settings.value = base.replace(TRUSTED, saved)
+        fun request(item: Doc) = doc("handle" to network.networkHandle.toString(), "ip" to "192.168.50.9",
+            "wifi" to "", "trustedNetwork" to item.id, "fingerprint" to item.text("fingerprint"))
+        val original = request(saved)
+        fun verdict() = app.network().getJSONObject("trusted").text(saved.id)
+        assertEquals("match", verdict())
+        assertEquals(network, app.deviceWifiNetwork(original))
+        assertNull(app.deviceWifiNetwork(original.change("anyWifi" to true)))
+        info.setBSSID("02:11:22:33:44:66")
+        assertEquals("away", verdict())
+        assertNull(app.deviceWifiNetwork(original))
+        info.setBSSID("02:00:00:00:00:00")
+        assertEquals("unknown", verdict())
+        assertNull(app.deviceWifiNetwork(original))
+        info.setBSSID(accessPoint)
+        val edited = saved.change("ssids" to JSONArray(listOf("Studio", "Annex"))).normalizedNetwork()
+        app.settings.value = base.replace(TRUSTED, edited)
+        assertEquals("match", verdict())
+        assertNull(app.deviceWifiNetwork(original))
+        assertEquals(network, app.deviceWifiNetwork(request(edited)))
+        shadowOf(cm).setLinkProperties(network, LinkProperties().apply { addRoute(route("0.0.0.0", 0)) })
+        assertNull(app.deviceWifiNetwork(request(edited)))
     }
 
     @Test

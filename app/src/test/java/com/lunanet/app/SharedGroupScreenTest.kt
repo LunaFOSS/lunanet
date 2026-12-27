@@ -35,6 +35,25 @@ internal class SharedGroupScreenTest {
 
     private fun savedProfile() = Doc(requireNotNull(app.vault.read("settings"))).profiles.single()
 
+    @Test fun saveAConditionThatAppliesOnlyOutsideATrustedNetwork() {
+        val site = doc("id" to newId(), "name" to "Workshop", "ssids" to org.json.JSONArray(listOf("Workshop Wi-Fi")),
+            "gateways" to org.json.JSONArray(listOf("192.168.50.1"))).normalizedNetwork()
+        app.settings.value = app.settings.value!!.replace(TRUSTED, site)
+        ui.onNodeWithText("Add rule").performClick()
+        ui.onNodeWithText("Custom rule").performScrollTo().performClick()
+        ui.onNodeWithText("Conditions").performScrollTo().performClick()
+        ui.onNodeWithText("Trusted network").performScrollTo().performClick()
+        ui.onNodeWithText("Workshop").performClick()
+        ui.onNodeWithText("Match trusted network").performScrollTo().performClick()
+        ui.onNodeWithText("Outside this network").performClick()
+        ui.onNodeWithText("Save rule").performScrollTo().performClick()
+        ui.awaitDialogsClosed()
+        val rule = savedProfile().rows("rules").single()
+        assertEquals(site.id, rule.text("trustedNetwork"))
+        assertTrue(rule.getBoolean("exceptTrustedNetwork"))
+        assertTrue(rule.name.contains("Outside network “Workshop”"))
+    }
+
     @Test fun creatingAnAppGroupInsideARuleKeepsTheDraftAndReusesTheSameGroup() {
         val reader = app.installSample("Reader", android.R.drawable.ic_menu_agenda)
         val player = app.installSample("Player", android.R.drawable.ic_media_play)

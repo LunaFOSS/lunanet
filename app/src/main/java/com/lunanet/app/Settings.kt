@@ -115,6 +115,7 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
                     cfg.optBoolean("automatic") -> " · Automatic"
                     else -> ""
                 })
+                link(SettingsPage.TRUST)
                 link(SettingsPage.PROTECTION, "Always-on VPN and kill switch")
                 ConnectionNotification(app, navigation::openingNotifications)
                 QuickSettingsTile(app.tileSetup)
@@ -143,6 +144,7 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
         navigation.transfer?.let { visit -> TransferSheet(app, cfg, visit) { navigation.transfer = null } }
         when (val destination = page) {
             null, SettingsPage.TRANSFER -> Unit
+            SettingsPage.TRUST -> TrustedNetworksSheet(app, cfg, close)
             SettingsPage.PROFILES -> Sheet(destination.title, close) { Profiles(app, cfg, p) }
             SettingsPage.HISTORY -> Sheet(destination.title, close) { HistorySettings(app.history) }
             SettingsPage.PERMISSIONS -> PermissionsSheet(app, cfg, close)
@@ -177,6 +179,7 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
     val phase by app.phase.collectAsStateWithLifecycle()
     val applied by app.appliedProfile.collectAsStateWithLifecycle()
     val protections by app.appliedProtections.collectAsStateWithLifecycle()
+    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
     val policy = androidVpnProtection(app, phase)
     val (verified, alwaysOn, lockdown) = policy
     var audit by rememberMenuState(false, p.id)
@@ -210,7 +213,10 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
         Phase.ON -> "Applying changes…"
     }
     Section("Luna Net")
-    val profile = applied?.takeIf { phase == Phase.ON && it in cfg.profiles && protections === cfg.optJSONArray("protections") }
+    val profile = applied?.takeIf {
+        phase == Phase.ON && it in cfg.profiles && protections === cfg.optJSONArray("protections") &&
+            trusted === cfg.optJSONArray(TRUSTED)
+    }?.let { app.liveProfile(cfg, it) }
     if (profile == null) {
         Caption(progress)
     } else {

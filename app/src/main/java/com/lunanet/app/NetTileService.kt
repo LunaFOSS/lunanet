@@ -126,7 +126,7 @@ private fun Context.home() = Intent(this, MainActivity::class.java)
 private fun NetApplication.tileProfile(): String? {
     val cfg = settings.value ?: return null
     if (cfg.optBoolean("lock") || serviceStarted || importing.value || enrolling.value.isNotEmpty()) return null
-    val profile = cfg.profile(network())
+    val profile = cfg.startProfile(network())
     return profile.id.takeUnless { profile.awaitingMode() || cfg.planWarning(profile) != null }
 }
 

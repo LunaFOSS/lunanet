@@ -162,6 +162,11 @@ private fun FirewallAnswer(app: NetApplication, cfg: Doc, profile: Doc, row: Doc
                     if (key == "app" && checked) draft = draft.change("appGroup" to null)
                 }
             }
+            val trusted = remember(row, cfg) { row.requestTrustedNetworks(cfg) }
+            if (trusted.isNotEmpty()) Pick("Trusted network", draft.text("trustedNetwork"),
+                mapOf("" to "None") + trusted) { id ->
+                draft = draft.withTrustedCondition(id, row.requestOnTrusted(id) == false)
+            }
             val groups = SharedGroup.entries.filter { profile.rows(it.collection).isNotEmpty() }
             if (groups.isNotEmpty()) Disclosure("Groups and schedules", joinFields(
                 draft.groupLabel(SharedGroup.APPS, profile), draft.sharedConditions(profile))) {
@@ -174,7 +179,7 @@ private fun FirewallAnswer(app: NetApplication, cfg: Doc, profile: Doc, row: Doc
                         if (kind == SharedGroup.NETWORKS) {
                             val group = profile.sharedGroup(kind, id)
                             draft = draft.change("exceptNetworkGroup" to true.takeIf {
-                                group != null && row.text("ssid") !in group.values("ssids")
+                                group != null && row.requestOnGroup(group) == false
                             })
                         }
                     }
@@ -185,7 +190,7 @@ private fun FirewallAnswer(app: NetApplication, cfg: Doc, profile: Doc, row: Doc
         if (draft.text("app") == "?") RuleWarning("This covers every app Android can’t identify.")
         if (lifetime != "-1") Caption("Ends early if Luna stops or the profile or network changes.")
         val title = titles.getValue(action)
-        if (draft.hasFirewallTarget()) DecisionPreview(profile, draft, title, lifetimes.getValue(lifetime),
+        if (draft.hasFirewallTarget()) DecisionPreview(cfg, profile, draft, title, lifetimes.getValue(lifetime),
             if (draft.has("company")) company else "")
         else RuleWarning("Choose an app, destination or network.")
         if (error.isNotEmpty()) RuleWarning(error)
@@ -198,12 +203,12 @@ private fun FirewallAnswer(app: NetApplication, cfg: Doc, profile: Doc, row: Doc
 private fun String.known() = takeUnless { it == "?" }.orEmpty()
 
 @Composable
-internal fun DecisionPreview(profile: Doc, draft: Doc, title: String, duration: String, company: String) {
+internal fun DecisionPreview(cfg: Doc, profile: Doc, draft: Doc, title: String, duration: String, company: String) {
     Panel {
         Line(joinFields(title, duration), draft.firewallApps(profile), leading = {
             if (draft.text("appGroup").isNotEmpty()) Icon(Icons.Outlined.Apps, null) else AppIcon(draft.text("app"))
         })
         DetailField("Destination", draft.firewallDestination(profile, company.ifEmpty { draft.text("company") }))
-        DetailField("Conditions", draft.firewallConditions(profile).ifEmpty { "All networks and ports" })
+        DetailField("Conditions", draft.firewallConditions(profile, cfg).ifEmpty { "All networks and ports" })
     }
 }

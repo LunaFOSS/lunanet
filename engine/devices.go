@@ -34,24 +34,31 @@ type savedDevice struct {
 }
 
 type devicePath struct {
-	Route, Wifi string
-	OtherWifi   []string
-	AnyWifi     bool
-	IP          netip.Addr
-	ssids       map[string]bool
+	TrustedNetwork string `json:"trustedNetwork,omitempty"`
+	fingerprint    string
+	Route, Wifi    string
+	OtherWifi      []string
+	AnyWifi        bool
+	IP             netip.Addr
+	ssids          map[string]bool
 }
 
 func (p *devicePath) requiresWifi() bool {
-	return p.AnyWifi || p.Wifi != ""
+	return p.AnyWifi || p.Wifi != "" || p.TrustedNetwork != ""
 }
 
 func (p *devicePath) compileWifi(multiplePaths bool) error {
-	p.ssids = nil
+	p.ssids, p.fingerprint = nil, ""
 	hasNames := p.Wifi != "" || len(p.OtherWifi) > 0
 	switch {
 	case p.Route != "lan":
-		if hasNames || p.AnyWifi {
+		if hasNames || p.AnyWifi || p.TrustedNetwork != "" {
 			return errors.New("Only a local network path can specify Wi-Fi")
+		}
+		return nil
+	case p.TrustedNetwork != "":
+		if hasNames || p.AnyWifi {
+			return errors.New("Choose one Wi-Fi restriction for the local path")
 		}
 		return nil
 	case p.AnyWifi:
@@ -136,7 +143,7 @@ func (pr *profile) compileDevices() error {
 		if _, exists := idx.virtual[v.Virtual]; exists {
 			return errors.New("That virtual address is already assigned or retired")
 		}
-		if err := idx.addPaths(v); err != nil {
+		if err := idx.addPaths(v, pr.shared.trusted); err != nil {
 			return err
 		}
 		idx.virtual[v.Virtual] = v
@@ -170,7 +177,7 @@ func (pr *profile) compileDevices() error {
 
 // Bind each endpoint once at compile time. The device alias and service
 // list stay shared, while policy always sees one concrete route and IP.
-func (idx *deviceIndex) addPaths(v *savedDevice) error {
+func (idx *deviceIndex) addPaths(v *savedDevice, trusted map[string]string) error {
 	if len(v.Paths) >= 8 {
 		return errors.New("Save up to 8 access paths per device")
 	}
@@ -195,6 +202,12 @@ func (idx *deviceIndex) addPaths(v *savedDevice) error {
 		seen[b.Route] = true
 		if err := b.compileWifi(len(paths) > 1); err != nil {
 			return err
+		}
+		if b.TrustedNetwork != "" {
+			b.fingerprint = trusted[b.TrustedNetwork]
+			if b.fingerprint == "" {
+				return errors.New("Choose an existing trusted network for the local path")
+			}
 		}
 		key := deviceEndpoint{b.IP, b.Route}
 		if idx.real[key] != nil {
@@ -279,6 +292,7 @@ func (d *decision) bindDevice(p packet, autoBackup string) {
 func (d decision) sameDevice(other decision) bool {
 	a, b := d.device, other.device
 	return a == b || a != nil && b != nil && a.ID == b.ID && a.Route == b.Route && a.IP == b.IP && a.Virtual == b.Virtual &&
+		a.TrustedNetwork == b.TrustedNetwork && a.fingerprint == b.fingerprint &&
 		a.AnyWifi == b.AnyWifi && maps.Equal(a.ssids, b.ssids)
 }
 
@@ -368,8 +382,8 @@ func (r *router) deviceIssue(v *savedDevice) string {
 			}
 		}
 	}
-	if !v.onNetwork(r.conf.Env) {
-		return "Device Wi-Fi unavailable"
+	if issue := v.networkIssue(r.conf.Env); issue != "" {
+		return issue
 	}
 	if !reachable {
 		return unavailable
@@ -377,8 +391,20 @@ func (r *router) deviceIssue(v *savedDevice) string {
 	return ""
 }
 
-func (p *devicePath) onNetwork(env network) bool {
-	return !p.requiresWifi() || env.Network == "wifi" && (p.AnyWifi || p.ssids[env.SSID])
+func (p *devicePath) networkIssue(env network) string {
+	if p.TrustedNetwork != "" {
+		w := wifiReading{env.Network, env.SSID, env.Trusted}
+		if match, issue := w.member(p.TrustedNetwork); issue != "" {
+			return issue
+		} else if !match {
+			return trustedAway
+		}
+		return ""
+	}
+	if p.requiresWifi() && (env.Network != "wifi" || !p.AnyWifi && !p.ssids[env.SSID]) {
+		return "Device Wi-Fi unavailable"
+	}
+	return ""
 }
 
 func (r *router) noteDevice(info map[string]any, v *savedDevice, p packet) {
@@ -418,7 +444,7 @@ func (r *router) noteEndpoint(ev *event, route string) {
 		route = "lan"
 	}
 	v := r.conf.Profile.devices.real[deviceEndpoint{ev.p.IP, route}]
-	if v != nil && v.onNetwork(ev.p.network) {
+	if v != nil && v.networkIssue(ev.p.network) == "" {
 		r.noteDevice(ev.details, v, ev.p)
 	}
 }

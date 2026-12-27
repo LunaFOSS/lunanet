@@ -50,6 +50,8 @@ private val HistoryEntry.deviceWifiIssue get() = when (network) {
 
 internal fun HistoryEntry.devicePathReason(info: Doc) = when (val why = info.text("devicePathReason")) {
     "Selected Wi-Fi unavailable" -> joinFields("Skipped local path", deviceWifiIssue)
+    "Skipped local path · Trusted network unavailable" -> "Skipped local path · Couldn’t verify the network at start"
+    "Skipped local path · Outside trusted network" -> "Skipped local path · Outside the trusted network at start"
     else -> why
 }
 
@@ -58,6 +60,8 @@ internal fun deviceDecisionLabel(reason: String, event: HistoryEntry? = null): S
     "Retired virtual address" -> "This virtual address is no longer assigned to a device."
     "Virtual address conflict" -> "This virtual address overlaps another network. Choose a different address."
     "Device Wi-Fi unavailable" -> event?.deviceWifiIssue ?: "The local path requires matching Wi-Fi."
+    "Trusted network unavailable" -> "Luna couldn’t verify the trusted network."
+    "Outside trusted network" -> "Outside the trusted network."
     "Device route unavailable" -> "The saved device’s network is unavailable."
     "Device route conflict" -> "The selected route conflicts with the saved device’s network."
     "Device DNS port" -> "Virtual addresses can’t be used as DNS servers on port 53."

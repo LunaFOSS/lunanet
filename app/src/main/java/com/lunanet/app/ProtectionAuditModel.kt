@@ -67,7 +67,7 @@ internal suspend fun auditProtection(cfg: Doc, p: Doc, now: Long): ProtectionAud
         val subscriptions = p.rows("lists").filter { it.updatesAutomatically() }
         val localPaths = cfg.rows("devices").mapNotNull { device ->
             val local = device.devicePaths().find { it.text("route") == "lan" } ?: return@mapNotNull null
-            joinFields(device.name, local.deviceWifiLabel())
+            joinFields(device.name, local.deviceWifiLabel(cfg))
         }
         val summary = if (p.optBoolean("noDirect")) "Blocked for apps, local access, DNS and backups" else buildList {
             if (p.internet.directRoute) add(if (p.internet == "lan") "Local only by default" else "Regular internet by default")

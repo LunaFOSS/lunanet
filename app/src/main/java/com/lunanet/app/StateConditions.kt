@@ -119,9 +119,10 @@ internal fun Doc.invalidTestBattery() = text("test_battery").let { it.isNotEmpty
 
 // Never borrow the current network’s cost or roaming status when modelling
 // a different Wi-Fi network or transport.
-internal fun Doc.withTestState(device: Doc, env: Doc): Doc {
-    val custom = text("network") != env.text("network") || text("ssid") != env.text("ssid")
+internal fun Doc.withTestState(device: Doc, env: Doc, simulatedNetwork: Boolean = false): Doc {
+    val custom = simulatedNetwork || text("network") != env.text("network") || text("ssid") != env.text("ssid")
     val out = change("battery" to if (text("test_battery").isBlank()) device.opt("battery") else text("test_battery").percent())
+    out.put("trusted", if (custom) null else env.optJSONObject("trusted"))
     for (state in SwitchState.entries) {
         val key = state.field
         val network = state == SwitchState.METERED || state == SwitchState.ROAMING
@@ -144,6 +145,17 @@ internal fun Doc.stateDetails(cfg: Doc? = null): List<Pair<String, String>> = bu
         add(state.title to state.label(reading))
     }
     (opt("battery") as? Number)?.let { add("Battery" to "$it%") }
+    val readings = optJSONObject("trusted")
+    if (cfg != null && readings != null) {
+        for (network in cfg.rows(TRUSTED)) {
+            val verdict = when (readings.text(network.id)) {
+                "match" -> "On this network"
+                "away" -> "Outside this network"
+                else -> "Unavailable"
+            }
+            add(network.name to verdict)
+        }
+    }
     val tunnels = optJSONObject("tunnelStates") ?: return@buildList
     val names = optJSONObject("tunnelNames")
     tunnels.keys().forEach { id ->
@@ -154,6 +166,7 @@ internal fun Doc.stateDetails(cfg: Doc? = null): List<Pair<String, String>> = bu
 
 internal fun String.stateIssueDescription() = when (this) {
     "Wi-Fi name unavailable" -> "Luna couldn’t read the Wi-Fi name. Check Wi-Fi name access in Settings."
+    "Trusted network unavailable" -> "Luna couldn’t confirm whether this was a trusted network."
     "Network type unavailable" -> "Luna couldn’t tell which network was in use."
     "Metering status unavailable" -> "Luna couldn’t tell if the network was metered."
     "Roaming status unavailable" -> "Luna couldn’t tell if the phone was roaming."

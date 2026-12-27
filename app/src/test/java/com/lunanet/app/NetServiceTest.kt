@@ -1,6 +1,9 @@
 package com.lunanet.app
 
+import android.app.AppOpsManager
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Intent
 import android.os.Looper
 import android.os.Process
@@ -16,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -36,6 +40,40 @@ class NetServiceTest {
         Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, 17)
         app.vault.useTestKey()
         assertNull(app.vault.read("update-session"))
+    }
+
+    @Test fun triggerReadingsAloneDoNotReplaceTheEngineNetwork() {
+        val network = doc("network" to "wifi", "handle" to "7", "metered" to false, "roaming" to false,
+            "trusted" to doc("lab" to "match"))
+        val observed = network.change("wifiEvidence" to doc("ssid" to "Lab"),
+            "foreground" to JSONArray(listOf("example.reader")), "backgroundApps" to JSONArray(),
+            "screenOn" to true, "locked" to false, "charging" to true)
+        val expected = network.toString()
+        assertEquals(expected, observed.routingEnvironment().toString())
+        assertTrue(observed.has("foreground"))
+        assertNotEquals(expected, observed.change("trusted" to doc("lab" to "unknown")).routingEnvironment().toString())
+        assertNotEquals(expected, observed.change("metered" to true).routingEnvironment().toString())
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun restoringUsageAccessRefreshesForegroundTriggersImmediately() {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        val ops = shadowOf(app.getSystemService(AppOpsManager::class.java))
+        fun permission(mode: Int) = ops.setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, mode)
+        val usage = shadowOf(app.getSystemService(UsageStatsManager::class.java))
+        val now = System.currentTimeMillis()
+        val pkg = "example.reader"
+        val cfg = initial().change("automatic" to true, "importance" to true)
+            .replace(AUTOMATIONS, doc("id" to newId(), "enabled" to true, "foreground" to pkg))
+        fun sample() = Doc().withTriggerReadings(app, cfg)
+        permission(AppOpsManager.MODE_ALLOWED)
+        usage.addEvent(pkg, now - 1000, UsageEvents.Event.ACTIVITY_RESUMED)
+        assertEquals(listOf(pkg), sample().values("foreground"))
+        permission(AppOpsManager.MODE_IGNORED)
+        assertFalse(sample().has("foreground"))
+        usage.addEvent(pkg, now - 100, UsageEvents.Event.ACTIVITY_PAUSED)
+        permission(AppOpsManager.MODE_ALLOWED)
+        assertEquals(listOf(pkg), sample().values("backgroundApps"))
     }
 
     private suspend fun assertSessionSaved(app: NetApplication) {

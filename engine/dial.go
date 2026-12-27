@@ -21,7 +21,7 @@ func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string,
 	allow := !r.conf.Profile.NoDirect
 	handle, ssid := r.conf.Env.Handle, r.conf.Env.SSID
 	needsWifi := device != nil && device.requiresWifi()
-	networkAllowed := !needsWifi || device.onNetwork(r.conf.Env)
+	networkAllowed := !needsWifi || device.networkIssue(r.conf.Env) == ""
 	_, reserved := r.conf.Profile.devices.virtual[dst.Addr()]
 	r.mu.RUnlock()
 	if reserved || !networkAllowed || version != epoch || session.Err() != nil || ctx.Err() != nil || !dst.IsValid() || dst.Port() == 0 ||
@@ -43,7 +43,7 @@ func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string,
 			if r.host == nil || handle == "" {
 				return nil, errOffline
 			}
-			if device.AnyWifi {
+			if device.AnyWifi || device.TrustedNetwork != "" {
 				ssid = ""
 			}
 			dialer.Control = func(_, _ string, raw syscall.RawConn) error {
@@ -52,6 +52,9 @@ func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string,
 					q := map[string]any{
 						"op": "bindWifi", "fd": fd, "handle": handle, "ip": dst.Addr().String(),
 						"wifi": ssid, "anyWifi": device.AnyWifi,
+					}
+					if device.TrustedNetwork != "" {
+						q["trustedNetwork"], q["fingerprint"] = device.TrustedNetwork, device.fingerprint
 					}
 					if r.host(q, &bound) != nil {
 						bound = false

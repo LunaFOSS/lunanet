@@ -107,7 +107,9 @@ internal fun RulesPage(
     var rename by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf("") }
     val groups = remember(profile) { profile.ruleFolderNames() }
-    val indexed = remember(rules) { rules.withIndex().toList() }
+    val live = app.liveProfile(cfg, profile)
+    val controls = app.automationControls(profile)
+    val indexed = remember(live) { live.rows("rules").withIndex().toList() }
     val folders = remember(indexed, groups) {
         // No active rule may drop out of the list if its folder is missing.
         val names = groups.toSet()
@@ -116,7 +118,7 @@ internal fun RulesPage(
     val list = rememberLazyListState()
     val results = rememberLazyListState()
     val query = view.query
-    val matches = filteredRules(cfg, profile, indexed, query)
+    val matches = filteredRules(cfg, live, indexed, query)
     fun filter(next: RuleQuery) {
         view.query = next
         results.requestScrollToItem(0)
@@ -167,11 +169,12 @@ internal fun RulesPage(
             }
             BoxWithConstraints {
                 val narrow = maxWidth < (if (rule.ruleIcon(profile) == null) 226.dp else 266.dp) * LocalDensity.current.fontScale
-                RuleLine(cfg, profile, rule, priority, { edit(rule) }, showFolder = query.active) {
+                val control = controls["rule/${rule.id}"]
+                RuleLine(cfg, live, rule, priority, { edit(rules[index]) }, showFolder = query.active, automation = control) {
                     val actions: @Composable () -> Unit = {
-                        Switch(rule.optBoolean("enabled"), toggle)
-                        RuleMenu(rule.name.ifBlank { "rule ${index + 1}" }, edit = { edit(rule) },
-                            move = { folderAction = FolderAction.MoveOne(rule) },
+                        Switch(rule.optBoolean("enabled"), toggle, enabled = control == null)
+                        RuleMenu(rule.name.ifBlank { "rule ${index + 1}" }, edit = { edit(rules[index]) },
+                            move = { folderAction = FolderAction.MoveOne(rules[index]) },
                             priority = if (rules.size > 1) ({ setting = index }) else null)
                     }
                     if (narrow) Column(horizontalAlignment = Alignment.CenterHorizontally) { actions() }
@@ -308,7 +311,7 @@ private fun RuleFolder(
 @Composable
 internal fun RuleLine(
     cfg: Doc, profile: Doc, rule: Doc, priority: Int, click: (() -> Unit)?, compact: Boolean = false,
-    showFolder: Boolean = compact, action: (@Composable () -> Unit)? = null,
+    showFolder: Boolean = compact, automation: String? = null, action: (@Composable () -> Unit)? = null,
 ) {
     val labels = rule.appLabels()
     val icon = rule.ruleIcon(profile)
@@ -317,6 +320,7 @@ internal fun RuleLine(
         !rule.hasOperatorScope() && rule.text("countries").isBlank()
     val summary = if (simpleBlock) rule.ruleName(cfg, labels, profile) else cfg.rulePreview(rule, labels, profile)
     val detail = buildList {
+        if (automation != null) add("Automation · $automation")
         if (showFolder && rule.ruleGroup.isNotEmpty()) add(rule.ruleGroup)
         if (!generated && rule.name != summary) add(summary)
         if (!compact || rule.localAnswer) {

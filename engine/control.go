@@ -292,13 +292,18 @@ func (r *router) trace(s settings, p packet, scenario failureScenario, links ...
 		}
 	}
 	p.Domain = hostname(p.Domain)
-	scenario.apply(&p, nil, nil)
-	// A simulated network cannot borrow the phone's current routes or DNS.
 	if p.Network != s.Env.Network || p.SSID != s.Env.SSID {
+		p.Trusted = nil
+	} else if p.Trusted == nil {
+		p.Trusted = s.Env.Trusted
+	}
+	scenario.apply(&p, &s.Profile, nil)
+	// A simulated network cannot borrow the phone's current routes or DNS.
+	if scenario.Network != "" || p.Network != s.Env.Network || p.SSID != s.Env.SSID {
 		sim.conf.Env.LANRoutes = nil
 		sim.conf.Env.Servers = []string{unknownResolver}
 	}
-	sim.conf.Env.Network, sim.conf.Env.SSID = p.Network, p.SSID
+	sim.conf.Env.Network, sim.conf.Env.SSID, sim.conf.Env.Trusted = p.Network, p.SSID, p.Trusted
 	now := time.Now()
 	sim.publishTunnels()
 	readings := sim.tunnelSnapshot()
@@ -363,12 +368,18 @@ func (sim *router) tracePacket(p packet, now time.Time, scenario failureScenario
 		}
 		result["dnsRoute"], result["magicDNS"] = dnsID, magic
 	} else {
+		if d.device != nil {
+			result["devicePaths"] = sim.traceDevicePaths(p, d, interactive)
+		}
 		outcome = scenario.connectionOutcome(sim, p, d, !modeled)
 	}
 	outcome.check(scenario.Expected, interactive)
 	result["outcome"], result["decision"], result["available"], result["interactive"] = outcome, d, outcome.Candidates, interactive
 	if d.deniedRoute != "" {
 		result["deniedRoute"] = d.deniedRoute
+	}
+	if len(p.Trusted) != 0 {
+		result["trusted"] = p.Trusted
 	}
 	p.noteState(result)
 	if p.ScreenOn != nil {
