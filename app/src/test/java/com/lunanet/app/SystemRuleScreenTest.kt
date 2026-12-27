@@ -43,7 +43,7 @@ internal class SystemRuleScreenTest {
         ui.onNode(hasText("Network") and hasClickAction()).performClick().assertIsSelected()
     }
 
-    @Test fun rulesOnlyShowsRulesAndListsAndPrivateDevicesRequiresTailscale() {
+    @Test fun automaticRoutingRequiresTailscaleButSavedDevicesAreAlwaysAvailable() {
         app.settings.value = initial()
         ui.onNodeWithText("Rules").performClick()
         ui.onNodeWithText("Your rules").assertIsDisplayed()
@@ -52,7 +52,8 @@ internal class SystemRuleScreenTest {
         ui.onNodeWithText("Default connection").assertDoesNotExist()
         openNetwork()
         ui.onNodeWithText("System rules").assertDoesNotExist()
-        ui.onNodeWithText("Private devices").assertDoesNotExist()
+        ui.onNodeWithText(title).assertDoesNotExist()
+        ui.onNodeWithText("Saved devices").assertIsDisplayed()
         ui.onNodeWithContentDescription(title).assertDoesNotExist()
     }
 
@@ -72,7 +73,7 @@ internal class SystemRuleScreenTest {
 
         openNetwork()
         ui.onNodeWithText("System rules").assertDoesNotExist()
-        ui.onNodeWithText("Private devices").assertIsDisplayed()
+        ui.onNodeWithText(title).assertIsDisplayed()
         val switch = ui.onNodeWithContentDescription(title)
         switch.assertIsOff().performClick()
         ui.waitUntil(10_000) { app.settings.value!!.profile(Doc()).optBoolean("tailRoutes") }
@@ -88,10 +89,6 @@ internal class SystemRuleScreenTest {
         ui.onNodeWithText("Default connection").performClick()
         val toggle = ui.onNode(hasText(title) and hasAnyAncestor(isDialog()))
         toggle.performScrollTo().assertIsOn().performClick().assertIsOff()
-        ui.onNodeWithText("View system rule").performScrollTo().performClick()
-        ui.onNodeWithText("Off · Automatic routing is disabled").assertIsDisplayed()
-        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
-        toggle.assertIsOff()
         checkSaved(true)
         ui.onNodeWithText("Save changes").performScrollTo().performClick()
         ui.awaitDialogsClosed()
@@ -197,7 +194,7 @@ internal class SystemRuleScreenTest {
     }
 
     private fun openBackupActivity(info: Doc, failed: Boolean) {
-        val ip = "192.168.1.10"
+        val ip = "192.168.1.42"
         app.history.recordEvent(doc(
             "id" to "private", "time" to System.currentTimeMillis(), "status" to if (failed) "failed" else "closed",
             "duration" to if (failed) 8031 else 41, "ip" to ip, "app" to "example.browser", "destPort" to 443,
@@ -259,7 +256,7 @@ internal class SystemRuleScreenTest {
     @Test fun liveDeviceAndSubnetCanBeInspectedWithoutCreatingAUserRule() {
         val cfg = setup(enabled = true)
         val p = cfg.profiles.single()
-        val nas = doc("Name" to "nas.home.ts.net", "Online" to true, "IPs" to JSONArray(listOf("100.64.0.11")),
+        val nas = doc("ID" to "nas", "Name" to "nas.home.ts.net", "Online" to true, "IPs" to JSONArray(listOf("100.64.0.11")),
             "Routes" to JSONArray(listOf(subnet)))
         val tail = doc("State" to "Running", "Suffix" to "home.ts.net", "Peers" to JSONArray(listOf(nas)))
         app.settings.value = cfg
@@ -272,11 +269,11 @@ internal class SystemRuleScreenTest {
         ui.onNodeWithText("Rules").performClick()
         ui.onNodeWithText("LAN outside the VPN").assertIsDisplayed()
         ui.onNodeWithText("Defaults").assertDoesNotExist()
-        ui.onNodeWithText("Private devices").assertDoesNotExist()
+        ui.onNodeWithText(title).assertDoesNotExist()
         openNetwork()
         ui.onNodeWithContentDescription(title).assertIsOn()
         ui.preview("network-private-devices")
-        ui.onNodeWithText("Private devices").performClick()
+        ui.onNodeWithText(title).performClick()
         val sheet = dialogWithText(title)
         ui.onNodeWithText("100.64.0.11", substring = true).assertIsDisplayed()
         ui.onNodeWithText("MagicDNS · home.ts.net", substring = true).assertIsDisplayed()
@@ -284,6 +281,10 @@ internal class SystemRuleScreenTest {
         route.assertIsDisplayed()
         ui.preview("tailscale-rule", sheet)
         route.performClick()
+        ui.onNodeWithText("View router").performClick()
+        ui.onNodeWithText("Tailscale device").assertIsDisplayed()
+        ui.onNodeWithText("Shared subnets").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Test route").performClick()
         ui.onNodeWithText("IP address").assertTextContains(subnet.substringBefore('/'))
         ui.onNodeWithText("Run test").performScrollTo().performClick()

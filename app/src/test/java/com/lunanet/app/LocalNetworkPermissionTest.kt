@@ -1,6 +1,7 @@
 package com.lunanet.app
 
 import android.Manifest
+import android.location.LocationManager
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.ui.test.*
@@ -146,5 +147,40 @@ internal class LocalNetworkPermissionTest {
         ui.onNodeWithText(shortcut).assertDoesNotExist()
         assertFalse(app.network().getBoolean("localAccessDenied"))
         assertNull(shadowOf(ui.activity).lastRequestedPermission)
+    }
+
+    @Test fun backgroundNameAccessIsOptionalAndRefreshesOnReturnFromAndroid() {
+        ui.awaitText("Activity")
+        app.vault.useTestKey()
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        shadowOf(app.getSystemService(LocationManager::class.java)).setLocationEnabled(true)
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Permissions and app lock").performScrollTo().performClick()
+        val background = "Wi-Fi names in the background"
+        val toggle = ui.onNodeWithText("Wi-Fi name access")
+        ui.onNodeWithText(background).assertDoesNotExist()
+        toggle.performScrollTo().assertIsOff().performClick()
+        val request = requireNotNull(shadowOf(ui.activity).lastRequestedPermission)
+        val required = setOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        assertEquals(required, request.requestedPermissions.toSet())
+        ui.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        ui.runOnIdle {
+            shadowOf(app).grantPermissions(*required.toTypedArray())
+            assertTrue(ui.activity.activityResultRegistry.dispatchResult(request.requestCode, required.associateWith { true }))
+        }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.awaitText(background)
+        ui.onNodeWithText(background).performScrollTo().performClick()
+        val intent = shadowOf(ui.activity).nextStartedActivity
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, intent.action)
+        assertEquals("package:" + app.packageName, intent.dataString)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.onNodeWithText("Allowed · Rules", substring = true).performScrollTo().assertIsDisplayed()
+        ui.preview("wifi-background", isDialog())
+        toggle.assertIsOn().performClick()
+        ui.waitUntil(5_000) { app.settings.value?.optBoolean("readWifi") == false }
+        ui.onNodeWithText(background).assertDoesNotExist()
     }
 }

@@ -106,7 +106,7 @@ func (o *simulatedOutcome) check(expected, interactive string) {
 		o.Expectation = "unknown"
 		return
 	}
-	forwarded := o.Route != "" && o.Route != "block"
+	forwarded := o.Route != "" && o.Route != "block" && o.Route != localAnswer
 	pass := false
 	switch expected {
 	case "protected":
@@ -148,7 +148,11 @@ func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live
 	attempts := r.attempts(p, d)
 	var out simulatedOutcome
 	for _, a := range attempts {
-		if slices.Contains(s.Private, a.id) && privateTarget(p, a.id == d.automatic) {
+		target := p
+		if d.device != nil {
+			target.IP = r.conf.Profile.devices.pathFor(p.IP, a.id).IP
+		}
+		if slices.Contains(s.Private, a.id) && privateTarget(target, a.id == d.automatic) {
 			continue
 		}
 		out.Candidates = append(out.Candidates, a.id)
@@ -188,8 +192,8 @@ func pooledOrWG(r *router, id string) bool {
 }
 
 func (s failureScenario) dnsOutcome(r *router, p packet, id string, magic bool, targets []resolver, live bool) simulatedOutcome {
-	if id == "block" {
-		return simulatedOutcome{Route: "block"}
+	if id == "block" || id == localAnswer {
+		return simulatedOutcome{Route: id}
 	}
 	if p.Network == "offline" {
 		return simulatedOutcome{}
@@ -281,11 +285,11 @@ func (s failureScenario) dnsPool(out *simulatedOutcome, route string, targets []
 }
 
 func unresolvedDNS(d decision, pr *profile, id string, magic bool) bool {
-	if !d.needsPrivateDNS() || magic || pr.NoDirect || id == "block" || d.Route == "block" || d.Resolver != "" && !privateResolver(d.Resolver) {
+	if !d.needsPrivateDNS() || magic || pr.NoDirect || id == "block" || id == localAnswer || d.Route == "block" || d.Resolver != "" && !privateResolver(d.Resolver) {
 		return false
 	}
 	// A private-only policy on a simulated network cannot assume that the
 	// unknown DHCP resolvers are either public or private.
 	return isDirect(id) && d.Resolver == "" && d.denied(id, "").name == "" ||
-		isDirect(pr.DNSFallback) && d.denied(pr.DNSFallback, "").name == ""
+		isDirect(d.dnsBackup(pr)) && d.denied(pr.DNSFallback, "").name == ""
 }

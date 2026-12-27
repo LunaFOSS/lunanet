@@ -113,6 +113,7 @@ internal fun Doc.modeEffects(before: Doc, after: Doc): List<String> = buildList 
         val names = disabled.take(3).joinToString { it.name } +
             if (disabled.size > 3) " and ${disabled.size - 3} more" else ""
         add("This mode won’t use $names.")
+        if (disabled.any { hasDeviceOn(it.id) }) add("Saved devices need another enabled path to stay reachable.")
     }
     if (modeOf(before) == NetMode.CUSTOM && !before.awaitingMode() && modeOf(after) != NetMode.CUSTOM)
         add("Custom keeps your previous connections, DNS and backups.")

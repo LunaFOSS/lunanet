@@ -77,7 +77,7 @@ internal fun HistoryScreen(
     val details = view.details
     var deleting by remember { mutableStateOf<Pair<HistorySource, Set<String>>?>(null) }
     val sessionStart = state.sessionStart
-    val labels = historyAppNames(rows)
+    val labels = historyLabels(rows)
     val saved = rememberSavedActivityViews(app)
     var showSaved by rememberMenuState(false, view)
     var showAlerts by rememberMenuState(false, view)

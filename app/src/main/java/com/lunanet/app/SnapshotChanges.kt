@@ -27,6 +27,7 @@ private class Names(
     fun route(id: String) = when (id) {
         "" -> ""
         "default" -> "Use the default connection"
+        LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
         TAIL_BACKUP -> TAIL_BACKUP_LABEL
         else -> routes[id] ?: "Unavailable"
     }
@@ -96,7 +97,10 @@ private class Pairing(val before: Doc?, val after: Doc?, val from: Names, val to
         value("Backup connection", "fallback") { route(it).ifEmpty { "Block until available" } }
         value("DNS route", "dns", if (rule) "" else "route") { route(it) }
         value("Custom DNS server", "resolver")
-        if (!rule) {
+        if (rule) {
+            value("DNS answer", "answer")
+            toggle("Skip profile DNS backup", "dnsNoFallback")
+        } else {
             value("DNS backup", "dnsFallback") { route(it).ifEmpty { "Block until available" } }
             members("Enabled connections", "enabled") { route(it) }
             toggle(TAIL_RULE_TITLE, "tailRoutes")

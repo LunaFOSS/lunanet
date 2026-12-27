@@ -61,9 +61,36 @@ Each saved VPN or Tailscale switch controls one client. When Luna Net is off, th
 
 To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the default, turn on Mullvad, then choose **⋮ → Route apps through** on the Mullvad card. Select Firefox and save.
 
-- **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. The previous server stays on if a rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
+- **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. The previous server stays on if a saved device, rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
 - **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
+
+### Saved devices and services
+
+Use **Network → Saved devices → Add device** to give a private server its own address on this phone. For a Tailscale peer you can also open its entry under **Devices** and tap **Save device**.
+
+1. Name the device. For **Connect through**, select a Tailscale network, a WireGuard tunnel or **Local network**. Enter its real private IP on that network. Saving a peer fills in its Tailscale address.
+2. Optionally enter a hostname such as `files.home`. Luna chooses a free **Virtual IP** of the same IP version. Expand it to choose your own.
+3. Save the device. While Luna is running, use its hostname or virtual IP in your app. Tap the copy button beside either value. Use the IP if the app handles its own DNS. For HTTPS, use a hostname covered by the server’s certificate.
+4. Under **Add service**, give a TCP or UDP port a name. Open the service to copy its address or create a rule for its virtual IP, protocol and port. Port 53 is reserved for DNS. Naming a service leaves access to other ports unchanged.
+
+**One file server at home and away.** Open its Tailscale peer and tap **Save device**, or edit an existing saved device. Select **Prefer home Wi-Fi** and enter the server’s local IP. Under **Use local IP on**, choose which networks can reach the server outside the VPN.
+
+- **Selected Wi-Fi networks** is the default with a backup. Choose **Use current Wi-Fi** or type an exact name. **Add Wi-Fi name** lets several networks share the same local IP. Follow [Wi-Fi name access](#android-permissions) to keep names available while using other apps. Luna skips this path if the name is hidden or doesn’t match.
+- **Any Wi-Fi** lets Luna try the address on any Wi-Fi with a local route to it, even with Wi-Fi name access off. **Another network may have a different server at the same IP.** Apps could send it data or sign-in details. For file shares, prefer selected networks.
+- **Any local network** is available for devices with only a local path. It also allows other connections with a matching local route, such as Ethernet.
+
+Save the device and use its virtual IP or saved hostname, such as `files.home`, in a single SMB profile. Keep the Tailscale network enabled for remote access. Luna tries the Tailscale address when the local path is unavailable or the local TCP connection fails to open. After changing settings, start a new connection to test the preference. An existing transfer keeps its original path while that path is allowed.
+
+- **Add access path** lets you combine up to eight networks. Use the arrows to set their order. Use IPv4 on every path or IPv6 on every path.
+- All profiles share saved devices. Each profile controls which networks are on and which requests it allows. **Follow saved device paths** respects that order. To keep an app on one path, create a rule for the device and app, select that network and leave its backup set to block. To block a service on every path, use its virtual IP, protocol and port. Test your choices under **Tools → Test a rule**.
+- Adding or reordering paths keeps the virtual IP. Replacing every endpoint requires a fresh virtual IP. Luna blocks the old address after replacement or removal. Update apps and rules that used that address. See [routing limits](PROTECTIONS.md#saved-device-addresses).
+
+Two different servers can also share a private IP such as `192.168.1.42`. Save them as separate devices on their respective networks and assign distinct virtual addresses. A connection to the original IP or a peer’s usual MagicDNS name still follows ordinary routing rules.
+
+Open the saved device or its Tailscale peer to see **Active now**. Tap a path and open a connection to see why Luna chose that route when it started. **Access paths** shows current availability, which can change during a transfer. The peer’s Tailscale link can be idle while the local path carries traffic. For retained activity, open the saved device and check **Traffic by path**, **Traffic by service**, **Observed responses** or **Device report**. In **Activity**, use **Device path** to filter or group the records. Luna sends no availability probes.
+
+For a Tailscale peer, **Direct over Tailscale** means the two peers are communicating through Tailscale without a relay. Luna shows the relay when available. **Last TCP connect** measures how long a recent successful connection to the peer’s own address took to open. It expires after two minutes or a network change. Connections through a subnet router or exit node do not measure the peer itself.
 
 ### Tailscale exit nodes
 
@@ -105,12 +132,39 @@ For example, use these rules in order to give Firefox a private exception and re
 | Default | All remaining traffic | Switzerland WireGuard |
 
 - Give a rule a name and optional description or let Luna Net name it. Open **Description, icon and folder → Rule icon** to choose a symbol or an installed app’s icon. **Automatic** uses the first selected app when available. Changing the icon leaves the app selection alone. Use **Folders** to create a folder or move several rules. Deleting a rule folder keeps the rules and their priorities.
-- **Add rule → Change DNS only** lets you choose where matching DNS lookups go without changing the route for other traffic.
+- **Add rule → Change DNS only** lets you choose where matching DNS lookups go without changing the route for other traffic. Turn off **Use profile DNS backup** to keep a private name on the selected resolver path.
+- To give a name an address yourself, [add a local DNS answer](#local-dns-answers) or [import a hosts file](#import-a-hosts-file).
 - To bypass the VPN for several apps **or** specific IPs, choose **Add rule → Choose a connection**, enter the apps and addresses, choose **Any list (OR)** and select **Regular internet · no VPN**. Use **All lists (AND)** to restrict the rule to those apps visiting those addresses.
 - Tap **ⓘ** next to a field for syntax. `192.168.0.0/16` matches addresses beginning with `192.168.`. `local` covers private and link-local addresses. `example.org` includes its subdomains, `*.example.org` matches just the subdomains, and `=nas` matches only the exact name. `?` matches an unidentified app.
 - **Add rule → Block by country** matches any selected country. For routing, use **Choose a connection → Destination countries**. Countries narrow the other targets, even with **Any list (OR)**. The match uses the public destination IP. Private addresses and DNS lookups are excluded. **Unknown country** matches public IPs without a country in the offline file.
 - Combine network, Wi-Fi name, time, app activity, ports and protocols with [shared groups and schedules](#groups-and-schedules) and [device or VPN conditions](PROTECTIONS.md#device-and-connection-conditions). All selected conditions must match. A rule can also expire.
 - **Tools → Test a rule** calculates the decision without sending traffic. Inspect matching rules, stops, lists, route candidates and the effect of a failed connection. Open an event in **Activity** and tap **Rules** to see its matches and why processing stopped. **Routing and firewall** shows the connection attempts. For very large sets of matches, history keeps about 64 KiB of rule labels per event along with the total count and deciding rule. The simulator lists all matches.
+
+### Local DNS answers
+
+Use the same name for a service on home Wi-Fi and through Tailscale elsewhere. For example, to open `jellyfin.home` on either network, create the away rule first. Each new rule starts at the top.
+
+1. Open **Rules → Add rule → Local DNS answer**. Enter `jellyfin.home` and choose **Fill address and route from Tailscale**. Select the server and save. This copies its current addresses and picks its tailnet. Update the rule if the addresses change.
+2. Add another local answer for `jellyfin.home`. Enter the LAN address, such as `192.168.1.42`. Set **Route for connections** to **Local network only** and enter your home **Wi-Fi name** under **Conditions**. Enable Wi-Fi name access in Settings if needed. Save this rule above the first.
+3. In **Tools → Test a rule**, select **DNS lookup**, enter the name and set the service port and protocol under **Connection after DNS**. Compare home Wi-Fi and mobile data. **After DNS** shows the separate connection decision for each local or known MagicDNS address, assuming Luna can identify the name. This test sends no traffic.
+
+The shortcut matches an exact name by default. Use `*.example.org` for subdomains. You can also open a successful DNS lookup in **Activity → Create a rule → Use as local DNS answer**. Check the addresses before saving.
+
+Luna can return up to eight IPv4 and IPv6 addresses. A question for a missing address family or another record type gets an empty answer. The device handles the lookup locally. Choosing a connection route is optional. Firewall rules still apply, and apps may keep using previously cached addresses.
+
+An enabled, unexpired local answer reserves the name for **every app in that profile**. If its conditions fail, another DNS rule targeting that name can supply an answer, choose a resolver or block it. Otherwise Luna blocks the lookup, even if an app-wide rule selects a DNS server. Disable the local rule to release its names. See [DNS protection](PROTECTIONS.md#dns-protection) for limits.
+
+### Import a hosts file
+
+Open **Rules → Add rule → Import a hosts file** and select a UTF-8 text file up to 2 MB. Put an address first, followed by one or more exact names. Repeat a name to give it additional addresses.
+
+```text
+192.168.1.42 jellyfin.home media.home
+fd00::10     jellyfin.home
+0.0.0.0      ads.example.org  # Block this lookup
+```
+
+Review the names, choose a folder and decide whether the rules should run first and start enabled. Names with the same answer share one editable rule. The import accepts up to 50,000 names and 2,000 distinct answers. It skips common system aliases such as `localhost`. Loopback addresses, `0.0.0.0` and `::` become DNS blocks. To block a connection that already knows the IP, use a firewall rule. For regularly updated lists, use [Filter lists](#dns-and-filters).
 
 ### Global protections
 
@@ -223,9 +277,13 @@ Choose **Rules → Add rule → Block a category or company**. For other actions
 
 ### Private devices and failover
 
-**Network → Private devices** routes Tailscale devices and approved subnets after explicit rules and before the profile default. If two accounts claim the same destination, create an exception on the intended device to select its network for both the IPs and exact MagicDNS names. [Private network protection](PROTECTIONS.md#private-devices-and-tailscale) explains which destinations stay blocked after a restart and how to forget an old one.
+**Network → Automatic Tailscale routing** covers all selected Tailscale networks in the current profile. You can also open it through **Automatic routing** on a Tailscale network. The switch takes effect immediately. When it’s on, Luna uses a matching device or approved subnet after explicit rules and before the profile default. Turning it off keeps explicit routes and backups in place.
 
-To reach a home server directly when local, choose **Regular internet · no VPN** or **Local network only**, then a Tailscale backup under **If that fails**. Pick a named network or **Auto-match a Tailscale network**. Automatic matching requires exactly one connected tailnet advertising the device or subnet. These backups work independently of **Private devices**.
+Tap a device here or under a network’s **Devices** to see its live link, activity for a saved device and routing options. **Test route** and **Test DNS** simulate a request using the profile’s rules. For a device with both address types, choose **Test IPv4** or **Test IPv6**. Expand a shared subnet to test its route or create an exception for that range.
+
+If two accounts claim the same destination, choose **Create exception** on the intended device. The rule starts with its IPs and exact MagicDNS names when available. Review it before saving. [Private network protection](PROTECTIONS.md#private-devices-and-tailscale) explains which destinations stay blocked after a restart and how to forget an old one.
+
+If the server has separate local and Tailscale IPs, use [saved device paths](#saved-devices-and-services). If a Tailscale subnet router advertises the same IP you use at home, choose **Regular internet · no VPN** or **Local network only**, then a Tailscale backup under **If that fails**. Pick a named network or **Auto-match a Tailscale network**. Automatic matching requires exactly one connected tailnet advertising the device or subnet. These backups work independently of **Automatic Tailscale routing**.
 
 When only Tailscale has a route to that private address, Luna Net skips the direct attempt. With a matching local route or unknown route information, Luna Net tries direct first. A failed TCP connection or a two-second timeout can trigger the backup. Unanswered UDP packets are never replayed. To avoid reaching a different device at the same address on another Wi-Fi network, restrict the direct rule to your home Wi-Fi name.
 
@@ -499,7 +557,9 @@ In **Settings → Permissions and app lock**, turn on **Require screen lock** to
 
 Switching apps keeps your place, including when you need to unlock Luna Net on return. If Android has ended the process, restoring the task brings back only the main tabs you visited. Searches, drafts and open records stay in memory.
 
-Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, saved devices, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+
+A saved device includes its services, ordered paths, Wi-Fi name restrictions and associated VPN configurations when available. Review the selection before export. Importing an identical device preserves its original network bindings. A conflicting device name, hostname, virtual address or retired address stops the import. Replacing the network setup or restoring a configuration snapshot keeps the phone’s saved devices. If their original network is removed, edit the devices to choose a new route.
 
 Imported global protections apply alongside existing ones, even when replacing the network setup. Selecting a protection includes its required VPN when available. A local protection that needs a removed VPN stays in effect. Review it under **Rules → Firewall → Global protections** before allowing a replacement.
 
@@ -522,9 +582,12 @@ Android’s VPN permission lets Luna Net filter and forward traffic. The foregro
 | Notifications | Connection status and speeds, firewall prompts and Activity alerts |
 | Nearby devices on Android 17 and later | Direct access to local devices and LAN DNS servers |
 | Precise location | Wi-Fi names and access point identifiers for network details and Wi-Fi matching |
+| Background location | Wi-Fi name matching for rules, profiles and saved devices while other apps are open |
 | Usage access | Foreground and background estimates for app rules and Activity |
 
 Manage local network, Wi-Fi name and app state access in **Settings → Permissions and app lock**. Use **Open Android app settings** there to review permissions and notifications.
+
+**Wi-Fi name access.** Turn on Android Location, enable **Wi-Fi name access** and allow precise location. To keep matching Wi-Fi names while using other apps, tap **Wi-Fi names in the background**, then choose **Permissions → Location → Allow all the time**. With only while-in-use access, Android can hide the name as soon as you switch apps. Luna uses this permission to read Wi-Fi information and never requests your geographic coordinates. Turning off name access in Luna stops matching names. You can revoke the Android permission separately.
 
 ### Android limits
 

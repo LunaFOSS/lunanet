@@ -66,6 +66,18 @@ internal class ProtectionAuditTest {
         assertTrue(cfg.auditDnsBackup(locked).contains("blocked"))
     }
 
+    @Test fun localDeviceBackupsAppearInTheAuditEvenWithNoDirectRules() = runBlocking {
+        val nas = doc("id" to newId(), "name" to "Storage", "route" to "vpn", "ip" to "10.20.0.1",
+            "virtual" to "198.18.0.1", "paths" to JSONArray(listOf(
+                doc("route" to "lan", "ip" to "192.168.1.42", "wifi" to "Home"))))
+        val settings = cfg.saveDevice(nas)
+        val audit = auditProtection(settings, vpn, 100)
+        assertTrue(audit.directSummary.contains("1 local device path"))
+        assertTrue(audit.localDevicePaths.single().contains("Home"))
+        assertTrue(audit.groups.getValue(AuditGroup.DIRECT).isEmpty())
+        assertTrue(auditProtection(settings, vpn.change("noDirect" to true), 100).directSummary.contains("Blocked"))
+    }
+
     @Test fun fixedDnsStaysIndependentOfADirectDefaultAndCustomResolversKeepTheirRoute() {
         val pinned = vpn.change("route" to "direct", "dns" to "vpn")
         assertTrue(cfg.auditDns(pinned).contains("Zürich"))

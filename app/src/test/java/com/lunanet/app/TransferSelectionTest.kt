@@ -6,13 +6,167 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 internal class TransferSelectionTest {
     private val password = "synthetic backup password"
     private fun tail(name: String) = doc("id" to newId(), "name" to name, "kind" to "tail", "exit" to "test-exit")
     private fun vpn(name: String) = exampleServer().change("id" to newId(), "name" to name)
+    private fun device(route: String, name: String, alias: String) = doc(
+        "id" to newId(), "name" to name, "ip" to "192.168.1.42", "virtual" to alias,
+        "route" to route, "hostname" to "${name.lowercase()}.home",
+    )
+
+    @Test fun rulesCarryTheirDeviceAndItsOwnTailnetAndRemapServiceFilters() {
+        val network = tail("Media")
+        val work = tail("Work")
+        val web = doc("id" to newId(), "name" to "HTTPS", "port" to 443, "protocol" to "tcp")
+        val nas = device(network.id, "Storage", "198.18.0.1").replace("services", web)
+        val pc = device(work.id, "Other", "198.18.0.2")
+        val cfg = initial().replace("connections", network).replace("connections", work)
+            .saveDevice(nas).saveDevice(pc).change("retiredVirtual" to JSONArray(listOf("198.18.0.3")))
+        val source = cfg.profiles.single().replace("rules", newRule().change("domains" to "=Storage.Home.", "route" to "block"))
+        val service = deviceServiceKey(nas.id, web.id)
+        val view = SavedActivityView(newId(), "Storage activity", HistorySource.EVENTS, HistoryQuery(
+            exact = mapOf(HistoryField.DEVICE to nas.id, HistoryField.DEVICE_SERVICE to service)))
+        val catalog = TransferCatalog(cfg.withProfile(source).replace("activityViews", view.encode()))
+        val pick = setOf(source.id, view.id)
+        assertEquals(setOf(nas.id, network.id), catalog.required(pick))
+        assertFalse(catalog.selected(setOf(COLORS)).has("retiredVirtual"))
+        val file = TransferCatalog.open(catalog.exportSettings(password, pick), password)
+        assertEquals(nas.id, file.devices.single().id)
+        assertEquals(network.id, file.links.single().id)
+        val local = initial().replace("connections", network)
+            .change("retiredVirtual" to JSONArray(listOf("198.18.0.4")))
+        val merged = local.restoreSettings(file, pick, replace = false)
+        val saved = merged.rows("devices").single()
+        assertNotEquals(nas.id, saved.id)
+        assertNotEquals(network.id, saved.text("route"))
+        assertEquals(merged.connections.last().id, saved.text("route"))
+        assertEquals(listOf("198.18.0.4", "198.18.0.3"), merged.values("retiredVirtual"))
+        val filters = merged.activityViews().single().query.exact
+        assertEquals(saved.id, filters[HistoryField.DEVICE])
+        assertEquals(deviceServiceKey(saved.id, web.id), filters[HistoryField.DEVICE_SERVICE])
+        val replaced = local.restoreSettings(catalog, catalog.all, replace = true)
+        assertEquals(2, replaced.rows("devices").size)
+        for (target in replaced.rows("devices")) {
+            val route = requireNotNull(replaced.connection(target.text("route")))
+            assertEquals(if (target.name == "Storage") "Media" else "Work", route.name)
+            assertTrue(route.id != network.id && route.id != work.id)
+        }
+    }
+
+    @Test fun deviceExportPreservesPathOrderWifiAndTheSelectedActivityPath() {
+        val first = tail("Media")
+        val other = tail("Backups")
+        val nas = device("lan", "Storage", "198.18.0.1").withDeviceWifiNames(listOf("Home", "Office")).change("paths" to JSONArray(listOf(
+            doc("route" to first.id, "ip" to "100.100.0.1"),
+            doc("route" to other.id, "ip" to "100.100.0.2"),
+        )))
+        val path = devicePathKey(nas.id, other.id, "100.100.0.2")
+        val view = SavedActivityView(newId(), "Backup traffic", HistorySource.EVENTS, HistoryQuery(
+            exact = mapOf(HistoryField.DEVICE_PATH to path)))
+        val setup = initial().replace("connections", other).replace("connections", first)
+            .replace("connections", tail("Unrelated")).saveDevice(nas).replace("activityViews", view.encode())
+        val catalog = TransferCatalog(setup)
+        val pick = setOf(nas.id, view.id)
+        assertEquals(setOf(first.id, other.id), catalog.required(pick))
+        val file = TransferCatalog.open(catalog.exportSettings(password, pick), password)
+        val restored = initial().restoreSettings(file, pick, replace = false)
+        val copy = restored.rows("devices").single()
+        val paths = copy.devicePaths()
+        assertEquals(listOf("Home", "Office"), paths.first().deviceWifiNames())
+        assertEquals(listOf("lan", "Media", "Backups"), paths.map { restored.connection(it.text("route"))?.name ?: it.text("route") })
+        assertEquals(devicePathKey(copy.id, paths.last().text("route"), "100.100.0.2"),
+            restored.activityViews().single().query.exact[HistoryField.DEVICE_PATH])
+        assertTrue(restored.connections.none { it.id == first.id || it.id == other.id })
+
+        val original = nas.devicePaths()
+        for (changed in listOf(nas.change("wifi" to "home"), nas.change("otherWifi" to null),
+            nas.change("wifi" to null, "otherWifi" to null, "anyWifi" to true), nas.withDevicePaths(original.reversed()),
+            nas.withDevicePaths(original.dropLast(1)))) {
+            assertThrows(InvalidSettings::class.java) { setup.saveDevice(changed).restoreSettings(file, pick, false) }
+        }
+        val forged = nas.change("paths" to JSONArray(listOf(original.last().change("Route" to first.id))))
+        assertThrows(IllegalArgumentException::class.java) { setup.replace("devices", forged).checkStructure() }
+        for (bad in listOf(nas.change("otherWifi" to JSONArray(listOf(123))), nas.change("otherWifi" to "Studio"),
+            nas.change("anyWifi" to "false"), nas.change("anyWifi" to true))) {
+            assertThrows(IllegalArgumentException::class.java) { setup.replace("devices", bad).checkStructure() }
+        }
+    }
+
+    @Test fun missingAlternateNetworkDoesNotReuseAnExistingClientOnImport() {
+        val home = tail("Home")
+        val device = device("lan", "Storage", "198.18.0.1").change("wifi" to "Home", "paths" to JSONArray(listOf(
+            doc("route" to home.id, "ip" to "100.100.0.1"))))
+        val phone = initial().replace("connections", home)
+        val file = TransferCatalog(phone.saveDevice(device).removeConnection(home))
+        val restored = phone.restoreSettings(file, setOf(device.id), replace = false)
+        val alternate = restored.rows("devices").single().devicePaths().last()
+        assertNull(restored.connection(alternate.text("route")))
+        assertSame(home, restored.connection(home.id))
+    }
+
+    @Test fun virtualAddressesCannotSilentlySwitchDevicesOnImport() {
+        val local = device("lan", "NAS", "fd91:7573:2::9").change("ip" to "fd00::10")
+        val phone = initial().saveDevice(local)
+        val alias = "fd91:7573:2:0:0:0:0:9"
+        val remote = local.change("id" to newId(), "name" to "Media", "ip" to "fd00::42", "virtual" to alias)
+        val protected = initial().saveDevice(remote)
+        val rule = newRule().change("ips" to alias, "route" to "lan")
+        val withRule = protected.withProfile(protected.profiles.single().replace("rules", rule))
+        val file = TransferCatalog(withRule)
+        assertEquals(setOf(remote.id), file.required(setOf(withRule.profiles.single().id)))
+        for (replace in listOf(false, true)) {
+            assertThrows(InvalidSettings::class.java) { phone.restoreSettings(file, file.all, replace) }
+            assertThrows(InvalidSettings::class.java) { phone.removeDevice(local.id).restoreSettings(file, file.all, replace) }
+            val orphaned = TransferCatalog(withRule.change("devices" to null))
+            assertThrows(InvalidSettings::class.java) { phone.restoreSettings(orphaned, orphaned.all, replace) }
+        }
+        val duplicate = TransferCatalog(phone)
+        val restored = phone.restoreSettings(duplicate, setOf(local.id), false)
+        assertSame(phone.rows("devices").single(), restored.rows("devices").single())
+    }
+
+    @Test fun replacementAndSnapshotRestoreKeepExistingDevicesPinnedToTheOriginalVpn() {
+        val client = vpn("Office").change("config" to "original")
+        val device = device("lan", "NAS", "198.18.0.4").change("wifi" to "Home", "paths" to JSONArray(listOf(
+            doc("route" to client.id, "ip" to "10.10.0.1"))))
+        val original = initial().replace("connections", client).saveDevice(device)
+        val replacement = initial().replace("connections", client.change("config" to "changed"))
+        val file = TransferCatalog(replacement)
+        val suggested = planRestore(original, replacement.snapshotNetwork(), RestoreTarget(RestoreKind.NETWORK))
+        assertTrue(suggested.blockers.isEmpty())
+        for (next in listOf(original.restoreSettings(file, file.all, replace = true), suggested.proposed)) {
+            assertNotEquals(client.id, next.connections.single().id)
+            assertEquals(listOf("lan", client.id), next.rows("devices").single().devicePaths().map { it.text("route") })
+            assertNull(next.connection(client.id))
+        }
+    }
+
+    @Test fun importingOurOwnTailnetKeepsTheOriginalDeviceAndNeverTrustsANewSignIn() {
+        val home = tail("Home")
+        val phone = initial().replace("connections", home).saveDevice(device(home.id, "NAS", "198.18.0.1"))
+        val original = phone.rows("devices").single()
+        val file = TransferCatalog.open(TransferCatalog(phone).exportSettings(password), password)
+        assertEquals(setOf(original.id), TransferReview(file, phone, importing = true).keptDevices)
+        val merged = phone.restoreSettings(file, file.all, replace = false)
+        assertSame(original, merged.rows("devices").single())
+        assertSame(home, merged.connection(original.text("route")))
+        val restored = phone.restoreSettings(file, file.all, replace = true)
+        assertSame(original, restored.rows("devices").single())
+        assertNull(restored.connection(original.text("route")))
+        assertNotEquals(home.id, restored.connections.single().id)
+        val service = doc("id" to newId(), "name" to "Web", "port" to 443, "protocol" to "tcp")
+        for (changed in listOf(original.change("id" to newId()), original.change("route" to "lan"),
+            original.change("virtual" to "198.18.0.2"), original.replace("services", service))) {
+            val other = phone.change("devices" to JSONArray(listOf(changed)))
+            assertThrows(InvalidSettings::class.java) { other.restoreSettings(file, file.all, replace = false) }
+        }
+    }
 
     @Test fun oneProfileTravelsWithItsDependenciesAndCannotReplaceTheWholeLibrary() {
         val active = tail("Active")

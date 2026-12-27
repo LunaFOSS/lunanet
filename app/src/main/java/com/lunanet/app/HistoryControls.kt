@@ -133,7 +133,9 @@ internal fun HistoryControls(
     val tab = view.filterTab.takeIf { filtering }
     // Freeze shortcuts while the user is tapping. A new arrival should never move the target.
     val shortcutsForApps = if (tab == HistoryTab.APPS) remember(labels.isEmpty(), query.appGroup) {
-        (query.individualApps + labels.keys.asSequence().filterNot { it in query.appGroup?.members.orEmpty() }.take(10)).take(10)
+        (query.individualApps + labels.keys.asSequence().filterNot {
+            isDeviceLabel(it) || it in query.appGroup?.members.orEmpty()
+        }.take(10)).take(10)
     } else emptyList()
     if (filtering) ActivityFilters(source, running, view, labels, shortcutsForApps, matching, change)
 

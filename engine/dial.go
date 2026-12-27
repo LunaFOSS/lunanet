@@ -4,18 +4,27 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"syscall"
 	"time"
 
 	"lunanet/flow"
 )
 
 func (r *router) openAt(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
+	return r.openSocket(ctx, epoch, id, proto, dst, nil)
+}
+
+func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort, device *savedDevice) (net.Conn, error) {
 	r.mu.RLock()
 	session, version := r.sessionLocked()
 	l := r.links[id]
 	allow := !r.conf.Profile.NoDirect
+	handle, ssid := r.conf.Env.Handle, r.conf.Env.SSID
+	needsWifi := device != nil && device.requiresWifi()
+	networkAllowed := !needsWifi || device.onNetwork(r.conf.Env)
+	_, reserved := r.conf.Profile.devices.virtual[dst.Addr()]
 	r.mu.RUnlock()
-	if version != epoch || session.Err() != nil || ctx.Err() != nil || !dst.IsValid() || dst.Port() == 0 ||
+	if reserved || !networkAllowed || version != epoch || session.Err() != nil || ctx.Err() != nil || !dst.IsValid() || dst.Port() == 0 ||
 		dst.Addr().Is4In6() || dst.Addr().IsUnspecified() || dst.Addr().IsMulticast() || dst.Addr().Zone() != "" ||
 		(proto != "tcp" && proto != "udp") {
 		return nil, errOffline
@@ -27,7 +36,34 @@ func (r *router) openAt(ctx context.Context, epoch uint64, id, proto string, dst
 		return l.dial(wait, proto, dst.String())
 	}
 	if allow && (id == "direct" || id == "lan" && local(dst.Addr())) {
-		return (&net.Dialer{}).DialContext(wait, proto, dst.String())
+		dialer := net.Dialer{}
+		if needsWifi {
+			// Don't let a handoff between policy and connect send SMB
+			// or another private service to a different network.
+			if r.host == nil || handle == "" {
+				return nil, errOffline
+			}
+			if device.AnyWifi {
+				ssid = ""
+			}
+			dialer.Control = func(_, _ string, raw syscall.RawConn) error {
+				var bound bool
+				err := raw.Control(func(fd uintptr) {
+					q := map[string]any{
+						"op": "bindWifi", "fd": fd, "handle": handle, "ip": dst.Addr().String(),
+						"wifi": ssid, "anyWifi": device.AnyWifi,
+					}
+					if r.host(q, &bound) != nil {
+						bound = false
+					}
+				})
+				if err != nil || !bound {
+					return errOffline
+				}
+				return nil
+			}
+		}
+		return dialer.DialContext(wait, proto, dst.String())
 	}
 	return nil, errOffline
 }
@@ -98,7 +134,8 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		p.otherName = match.domain
 	}
 	d, _, _ := r.routeDecision(p, now, newFlow)
-	ev := r.startEvent(p, src.Port(), d, d.Route, d.Fallback)
+	p.mapped = d.device
+	ev := r.startEvent(p, src.Port(), d, d.Route, d.nextDeviceRoute())
 	ev.since = now
 	if !started.IsZero() {
 		ev.since = started
@@ -124,6 +161,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		return nil, errOffline
 	}
 	routes := r.attempts(p, d)
+	plan := d.plan
 	device := pr.usesDevice
 	r.mu.RUnlock()
 	var failure error
@@ -140,6 +178,19 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 				state = r.readDevice()
 			}
 			r.mu.RLock()
+			if epoch != r.epoch {
+				r.mu.RUnlock()
+				break
+			}
+			if i > 0 && plan != nil {
+				d = plan.alternates[i-1]
+				r.retryDevice(ev, d)
+				if !r.approveLocked(ctx, ev, d.Route, match, client) {
+					r.mu.RUnlock()
+					ev.end("blocked")
+					return nil, errOffline
+				}
+			}
 			change = r.routeChange(p, d, a)
 			if epoch == r.epoch && change == "" && (!r.stateAllows(ev, state, d.Route, match) || !r.stillApproved(ev, ev.p, d)) {
 				change = "policy"
@@ -149,14 +200,23 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 				break
 			}
 		}
-		if d.tailBackup && !a.alternate && len(routes) > 1 && proto == "tcp" {
+		if (d.tailBackup && !a.alternate || plan != nil && a.id == "lan") && i+1 < len(routes) && proto == "tcp" {
 			timeout = min(timeout, 2*time.Second)
 		}
 		ev.details["attempts"] = i + 1
+		if plan != nil {
+			ev.details["devicePathAttempted"] = true
+		}
 		last = a
 		start := time.Now()
 		wait, cancel := context.WithTimeout(ctx, timeout)
-		c, err := r.openAt(wait, epoch, a.id, proto, dst)
+		// Translate only the upstream socket. The app and packet journal
+		// keep the same virtual destination across all attempts.
+		target := dst
+		if d.device != nil {
+			target = netip.AddrPortFrom(d.device.IP, dst.Port())
+		}
+		c, err := r.openSocket(wait, epoch, a.id, proto, target, d.device)
 		if err != nil && wait.Err() == context.DeadlineExceeded {
 			err = context.DeadlineExceeded
 		}
@@ -181,6 +241,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 			break
 		}
 		ev.routed(r.metadata(a.id), a.alternate)
+		r.noteEndpoint(ev, a.id)
 		ev.noteTailnet(r.claims[a.id])
 		conn := ev.track(c)
 		r.mu.RUnlock()
@@ -197,6 +258,8 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		ev.failure = "The connection was interrupted before it opened."
 	} else if change == "policy" {
 		ev.failure = "The rule conditions changed while the connection was opening."
+	} else if change != "" && d.device != nil {
+		ev.failure = "The saved device’s route changed while the connection was opening."
 	} else if change != "" {
 		ev.failure = "The Tailscale route changed while the connection was opening."
 		if d.tailBackup {
@@ -208,8 +271,9 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 	} else if failure != nil {
 		c := r.metadata(last.id)
 		ev.routed(c, false)
+		r.noteEndpoint(ev, last.id)
 		ev.noteTailnet(r.claims[last.id])
-		ev.failure = p.dialFailure(c, failure)
+		ev.failure = ev.p.dialFailure(c, failure)
 		if last.alternate && (last.id == "direct" || last.id == "lan") {
 			ev.failure = "Direct backup · " + ev.failure
 		}

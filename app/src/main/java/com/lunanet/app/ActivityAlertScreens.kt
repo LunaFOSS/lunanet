@@ -48,8 +48,9 @@ private fun AlertPermission(app: NetApplication) {
 }
 
 @Composable
-internal fun ActivityAlertEditor(app: NetApplication, view: SavedActivityView, creating: Boolean = false,
-    close: () -> Unit) {
+internal fun ActivityAlertEditor(
+    app: NetApplication, view: SavedActivityView, labels: Map<String, String>, creating: Boolean = false, close: () -> Unit,
+) {
     var name by remember(view) { mutableStateOf(view.name) }
     var watchPeriod by remember(view) { mutableStateOf(view.query.period) }
     val initial = view.alert ?: ActivityAlert()
@@ -98,13 +99,12 @@ internal fun ActivityAlertEditor(app: NetApplication, view: SavedActivityView, c
         Panel {
             if (creating) {
                 Field("Saved view name", name) { name = it }
-                Caption(view.query.reportScope(rememberAppNames(view.query.individualApps)))
+                Caption(view.query.reportScope(labels))
                 Pick("Time period", period.name, HistoryPeriod.entries.filter { it != HistoryPeriod.CUSTOM }
                     .associate { it.name to it.title }, searchable = false) { watchPeriod = HistoryPeriod.valueOf(it) }
             } else {
-                val apps = view.query.individualApps.takeIf { it.size <= 3 }.orEmpty()
                 Line(view.name, joinFields(view.source.title, period.title), leading = { SavedViewIcon(view) },
-                    description = view.query.viewFilters(rememberAppNames(apps)))
+                    description = view.query.viewFilters(labels))
             }
             if (view.alert != null) Toggle("Enable alert", initial.kind.title.takeUnless { enabled }.orEmpty(), enabled) {
                 enabled = it

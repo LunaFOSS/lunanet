@@ -121,7 +121,7 @@ private fun RouteInfo.nextHop(): String = when {
     else -> "On link"
 }
 
-private fun Context.wifiNameAccess(enabled: Boolean) = when {
+internal fun Context.wifiNameAccess(enabled: Boolean) = when {
     !enabled -> WifiAccess.OFF
     checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED ->
         WifiAccess.PERMISSION

@@ -114,14 +114,14 @@ func (r *rule) target(p *packet, at time.Time, class *domainClass) (targetMatch,
 	groupHit := r.group.matches(p, class != nil)
 	groupPending := !groupHit && class == nil && r.group != nil && len(r.group.domains) > 0
 	if r.MatchAnyTarget {
-		if !app && !groupHit && !(class != nil && r.domains.matches(p.Domain)) && !r.addresses.matches(p.IP) {
+		if !app && !groupHit && !(class != nil && r.domains.matches(p.Domain)) && !r.addresses.matchesPacket(p) {
 			if class != nil || r.Domains == "" && !groupPending {
 				return outsideTarget, false
 			}
 			pending = true
 		}
 	} else {
-		if r.Domains != "" && class != nil && !r.domains.matches(p.Domain) || r.IPs != "" && !r.addresses.matches(p.IP) {
+		if r.Domains != "" && class != nil && !r.domains.matches(p.Domain) || r.IPs != "" && !r.addresses.matchesPacket(p) {
 			return outsideTarget, false
 		}
 		if r.group != nil && !groupHit && !groupPending {
@@ -155,8 +155,9 @@ func (r *rule) evaluate(p *packet, scope *ruleScope, at time.Time) (match, stop 
 	return pass, !pass || r.Stop == "match"
 }
 
-func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisionMode, host func(any, any) error) {
+func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisionMode, host func(any, any) error, autoBackup string) {
 	var route, deny, dns *rule
+	reserved := p.Query && pr.localNames.reserved(p.Domain, at)
 	scope := ruleScope{domainClass: pr.catalog.classify(p.Domain), host: host}
 	other := pr.catalog.classify(p.otherName)
 	pr.visitRules(p, scope.domainClass, other, func(r *rule) bool {
@@ -182,10 +183,13 @@ func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisio
 			if r.Route != "" && route == nil {
 				route = r
 			}
-			if deny == nil && (r.Route == "block" || r.Route == "lan" && !local(p.IP)) {
+			if deny == nil && (r.Route == "block" || r.Route == "lan" && !r.permitsLocal(p, d.device, autoBackup)) {
 				deny = r
 			}
-			if (r.DNS != "" || r.Resolver != "") && (dns == nil || r.DNS == "block" && dns.DNS != "block") {
+			// A catch-all resolver cannot take a private name away from a
+			// more specific answer. DNS blocks still apply to every name.
+			if (r.DNS != "" || r.Resolver != "") && (dns == nil || r.DNS == "block" && dns.DNS != "block") &&
+				(!reserved || r.DNS == "block" || r.namesDomain(p.Domain)) {
 				dns = r
 			}
 			d.Bypass = d.Bypass || r.Bypass
@@ -216,5 +220,20 @@ func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisio
 	}
 	if dns != nil {
 		d.DNS, d.Resolver, d.DNSRule = dns.DNS, dns.Resolver, dns.Name
+		if p.Query {
+			d.answers, d.dnsNoFallback = dns.answers, dns.DNSNoFallback
+		}
 	}
+	if reserved && dns == nil && d.device == nil && d.Route != "block" && d.DNS != "block" {
+		d.Route, d.Fallback, d.Reason = "block", "", "Local DNS name"
+	}
+}
+
+func (r *rule) permitsLocal(p *packet, device *savedDevice, autoBackup string) bool {
+	if local(p.destination()) || p.Query && (r.DNS == localAnswer || device != nil) {
+		return true
+	}
+	// A saved LAN service may have a distinct Tailscale address outside
+	// RFC 1918. Only an explicit backup may use that address.
+	return device != nil && device.hasRoute("lan") && (r.Fallback == device.Route || r.Fallback == matchingTail && autoBackup == device.Route)
 }

@@ -166,7 +166,7 @@ internal fun InvestigationsSheet(history: History, profile: Doc?, onRule: (RuleD
     val library = history.investigations
     val state by library.library.collectAsStateWithLifecycle()
     val archive by library.state.collectAsStateWithLifecycle()
-    val labels = historyAppNames(archive.events)
+    val labels = historyLabels(archive.events)
     val app = LocalContext.current.applicationContext as NetApplication
     val revision by app.databases.revision.collectAsStateWithLifecycle()
     val trackers = remember(revision) { ActivityTrackers { app.noBackupFilesDir } }

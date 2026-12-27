@@ -57,7 +57,7 @@ internal fun Context.wifiDetails(caps: NetworkCapabilities, namesAllowed: Boolea
     return buildList {
         if (identity != null) {
             val name = identity.ssid?.removeSurrounding("\"")
-            if (!name.isNullOrBlank() && name != WifiManager.UNKNOWN_SSID) add("Network name" to name)
+            if (!name.isNullOrBlank() && name != UNKNOWN_WIFI_NAME) add("Network name" to name)
             val bssid = identity.bssid
             if (!bssid.isNullOrBlank() && bssid != "02:00:00:00:00:00" && bssid != "00:00:00:00:00:00")
                 add("BSSID" to bssid)

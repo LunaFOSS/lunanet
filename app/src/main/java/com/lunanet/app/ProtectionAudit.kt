@@ -55,7 +55,7 @@ private fun AuditHelp() {
         Line("Android VPN settings", "Always-on VPN restarts Luna Net. Turn on Block connections without VPN to keep apps offline while Luna Net is stopped.")
         Line("Traffic without a VPN", "Apps can reach the internet or local devices over your usual network. Luna still applies its firewall rules, even with Android’s VPN switches on.")
         Line("Rules", "Includes enabled, unexpired rules. Conditions, priority, stops and blocks can prevent a choice from applying. Use Test a rule in Tools for a specific request.")
-        Line("DNS", "A lookup can have a different route from the connection. The DNS backup uses its own servers. Blocked lookups and MagicDNS skip it. Apps can also use their own encrypted DNS.")
+        Line("DNS", "A lookup can use a different route from the connection. Local answers, MagicDNS and blocked lookups skip the DNS backup. A rule can also disable it. Apps can use their own encrypted DNS.")
         Line("Luna Net’s own connections", "VPN setup, endpoint lookups and Tailscale coordination can use your network directly. Manual tools use the route you choose.")
     }
 }
@@ -95,6 +95,12 @@ private fun AuditRoutes(
                 else -> "On · Your rules take priority"
             }
             NetworkRow(TAIL_RULE_TITLE, summary) { setting = NetworkSetting.PRIVATE_DEVICES }
+        }
+        val localPaths = result?.localDevicePaths.orEmpty()
+        if (localPaths.isNotEmpty()) {
+            val summary = if (p.optBoolean("noDirect")) "Blocked outside the VPN"
+                else localPaths.joinToString(limit = 3)
+            NetworkRow("Local device paths", summary) { setting = NetworkSetting.DEVICES }
         }
         NetworkRow("Unidentified apps", if (p.optBoolean("requireOwner")) "Blocked" else "Follow rules and defaults") {
             setting = NetworkSetting.PROTECTION

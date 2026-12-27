@@ -122,14 +122,30 @@ func (a *addressSet) add(s string) bool {
 	return true
 }
 
+func (a *addressSet) matchesPacket(p *packet) bool {
+	if p.mapped == nil {
+		return a.matches(p.IP)
+	}
+	// "public" and "local" describe the actual network destination.
+	// Explicit IPs and ranges also match the app-facing address.
+	return a.matches(p.mapped.IP) || a.contains(p.IP)
+}
+
 func (a *addressSet) matches(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false
 	}
-	if a.exact[ip] || a.local && local(ip) {
+	if a.local && local(ip) {
 		return true
 	}
 	if a.public && ip.IsGlobalUnicast() && !local(ip) && !isTailIP(ip) {
+		return true
+	}
+	return a.contains(ip)
+}
+
+func (a *addressSet) contains(ip netip.Addr) bool {
+	if a.exact[ip] {
 		return true
 	}
 	for _, prefix := range a.prefixes {

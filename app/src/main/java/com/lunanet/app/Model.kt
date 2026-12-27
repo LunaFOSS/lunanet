@@ -39,11 +39,14 @@ internal fun Doc.replace(key: String, item: Doc, first: Boolean = false): Doc {
 }
 
 internal fun Doc.without(key: String, id: String) = change(key to JSONArray(rows(key).filterNot { it.id == id }))
-// A profile never owns global protections. Attach the current set only at
-// the engine boundary, including when reviewing another profile or snapshot.
+// Attach global policy only at the engine boundary. A profile change or
+// snapshot restore must never discard a protected or retired address.
 internal fun Doc.withProtections(cfg: Doc): Doc {
     val protections = cfg.optJSONArray("protections")
-    return if (opt("protections") === protections) this else change("protections" to protections)
+    val devices = cfg.optJSONArray("devices")
+    val retired = cfg.optJSONArray("retiredVirtual")
+    return if (opt("protections") === protections && opt("devices") === devices && opt("retiredVirtual") === retired) this
+        else change("protections" to protections, "devices" to devices, "retiredVirtual" to retired)
 }
 
 internal fun Doc.payload(p: Doc, env: Doc) =

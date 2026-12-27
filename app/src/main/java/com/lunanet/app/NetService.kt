@@ -157,10 +157,10 @@ internal class NetService : VpnService() {
             val fingerprint = env.toString()
             val connections = cfg.optJSONArray("connections")
             val protections = cfg.optJSONArray("protections")
-            if (lastEnv != fingerprint || !profile.sameNetworkPolicy(installed) || installedLinks !== connections ||
+            val effective = profile.withProtections(cfg)
+            if (lastEnv != fingerprint || !effective.sameNetworkPolicy(installed) || installedLinks !== connections ||
                 protections !== app.appliedProtections.value) {
                 app.environment.value = env
-                val effective = profile.withProtections(cfg)
                 val revision = ruleRevisions.next(effective)
                 val payload = cfg.payload(profile, env).put("dir", app.identities.directory.absolutePath)
                     .put("ruleRevision", revision)
@@ -174,7 +174,7 @@ internal class NetService : VpnService() {
                 Native.request("preview", doc("limitKiB" to size))
             }
             appliedSize = size
-            installed = profile
+            installed = effective
             running.ensureActive()
             val result = poll()
             if (installed == null) return // The poll belongs to the lost interface.

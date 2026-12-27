@@ -68,9 +68,19 @@ const matchingTail = "tail:auto"
 // A named backup resolves within that tailnet, even when another network
 // claims the same address. An automatic backup needs a unique, live match.
 func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d decision, tail, detail string) {
+	pr := &r.conf.Profile
+	if !p.Query && pr.devices.paths[p.IP] != nil {
+		d = pr.deviceDecision(p, now, mode, r.host, r.liveTail, r.deviceIssue)
+		return d, d.automatic, ""
+	}
 	explain := mode == simulate
 	tail, detail = r.tailRoute(p, explain)
 	d = r.conf.Profile.decideFor(p, now, tail, mode, r.host)
+	if d.device != nil && !p.Query && d.Route != "block" {
+		if issue := r.deviceIssue(d.device); issue != "" {
+			d.Route, d.Reason, d.Fallback = "block", issue, ""
+		}
+	}
 	if !p.Query && len(d.limits) != 0 && (pooled(d.Route) || pooled(d.Fallback) || d.Fallback == matchingTail) {
 		// Check automatic backups once their actual tailnet is known.
 		defer r.protectRoutes(&d)
@@ -146,6 +156,16 @@ func (r *router) attempts(p packet, d decision) []attempt {
 		return nil
 	}
 	var out, unconfirmed []attempt
+	if d.plan != nil {
+		out = append(out, attempt{id: d.Route})
+		for _, option := range d.plan.alternates {
+			out = append(out, attempt{id: option.Route, alternate: true})
+		}
+		return out
+	}
+	if d.device != nil && !p.Query {
+		p.IP = d.device.IP
+	}
 	seen := map[string]bool{}
 	hasBackup := d.Fallback != "" && d.Fallback != "block"
 	checkHealth := p.Protocol == "udp" && (hasBackup || pooled(d.Route))
@@ -178,6 +198,9 @@ func (r *router) attempts(p packet, d decision) []attempt {
 // A network map can change during an earlier attempt or a TCP handshake
 // without a profile change. Never publish or retry through a stale route.
 func (r *router) routeChange(p packet, d decision, a attempt) string {
+	if d.device != nil {
+		return r.deviceIssue(d.device)
+	}
 	want := d.automatic
 	if d.tailBackup && a.alternate {
 		if !d.autoTail {

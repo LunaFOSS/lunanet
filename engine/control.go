@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"slices"
 	"sort"
@@ -101,9 +102,13 @@ func call(data []byte, fd int) (any, error) {
 		if err != nil {
 			return nil, errors.New("Invalid or unsupported WireGuard file")
 		}
+		var allowed []string
+		for _, peer := range c.Peers {
+			allowed = append(allowed, peer.AllowedIPs...)
+		}
 		return map[string]any{
 			"dns": c.DNS, "addresses": c.Addresses,
-			"endpoint": c.Peers[0].Endpoint, "allowed": c.Peers[0].AllowedIPs,
+			"endpoint": c.Peers[0].Endpoint, "allowed": allowed,
 		}, nil
 	case "validate":
 		return nil, req.Settings.Profile.compile()
@@ -293,7 +298,7 @@ func (r *router) trace(s settings, p packet, scenario failureScenario, links ...
 		sim.conf.Env.LANRoutes = nil
 		sim.conf.Env.Servers = []string{unknownResolver}
 	}
-	sim.conf.Env.Network = p.Network
+	sim.conf.Env.Network, sim.conf.Env.SSID = p.Network, p.SSID
 	now := time.Now()
 	sim.publishTunnels()
 	readings := sim.tunnelSnapshot()
@@ -303,26 +308,45 @@ func (r *router) trace(s settings, p packet, scenario failureScenario, links ...
 		}
 	}
 	p.TunnelStates = readings
+	return sim.tracePacket(p, now, scenario, modeled), nil
+}
+
+// A DNS test and each follow-up share the policy and network snapshot.
+// Withdrawing a subnet for one address must not remove a tailnet's peers
+// from later tests, including MagicDNS on that same account.
+func (sim *router) tracePacket(p packet, now time.Time, scenario failureScenario, modeled bool) map[string]any {
+	var omitted map[string]*link
 	for _, id := range scenario.Private {
-		history := known[id]
+		history := sim.claims[id]
 		target := p
+		if v := sim.conf.Profile.devices.pathFor(p.IP, id); v != nil {
+			target.IP = v.IP
+		}
 		if p.Query {
 			target.Query, target.IP = false, reverseAddress(p.Domain)
 		}
-		if history != nil && history.claimed(target) {
+		if history != nil && sim.links[id] != nil && history.claimed(target) {
+			if omitted == nil {
+				omitted = make(map[string]*link)
+			}
+			omitted[id] = sim.links[id]
 			delete(sim.links, id)
 		}
 	}
 	d, tail, detail := sim.routeDecision(p, now, simulate)
 	var outcome simulatedOutcome
 	result := map[string]any{"modeled": modeled}
+	sim.noteDevice(result, d.device, p)
+	if d.plan != nil {
+		result["devicePathReason"] = d.plan.reason
+	}
 	access := d
 	var targets []resolver
 	var dnsID string
 	var magic, missing bool
 	if p.Query {
 		id, m := sim.dnsRoute(d, tail)
-		missing = slices.Contains(sim.conf.Env.Servers, unknownResolver) && unresolvedDNS(d, &s.Profile, id, m)
+		missing = slices.Contains(sim.conf.Env.Servers, unknownResolver) && unresolvedDNS(d, &sim.conf.Profile, id, m)
 		dnsID, magic, _, targets = sim.protectedDNS(&d, tail)
 		access = d
 		access.Route = dnsID
@@ -380,7 +404,47 @@ func (r *router) trace(s settings, p packet, scenario failureScenario, links ...
 			result["tailMatch"] = detail
 		}
 	}
-	return result, nil
+	for id, l := range omitted {
+		sim.links[id] = l
+	}
+	if p.Query {
+		if d.dnsNoFallback {
+			result["dnsNoFallback"] = true
+		}
+		var addresses []netip.Addr
+		if dnsID == localAnswer {
+			addresses = d.answers
+		} else if magic && outcome.Route == dnsID {
+			if status := sim.tailStatus(dnsID); status != nil && status.State == "Running" && status.Suffix != "" {
+				addresses = peerAddresses(p.Domain, status.Peers)
+			}
+		}
+		if len(addresses) > 0 {
+			result["answers"] = addresses
+			result["connections"] = sim.traceAnswers(p, addresses, now, scenario, modeled)
+		}
+	}
+	return result
+}
+
+func (sim *router) traceAnswers(q packet, addresses []netip.Addr, now time.Time, scenario failureScenario, modeled bool) []map[string]any {
+	proto, port := q.FollowProtocol, q.FollowPort
+	if proto == "" {
+		proto = "tcp"
+	}
+	if port == 0 {
+		port = 443
+	}
+	if (proto != "tcp" && proto != "udp") || port < 1 || port > 65535 || port == 53 {
+		return nil
+	}
+	rows := make([]map[string]any, 0, len(addresses))
+	for _, ip := range addresses {
+		p := packet{owner: q.owner, network: q.network, TunnelStates: q.TunnelStates,
+			IP: ip, Domain: q.Domain, Protocol: proto, Port: port}
+		rows = append(rows, map[string]any{"ip": ip.String(), "result": sim.tracePacket(p, now, scenario, modeled)})
+	}
+	return rows
 }
 
 func main() {}

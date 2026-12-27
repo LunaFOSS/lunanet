@@ -36,6 +36,7 @@ internal fun Doc.connectionUse(p: Doc, c: Doc): String = with(ConnectionUse(p, c
     buildList {
         if (default) add(if (p.internet == c.id) "Default" else "Default group")
         if (privateDevices) add("Private devices")
+        if (hasDeviceOn(c.id)) add("Saved devices")
         if (dns) add("DNS")
         if (backup) add("Backup")
         if (dnsBackup) add("DNS backup")
@@ -67,16 +68,22 @@ internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
             fallback == "lan" -> "The backup only allows local traffic outside the VPN."
             else -> "Apps using the default connection will try ${routeName(fallback)}."
         })
-        if (use.privateDevices) add("Private devices on ${c.name} may become unreachable.")
+        if (hasDeviceOn(c.id)) add("Saved devices need another path while this network is off.")
+        else if (use.privateDevices) add("Private devices on ${c.name} may become unreachable.")
         // DNS has its own fallback even when it follows the default connection.
         val followsDefault = dns == "route" && lostDefault
+        val magic = c.isTail && p.text("resolver").isEmpty()
         val ruleDnsBackup = available(dnsFallback) && use.rules.any { rule ->
-            val lookup = rule.text("dns").ifBlank { if (rule.text("resolver").isBlank()) dns else "route" }
+            if (rule.optBoolean("dnsNoFallback") || rule.localAnswer) return@any false
+            val inheritsDns = rule.text("dns").isEmpty() && rule.text("resolver").isEmpty()
+            val lookup = if (inheritsDns) dns else rule.text("dns").ifBlank { "route" }
             val target = if (lookup == "route") rule.text("route") else lookup
-            c.matchesConnection(target) && !available(target)
+            val ruleMagic = if (inheritsDns) magic else c.isTail && rule.text("resolver").isEmpty()
+            !ruleMagic && c.matchesConnection(target) && !available(target)
         }
         if (use.dns || ruleDnsBackup || followsDefault && (available(fallback) || available(dnsFallback))) add(when {
             use.dns && available(dns) && !ruleDnsBackup -> "DNS lookups can use another selected server in the group."
+            magic && !ruleDnsBackup -> "MagicDNS lookups on this network will fail."
             !available(dnsFallback) -> "DNS lookups using this connection may fail."
             dnsFallback == "direct" || dnsFallback == "lan" -> "DNS lookups may go outside the VPN."
             else -> "DNS lookups will try ${routeName(dnsFallback)}."
@@ -108,6 +115,8 @@ internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signi
     val impact = if (c.id in profile.activeIds) disconnectWarning(profile, c, running = disconnect) else null
     val status = profiles.any { p -> p.rows("rules").any { it.text("tunnelId") == c.id } }
     return listOfNotNull("$action $scope? $data", impact,
+        if (impact == null && hasDeviceOn(c.id))
+            "Saved devices lose this path. Devices with no other path stay blocked." else null,
         if (rows("protections").any { it.text("requirement") == c.id })
             "Global protections keep this requirement. Choose a replacement in Rules → Firewall → Global protections." else null,
         if (status) "Rules that check its status will block matching traffic until you change or remove the condition." else null,

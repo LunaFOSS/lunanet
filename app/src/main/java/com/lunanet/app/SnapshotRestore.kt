@@ -46,11 +46,19 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         if (current.rows("protections").isNotEmpty())
             warnings += "Your current global protections stay in effect. Traffic that requires a missing VPN stays blocked."
         val recovered = savedClients.values.filter { it.isTail && currentClients[it.id]?.isTail != true }
-        val renew = current.changedProtectedVpns(saved)
+        val renew = current.changedPinnedVpns(saved)
         if (renew.isNotEmpty())
-            warnings += "A restored VPN differs from the one required by a global protection. Choose it in Rules to trust it."
+            warnings += "A restored VPN differs from one required by a global protection or saved device. The original requirement stays in effect."
         val recoveredIds = recovered.mapTo(hashSetOf()) { it.id }
         val fresh = (recoveredIds + renew).associateWith { newId() }
+        val losesPath = current.rows("devices").any { device ->
+            device.devicePaths().any { path ->
+                val route = path.text("route")
+                route in currentClients && (route !in savedClients || route in fresh)
+            }
+        }
+        if (losesPath)
+            warnings += "Some saved device paths will be unavailable. Devices with no usable path stay blocked."
         val retained = savedClients.keys.filterNot { it in recoveredIds }.associateWith { fresh[it] ?: it }
         if (recovered.isNotEmpty()) warnings += "Sign in again to ${recovered.names()}. These Tailscale networks will be off with no exit node."
         val removed = currentClients.values.filter { it.isTail && savedClients[it.id]?.isTail != true }

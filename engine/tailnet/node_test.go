@@ -116,6 +116,70 @@ func TestPeerDirectEndpoint(t *testing.T) {
 	}
 }
 
+func TestPeerStatusKeepsOnlyTheActivePath(t *testing.T) {
+	now := time.Now()
+	p := &ipnstate.PeerStatus{
+		ID: "device", InNetworkMap: true, Online: true, Active: true, Relay: "lab",
+		LastHandshake: now, LastWrite: now, RxBytes: 920, TxBytes: 320,
+		Protocol: ipnstate.ProtocolWireGuardV1,
+	}
+	status := &ipnstate.Status{
+		BackendState: "Running", CurrentTailnet: &ipnstate.TailnetStatus{},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{{}: p},
+	}
+	path := func() *peerPath {
+		t.Helper()
+		current := fromStatus(status, "").Peers[0].Path
+		if current == nil {
+			t.Fatal("missing traffic evidence")
+		}
+		return current
+	}
+	if got := path(); !got.Active || got.Relay != "lab" || got.LastHandshake != now.UnixMilli() ||
+		got.LastWrite != now.UnixMilli() || got.LastSeen != 0 || got.TxBytes != 320 || got.RxBytes != 920 ||
+		got.Protocol != p.Protocol {
+		t.Fatal("missing DERP session details")
+	}
+	p.CurAddr = "192.0.2.3:443"
+	if path().Relay != "" {
+		t.Fatal("home relay mistaken for a relayed path")
+	}
+	p.CurAddr, p.PeerRelay = "", "[2001:db8::7]:4170:vni:12"
+	if got := path(); got.PeerRelay != "[2001:db8::7]:4170" || got.Relay != "" {
+		t.Fatal("peer relay mistaken for DERP")
+	}
+	p.Active = false
+	if got := path(); got.Active || got.PeerRelay != "" || got.Relay != "" {
+		t.Fatal("stale endpoint displayed for an idle peer")
+	}
+	p.Active, p.Online, p.LastSeen = true, false, now
+	if got := path(); got.Active || got.PeerRelay != "" || got.Relay != "" || got.LastSeen != now.UnixMilli() {
+		t.Fatal("offline peer retained an active path")
+	}
+}
+
+func TestConnectTimesStayWithThePeerAndNetwork(t *testing.T) {
+	var times peerConnects
+	s := &snapshot{Status: Status{Peers: []Peer{
+		{ID: "device", Path: &peerPath{Active: true}},
+		{ID: "other", Path: &peerPath{Active: true}},
+	}}}
+	start := time.Now().Add(-25 * time.Millisecond)
+	times.record("device", start)
+	times.record("other", start.Add(-time.Hour))
+	times.apply(s)
+	if s.Peers[0].Path.TCPConnectMs < 25 || s.Peers[1].Path.TCPConnectMs != 0 {
+		t.Fatal("peer timings missing or stale")
+	}
+	times.clear()
+	times.record("device", start)
+	next := &snapshot{Status: Status{Peers: []Peer{{ID: "device", Path: &peerPath{Active: true}}}}}
+	times.apply(next)
+	if next.Peers[0].Path.TCPConnectMs != 0 {
+		t.Fatal("a dial from the previous network supplied the new timing")
+	}
+}
+
 func TestPeerAndSubnetScope(t *testing.T) {
 	if fromStatus(&ipnstate.Status{BackendState: "Running"}, "").State == "Running" {
 		t.Fatal("published a device list before receiving a network map")
@@ -172,7 +236,7 @@ func TestDialUnavailableAndMissingRoute(t *testing.T) {
 			}
 		}
 	}
-	const address = "192.168.1.10:443"
+	const address = "192.168.1.42:443"
 	for _, state := range []string{"Starting", "NeedsLogin", "Unavailable", "Stopped"} {
 		check(state, address, ErrUnavailable)
 	}

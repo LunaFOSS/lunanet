@@ -58,7 +58,7 @@ internal fun Profiles(app: NetApplication, cfg: Doc, p: Doc) {
                 Caption("All conditions must match. Leave blank for manual use.")
                 Pick("Network", draft.text("trigger"), networks) { draft = draft.change("trigger" to it) }
                 Field("Wi-Fi name", draft.text("wifi")) { draft = draft.change("wifi" to it) }
-                if (draft.text("wifi").isNotBlank() && !cfg.optBoolean("readWifi")) Caption("Turn on Wi-Fi name access in Permissions and app lock.")
+                if (draft.text("wifi").isNotBlank()) WifiNameAccess(app, cfg)
                 Field("Time period", hours, trailingIcon = { TimeFormatHelp() }) { draft = draft.change("hours" to it.trim()) }
                 if (!validTime) RuleWarning("Enter two different times, e.g. 09:00-17:00.")
                 Line("While an app is open", if (pkg.isEmpty()) "Any app" else appDisplayName(pkg), Icons.Outlined.Widgets, { chooseApp = true },

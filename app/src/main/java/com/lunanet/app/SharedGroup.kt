@@ -102,7 +102,7 @@ private fun SharedGroup.contentProblem(group: Doc): String? {
         SharedGroup.NETWORKS -> {
             val names = group.values("ssids")
             when {
-                names.isEmpty() || names.any { it.isBlank() || it == "<unknown ssid>" || '\n' in it } -> "Enter each Wi-Fi name."
+                names.isEmpty() || names.any { it.isBlank() || it == UNKNOWN_WIFI_NAME || '\n' in it } -> "Enter each Wi-Fi name."
                 names.distinct().size != names.size -> "Remove duplicate Wi-Fi names."
                 else -> null
             }
@@ -187,6 +187,10 @@ internal fun Doc.sharedReferenceProblem(profile: Doc): String? {
     for (kind in SharedGroup.entries) {
         val id = text(kind.field)
         if (id.isNotEmpty() && profile.sharedGroup(kind, id) == null) return "Choose an available ${kind.shortTitle}."
+    }
+    if (localAnswer && text("destinationGroup").isNotEmpty() &&
+        profile.sharedGroup(SharedGroup.DESTINATIONS, text("destinationGroup"))?.text("domains").isNullOrBlank()) {
+        return "Choose a destination group with at least one website name."
     }
     val group = profile.sharedGroup(SharedGroup.NETWORKS, text("networkGroup"))
     if (group != null) {

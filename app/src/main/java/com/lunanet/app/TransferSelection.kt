@@ -31,6 +31,16 @@ private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
     if (file.links.isNotEmpty()) put("VPNs and Tailscale", file.links.map {
         SettingItem(it.id, it.name, listOf(it.infoLine(), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
     })
+    if (file.devices.isNotEmpty()) put("Saved devices", file.devices.map { device ->
+        val count = device.rows("services").size
+        val label = joinFields(device.text("hostname"), device.text("virtual"),
+            when (count) { 0 -> ""; 1 -> "1 service"; else -> "$count services" },
+            if (device.id in keptDevices) "Already saved · Keeps original paths" else "")
+        val paths = device.devicePaths().joinToString("\n") { path ->
+            joinFields(path.text("ip"), file.data.deviceRouteLabel(path), path.deviceWifiLabel())
+        }
+        SettingItem(device.id, device.name, "$label\n$paths")
+    })
     if (file.protections.isNotEmpty()) put("Global protections", file.protections.map {
         val state = if (it.optBoolean("enabled")) "On" else "Off"
         SettingItem(it.id, it.name, "$state · ${file.data.protectionLabel(it.text("requirement"))}")
@@ -78,6 +88,17 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
         if (review.error.isNotBlank()) item { RuleWarning(review.error) }
         if (review.importing && file.protections.any { it.id in selected })
             item { Caption("Imported protections apply across all profiles. Your existing protections stay in effect.") }
+        if (review.importing && file.devices.any { it.id in selected }) {
+            item { Caption("Imported devices and services apply across all profiles. Conflicting addresses or hostnames stop the import.") }
+            if (!review.current.optBoolean("readWifi") && file.devices.any { device ->
+                    device.id in selected && device.devicePaths().any { it.has("wifi") }
+                }) item { Caption("Paths tied to a Wi-Fi name stay off until you enable Wi-Fi name access in Settings.") }
+            if (file.devices.any { device ->
+                    device.id in selected && device.id !in review.keptDevices && device.devicePaths().any { it.optBoolean("anyWifi") }
+                }) item { RuleWarning("Some devices allow any Wi-Fi. Another network could have a different device at the same IP.") }
+        }
+        if ((review.replace && review.current.rows("devices").isNotEmpty()) || review.keptDevices.any { it in selected })
+            item { Caption("Existing devices keep their original paths. A copy of a removed network won’t take over its path.") }
         if (review.replace && review.current.rows("protections").isNotEmpty())
             item { Caption("Local protections still require their original VPNs. Review missing networks in Rules after import.") }
         if (file.views.any { it.id in selected && it.query.appGroup?.let { group -> group.profileId !in selected } == true })
@@ -97,8 +118,10 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
                 Panel {
                     Line(title, when (title) {
                         "Profiles" -> "$count of ${rows.size} · Rules and filter lists"
-                        "VPNs and Tailscale" -> "$count of ${rows.size}" +
-                            if (required.isEmpty()) "" else " · ${required.size} required"
+                        "VPNs and Tailscale", "Saved devices" -> {
+                            val needed = rows.count { it.id in required }
+                            "$count of ${rows.size}" + if (needed == 0) "" else " · $needed required"
+                        }
                         else -> "$count of ${rows.size}"
                     }, onClick = {
                         review.expanded = if (open) review.expanded - title else review.expanded + title

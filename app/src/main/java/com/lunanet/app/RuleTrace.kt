@@ -59,6 +59,7 @@ internal fun Doc.tailTraceDetail(response: Doc): String {
 internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () -> Unit, target: TraceTarget = TraceTarget()) {
     var dnsTest by remember { mutableStateOf(target.dnsName.isNotEmpty()) }
     var packet by remember { mutableStateOf(env.change("protocol" to "tcp", "port" to "443",
+        "followProtocol" to "tcp", "followPort" to "443",
         "ip" to target.ip, "domain" to target.dnsName)) }
     var scenario by remember(cfg, p) { mutableStateOf(FailureScenario.empty) }
     var history by remember(cfg, p, scenario) { mutableStateOf(false) }
@@ -81,9 +82,18 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
         }
         Field(if (dnsTest) "DNS name" else "Website name", packet.text("domain")) { field("domain", it.trim()) }
         if (!dnsTest) Field("IP address", packet.text("ip")) { field("ip", it.trim()) }
+        DevicePicker(cfg, "Test a saved device", services = true, namedOnly = dnsTest) { device, service ->
+            field("domain", if (dnsTest) device.text("hostname") else "")
+            if (!dnsTest) field("ip", device.text("virtual"))
+            if (service != null) {
+                field(if (dnsTest) "followProtocol" else "protocol", service.text("protocol"))
+                field(if (dnsTest) "followPort" else "port", service.getInt("port").toString())
+            }
+        }
         Caption("Local simulation · No traffic sent")
         val proto = if (dnsTest) packet.text("dnsProtocol", "udp") else packet.text("protocol")
         val port = if (dnsTest) "53" else packet.text("port")
+        val followPort = packet.text("followPort").toIntOrNull() ?: -1
         Disclosure("Test conditions", "${ruleNetworks[network] ?: "Offline"} · ${proto.uppercase()} · Port $port") {
             Field("App package name", packet.text("app")) { field("app", it.trim()) }
             if (!dnsTest) Field("Port", packet.text("port")) { field("port", it) }
@@ -91,6 +101,14 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
             Toggle("App in background", "", packet.optBoolean("background")) { field("background", it) }
             StateTestFields(cfg, p, packet, scenario.down, network == "offline",
                 network != env.text("network") || ssid != env.text("ssid"), ::field)
+        }
+        if (dnsTest) {
+            val followProtocol = packet.text("followProtocol")
+            Disclosure("Connection after DNS", "${followProtocol.uppercase()} · Port ${packet.text("followPort")}") {
+                Caption("For local answers and known MagicDNS addresses, test a connection to each IP.")
+                Field("Destination port", packet.text("followPort")) { field("followPort", it.trim()) }
+                Pick("Connection protocol", followProtocol, ruleProtocols - "") { field("followProtocol", it) }
+            }
         }
         Panel {
             ScenarioChooser(cfg, p, scenario, env) { scenario = it }
@@ -104,13 +122,15 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
         key(packet, dnsTest, scenario, cfg, p, phase, env.optJSONArray("servers")?.toString(), env.text("handle"), env.text("network"), env.text("ssid"),
             env.opt("metered"), env.opt("roaming"), env.optJSONArray("lanRoutes")?.toString()) {
             val invalidBattery = packet.invalidTestBattery()
+            val invalidPort = dnsTest && (followPort !in 1..65535 || followPort == 53)
             if (invalidBattery) RuleWarning("Enter a battery level from 0 to 100%.")
-            TraceRun(app, cfg, p, env, phase, dnsTest, scenario,
-                enabled = !invalidBattery && (!dnsTest || packet.text("domain").isNotBlank())) {
-                packet.change("port" to (port.toIntOrNull() ?: -1), "protocol" to proto, "query" to dnsTest,
-                    "network" to network, "ssid" to ssid,
-                    "ip" to if (dnsTest) null else packet.text("ip"), "background" to packet.optBoolean("background"))
-            }
+            if (invalidPort) RuleWarning("For the connection after DNS, choose a port from 1 to 65535 other than DNS port 53.")
+            val sample = packet.change("port" to (port.toIntOrNull() ?: -1), "protocol" to proto, "query" to dnsTest,
+                "network" to network, "ssid" to ssid, "followPort" to followPort.takeIf { dnsTest },
+                "followProtocol" to packet.text("followProtocol").takeIf { dnsTest },
+                "ip" to if (dnsTest) null else packet.text("ip"), "background" to packet.optBoolean("background"))
+            TraceRun(app, cfg, p, env, phase, sample, scenario,
+                enabled = !invalidBattery && !invalidPort && (!dnsTest || packet.text("domain").isNotBlank()))
         }
     }
     if (choose) AppPicker(app, { choose = false }) {
@@ -121,8 +141,8 @@ internal fun Trace(app: NetApplication, cfg: Doc, p: Doc, env: Doc, close: () ->
 
 @Composable
 private fun TraceRun(
-    app: NetApplication, cfg: Doc, profile: Doc, env: Doc, phase: Phase, dnsTest: Boolean, scenario: FailureScenario,
-    enabled: Boolean, sample: () -> Doc,
+    app: NetApplication, cfg: Doc, profile: Doc, env: Doc, phase: Phase, packet: Doc, scenario: FailureScenario,
+    enabled: Boolean,
 ) {
     var result by remember { mutableStateOf<Doc?>(null) }
     var error by remember { mutableStateOf("") }
@@ -131,7 +151,6 @@ private fun TraceRun(
     MainButton(if (pending) "Testing…" else "Run test", enabled = !pending && enabled) {
         error = ""
         result = null
-        val packet = sample()
         pending = true
         scope.launch {
             try {
@@ -155,17 +174,32 @@ private fun TraceRun(
         }
     }
     if (error.isNotEmpty()) RuleWarning(error)
-    result?.let { TraceResult(cfg, profile, it, phase, dnsTest, scenario) }
+    result?.let { trace ->
+        TraceResult(cfg, profile, trace, phase, packet.optBoolean("query"), scenario)
+        val connections = trace.rows("connections")
+        if (connections.isNotEmpty()) {
+            Section("After DNS · ${packet.text("followProtocol").uppercase()} ${packet.getInt("followPort")}")
+            Caption("Assumes Luna can see the name when the app connects.")
+            DisclosureGroup {
+                for (connection in connections) {
+                    TraceResult(cfg, profile, connection.getJSONObject("result"), phase, false, scenario, connection.text("ip"))
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest: Boolean, scenario: FailureScenario) {
+private fun TraceResult(
+    cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest: Boolean, scenario: FailureScenario, address: String = "",
+) {
     val d = res.getJSONObject("decision")
     val route = d.text("Route")
     val tail = res.text("tailRoute")
     val backup = res.text("tailBackup")
     val skipped = res.optBoolean("directSkipped")
     val dnsRoute = res.text("dnsRoute")
+    val local = dnsRoute == LOCAL_ANSWER
     val attempts = res.values("available")
     val effective = if (dnsTest) dnsRoute else route
     val requested = res.text("deniedRoute").ifEmpty { effective }
@@ -176,6 +210,7 @@ private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest:
     val summary = when {
         issue.isNotEmpty() -> "Unknown"
         route == "block" || dnsRoute == "block" -> "Blocked"
+        local -> LOCAL_ANSWER_LABEL
         !simulated && phase != Phase.ON -> "Configured for ${cfg.routeName(effective)}"
         selected.isEmpty() -> if (dnsTest) "DNS lookup fails" else "No available connection"
         res.optBoolean("magicDNS") -> "MagicDNS · ${cfg.routeName(selected)}"
@@ -188,6 +223,7 @@ private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest:
         d.text("Protection").isNotEmpty() -> "Global protection · ${d.text("Protection")}"
         res.text("interactive") == "block" -> if (d.text("Reason") == "Outside allowlist")
             "No approval matches this request" else "Blocked by a saved decision"
+        d.text("Reason") == "Local DNS name" -> LOCAL_NAME_BLOCKED
         dnsTest && route != "block" && d.text("DNSRule").isNotBlank() &&
             (!res.optBoolean("magicDNS") || dnsRoute == d.text("DNS")) -> "DNS rule · ${d.text("DNSRule")}"
         dnsTest && route != "block" && d.text("DNS") == "block" -> "DNS lookups blocked by this profile"
@@ -198,23 +234,33 @@ private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest:
             "Restricted route" -> "Restricted by your profile"
             "Unknown app" -> "Your profile blocks unidentified apps"
             "Network operator data unavailable", "Country data unavailable" -> d.text("Reason")
-            else -> d.text("Reason").stateIssueDescription() ?: "Default for ${profile.name}"
+            else -> deviceDecisionLabel(d.text("Reason")) ?: d.text("Reason").stateIssueDescription() ?: "Default for ${profile.name}"
         }
     }
-    Panel {
-        Line(summary, reason)
+    val expectation = if (scenario.checksOutcome) outcome.text("expectation").expectationLabel() else ""
+    @Composable fun Details() {
+        res.recordedDevice()?.let { device ->
+            Line("Saved device", joinFields(device.name, device.service))
+            if (dnsTest || route == "block") Line("Virtual IP", device.virtual)
+            else {
+                Line("Virtual IP → Device IP", "${device.virtual} → ${device.ip}")
+                Line("Device path", cfg.routeName(res.text("deviceRoute")))
+                if (res.text("devicePathReason").isNotEmpty()) Line("Path selection", res.text("devicePathReason"))
+                if (attempts.size > 1) Line("If unavailable", attempts.drop(1).joinToString(" → ") { cfg.routeName(it) })
+            }
+        }
         if (scenario.checksOutcome) {
-            val status = outcome.text("expectation")
-            if (status == "miss") RuleWarning(status.expectationLabel()) else Caption(status.expectationLabel())
+            if (outcome.text("expectation") == "miss") RuleWarning(expectation) else Caption(expectation)
             if (scenario.expected == "protected" && outcome.optBoolean("directEligible") && !selected.directRoute)
                 Caption("A route outside the VPN is also eligible.")
         }
         if (d.text("Protection").isNotEmpty()) Caption(cfg.protectionLabel(d.text("Restriction")))
         if (d.text("ProtectedBackup").isNotEmpty()) Line("Backup restricted by", d.text("ProtectedBackup"))
         if (issue.isEmpty() && outcome.values("skipped").isNotEmpty()) Line("DNS timeouts", outcome.values("skipped").joinToString(" → "))
-        if (issue.isEmpty() && dnsTest && outcome.text("server").isNotBlank() && !res.optBoolean("magicDNS"))
+        if (issue.isEmpty() && dnsTest && !local && outcome.text("server").isNotBlank() && !res.optBoolean("magicDNS"))
             Line("DNS server", outcome.text("server"))
-        if (res.optBoolean("modeled")) Caption("Assumes enabled WireGuard servers are available except those you turned off in this test.")
+        if (dnsTest && res.optBoolean("dnsNoFallback")) Line("DNS backup", "Disabled by rule")
+        if (res.optBoolean("modeled") && !local) Caption("Assumes enabled WireGuard servers are available except those you turned off in this test.")
         if (res.text("interactive") == "ask") Line("Firewall", "Ask before forwarding")
         if (res.text("interactive") == "allow") Line("Firewall", "Saved approval")
         if (backup.isNotBlank()) {
@@ -234,15 +280,15 @@ private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest:
             }
             Line(label, cfg.tailTraceDetail(res))
         }
-        if (!dnsTest && route != "block") Caption("Choose DNS lookup to test the resolver separately.")
-        if (effective != "block" && !simulated && phase != Phase.ON)
+        if (!dnsTest && address.isEmpty() && route != "block") Caption("Choose DNS lookup to test the resolver separately.")
+        if (effective != "block" && !local && !simulated && phase != Phase.ON)
             Caption("Start Luna Net to check available connections and backups.")
         else if (issue.isEmpty() && effective != "block" && selected.isEmpty()) {
             Caption(if (scenario.network == "offline") "No network available."
                 else if (dnsTest) "No eligible DNS server would reply." else "No eligible path remains.")
         }
         Disclosure("Decision details", res.ruleMatchSummary()) {
-            Line(if (dnsTest) "Requested DNS route" else "Requested connection", cfg.routeName(requested))
+            if (!local) Line(if (dnsTest) "Requested DNS route" else "Requested connection", cfg.routeName(requested))
             res.stateDetails(cfg).forEach { (label, value) -> Line(label, value) }
             res.ruleTraceFields().forEach { (label, value) -> Line(label, value) }
             if (res.has("websiteCheck")) Line("Website check", when {
@@ -256,5 +302,14 @@ private fun TraceResult(cfg: Doc, profile: Doc, res: Doc, phase: Phase, dnsTest:
             if (d.text("DNSRule").isNotBlank()) Line("DNS rule", d.text("DNSRule"))
             if (!dnsTest) Line("Connections to try", attempts.joinToString(" → ") { cfg.routeName(it) }.ifEmpty { "None" })
         }
+    }
+    if (address.isEmpty()) Panel {
+        Line(summary, reason)
+        if (dnsTest && res.rows("connections").isEmpty() && res.values("answers").isNotEmpty())
+            DetailField("Addresses", res.values("answers").joinToString("\n"))
+        Details()
+    } else Disclosure(joinFields(address, summary), joinFields(reason, expectation)) {
+        Caption(reason)
+        Details()
     }
 }

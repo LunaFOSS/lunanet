@@ -180,7 +180,7 @@ internal fun SavedViews(
             navigation.openQuery(item.source, query)
         }
     }
-    alerts?.let { item -> ActivityAlertEditor(app, item) { alerts = null } }
+    alerts?.let { item -> ActivityAlertEditor(app, item, labels) { alerts = null } }
     if (history) ActivityAlertHistory(app, close = { history = false }, open = navigation::openEvent)
 }
 
@@ -273,7 +273,7 @@ private fun SavedViewEditor(
     }
     filters?.let { draftFilters ->
         val rows = if (draft.source == HistorySource.EVENTS) state.events else state.daily
-        val names = if (draft.source == source) labels else historyAppNames(rows)
+        val names = if (draft.source == source) labels else historyLabels(rows)
         ActivityFilterEditor(draftFilters, draft.source, running, names, rows, state.sessionStart, trackers,
             close = { filters = null }) {
             draft = draft.copy(query = it)

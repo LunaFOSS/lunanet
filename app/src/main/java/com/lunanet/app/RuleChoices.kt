@@ -24,7 +24,7 @@ internal fun Doc.routes(): Map<String, String> = buildMap {
     }
 }
 
-internal fun Doc.routeName(id: String) = routes()[id] ?: "Unavailable"
+internal fun Doc.routeName(id: String) = if (id == LOCAL_ANSWER) LOCAL_ANSWER_LABEL else routes()[id] ?: "Unavailable"
 
 private val builtInRoutes = mapOf(
     "direct" to "Regular internet · no VPN", "lan" to "Local network only", "block" to "Block",

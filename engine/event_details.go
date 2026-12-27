@@ -17,6 +17,29 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 		e.reason = eventLabel(r.conf.Protection)
 	}
 	info := e.details
+	r.noteDevice(info, d.device, p)
+	if d.plan != nil {
+		info["devicePathAttempted"] = false
+		for i, path := range d.plan.facts {
+			if c := r.metadata(path.Route); c.Name != path.Route {
+				d.plan.facts[i].Name = eventLabel(c.Name)
+			}
+		}
+		info["devicePaths"] = d.plan.facts
+		if d.plan.reason != "" {
+			info["devicePathReason"] = d.plan.reason
+		}
+	}
+	if d.device != nil && !p.Query {
+		switch d.Reason {
+		case "Device route unavailable", "Virtual address conflict", "Device Wi-Fi unavailable":
+			info["devicePath"] = d.Reason
+		default:
+			if d.Route != "block" {
+				info["devicePath"] = "available"
+			}
+		}
+	}
 	p.noteState(info)
 	if sample := r.lastTunnels.Load(); len(p.TunnelStates) > 0 && sample != nil {
 		info["tunnelNames"] = sample.names
@@ -102,6 +125,39 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 	return e
 }
 
+// Retain the original request and failed attempts, but attribute traffic,
+// approval and rule matches to the endpoint actually being opened.
+func (r *router) retryDevice(e *event, d decision) {
+	info := e.details
+	info["devicePathAttempted"] = false
+	if isDirect(e.d.Route) {
+		info["devicePathReason"] = "Local connection failed"
+	} else {
+		info["devicePathReason"] = "Previous VPN connection failed"
+	}
+	e.d, e.p.mapped, e.reason = d, d.device, d.Reason
+	e.tunnel = connection{ID: d.Route}
+	e.p.operator, e.p.asn = "", ""
+	for _, key := range []string{"operator", "asn", "country", "matches", "matchCount", "stop", "stoppedBy", "bypassFilters", "fallbackName"} {
+		delete(info, key)
+	}
+	if d.Bypass {
+		info["bypassFilters"] = true
+	}
+	if _, exists := info["policyTail"]; exists {
+		info["policyTail"] = d.automatic
+	}
+	info["fallbackRoute"] = d.Route
+	if c := r.metadata(d.Route); c.Name != d.Route {
+		info["fallbackName"] = eventLabel(c.Name)
+	}
+	if isDirect(d.Route) {
+		info["routePinned"] = true
+	}
+	d.log.write(info, true)
+	r.noteDevice(info, d.device, e.p)
+}
+
 // Bound repeated copies of labels from imported profiles and peer maps.
 func eventLabel(name string) string {
 	if len(name) <= 256 {
@@ -124,7 +180,10 @@ func (e *event) noteAttempt(a attempt, start time.Time, err error) {
 	if a.alternate {
 		e.details["directBackupAttempt"] = true
 	}
-	if e.d.tailBackup || err != nil {
+	if e.d.device != nil {
+		e.details["deviceDirectIP"] = e.d.device.IP.String()
+	}
+	if e.d.tailBackup || e.d.device != nil || err != nil {
 		e.details["directAttemptMs"] = time.Since(start).Milliseconds()
 	}
 	if err != nil {
@@ -174,7 +233,7 @@ func (e *event) noteReply(status string, reply []byte) {
 	if len(reply) < 12 {
 		return
 	}
-	if status != "closed" || e.details["dnsTransport"] == "magic" {
+	if status != "closed" || e.details["dnsTransport"] == "magic" || e.details["dnsTransport"] == localAnswer {
 		e.details["dnsLocalReply"] = true
 		if e.details["dnsTransport"] == nil {
 			e.details["dnsTransport"] = "local"
@@ -221,11 +280,15 @@ func (e *event) noteTailnet(c *tailClaims) {
 	if labels == nil {
 		return
 	}
-	name, direct := labels.devices[e.p.IP]
-	if !direct && !isTailIP(e.p.IP) {
+	ip := e.p.IP
+	if e.d.device != nil && !e.p.Query {
+		ip = e.d.device.IP
+	}
+	name, direct := labels.devices[ip]
+	if !direct && !isTailIP(ip) {
 		var best netip.Prefix
 		for prefix, candidate := range labels.subnets {
-			if prefix.Bits() > best.Bits() && prefix.Contains(e.p.IP) {
+			if prefix.Bits() > best.Bits() && prefix.Contains(ip) {
 				best, name = prefix, candidate
 			}
 		}

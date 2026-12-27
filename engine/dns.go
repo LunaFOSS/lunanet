@@ -24,27 +24,28 @@ func responseFor(q dnsmessage.Message, code dnsmessage.RCode) dnsmessage.Message
 	return dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true, RecursionDesired: q.RecursionDesired, RecursionAvailable: true, RCode: code}, Questions: q.Questions}
 }
 
-func answer(q dnsmessage.Message, peers []tailnet.Peer, code dnsmessage.RCode) []byte {
-	out := responseFor(q, code)
-	question := q.Questions[0]
+func peerAddresses(domain string, peers []tailnet.Peer) []netip.Addr {
+	var addresses []netip.Addr
 	for _, peer := range peers {
-		if !peerName(hostname(question.Name.String()), peer.Name) {
+		if !peerName(domain, peer.Name) {
 			continue
 		}
 		for _, text := range peer.IPs {
-			ip, err := netip.ParseAddr(text)
-			if err != nil {
-				continue
-			}
-			h := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 30}
-			if ip.Is4() && question.Type == dnsmessage.TypeA {
-				out.Answers = append(out.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AResource{A: ip.As4()}})
-			}
-			if ip.Is6() && question.Type == dnsmessage.TypeAAAA {
-				out.Answers = append(out.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AAAAResource{AAAA: ip.As16()}})
+			if ip, err := netip.ParseAddr(text); err == nil {
+				addresses = append(addresses, ip)
 			}
 		}
+		break
 	}
+	return addresses
+}
+
+func answer(q dnsmessage.Message, peers []tailnet.Peer, code dnsmessage.RCode) []byte {
+	if code == dnsmessage.RCodeSuccess {
+		name := hostname(q.Questions[0].Name.String())
+		return addressAnswer(q, peerAddresses(name, peers))
+	}
+	out := responseFor(q, code)
 	b, _ := out.Pack()
 	return b
 }
@@ -229,10 +230,16 @@ func selectDNS(d decision, private string, isTail func(string) bool) (id string,
 		}
 	}
 	if d.Route == "block" {
+		if d.Reason == "Local DNS name" {
+			return "block", false, "reserved"
+		}
 		return "block", false, "route"
 	}
 	if id == "block" {
 		return "block", false, "block"
+	}
+	if id == localAnswer {
+		return localAnswer, false, localAnswer
 	}
 	if d.DNSRule != "" {
 		source = "rule"
@@ -250,17 +257,17 @@ func selectDNS(d decision, private string, isTail func(string) bool) (id string,
 	return id, isTail(id) && d.Resolver == "", source
 }
 
-func (r *router) dnsTargets(id, custom string) []resolver {
+func (r *router) dnsTargets(id string, d decision) []resolver {
 	var targets []resolver
-	for i, route := range []string{id, r.conf.Profile.DNSFallback} {
+	for i, route := range []string{id, d.dnsBackup(&r.conf.Profile)} {
 		if route == "" || route == "block" {
 			continue
 		}
 		for _, target := range r.candidates(route) {
 			var servers []string
 			switch {
-			case i == 0 && custom != "":
-				servers = []string{custom}
+			case i == 0 && d.Resolver != "":
+				servers = []string{d.Resolver}
 			case target == "direct" || target == "lan":
 				servers = r.conf.Env.Servers
 			default:
@@ -394,12 +401,15 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 			d.Reason = "Rule"
 		}
 	}
-	fallback := pr.DNSFallback
+	fallback := d.dnsBackup(pr)
 	if magic || id == "block" || d.ProtectedBackup != "" && (len(targets) == 0 || !targets[len(targets)-1].backupRoute) {
 		fallback = ""
 	}
 	ev := r.startEvent(p, src, d, id, fallback)
 	ev.details["dnsSource"] = source
+	if d.dnsNoFallback {
+		ev.details["dnsNoFallback"] = true
+	}
 	if (source == "profile" || source == "rule") && (d.DNS == "" || d.DNS == "route") && id == d.Route {
 		ev.details["dnsFollowsApp"] = true
 	}
@@ -422,6 +432,13 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 		ev.details["dnsTransport"] = "local"
 		status = "blocked"
 		response = answer(q, nil, dnsmessage.RCodeRefused)
+	case id == localAnswer:
+		ev.details["dnsTransport"] = localAnswer
+		if d.device != nil && len(d.answers) == 0 {
+			response = ptrAnswer(q, hostname(d.device.Hostname))
+		} else {
+			response = addressAnswer(q, d.answers)
+		}
 	case magic:
 		ev.details["dnsTransport"] = "magic"
 		ev.reason += " · MagicDNS"

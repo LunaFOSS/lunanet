@@ -47,8 +47,9 @@ internal data class RuleQuery(
             RuleStatus.DISABLED -> !rule.optBoolean("enabled")
             RuleStatus.EXPIRED -> rule.optLong("expires") in 1..now
         }
-        if (!matchesStatus || action != null && action != rule.text("route") ||
-            folder != null && folder != rule.ruleGroup) return false
+        if (!matchesStatus || folder != null && folder != rule.ruleGroup) return false
+        if (action == LOCAL_ANSWER && !rule.localAnswer) return false
+        if (action != null && action != LOCAL_ANSWER && action != rule.text("route")) return false
         if (app != null && rule.text("appGroup") !in appGroups && app !in rule.packages()) return false
         return when (scope) {
             null -> true
@@ -129,7 +130,13 @@ internal fun RuleFilters(
                     if (view.filtering || query.action != null) {
                         val actions = remember(cfg, rules) {
                             val labels = cfg.ruleChoices()
-                            rules.map { it.text("route") }.distinct().associateWith { labels[it] ?: "Unavailable" }
+                            buildMap {
+                                if (rules.any { it.localAnswer }) put(LOCAL_ANSWER, LOCAL_ANSWER_LABEL)
+                                for (rule in rules) {
+                                    val route = rule.text("route")
+                                    put(route, labels[route] ?: "Unavailable")
+                                }
+                            }
                         }
                         RuleChoice("Action", query.action, actions) { change(query.copy(action = it)) }
                     }
@@ -208,13 +215,14 @@ private fun <T : Any> RuleChoice(
 }
 
 private val searchableFields = listOf("name", "description", "apps", "domains", "ips", "countries", "operators", "asns", "ruleGroup", "ports",
-    "category", "companyName", "exceptDomains", "protocol", "network", "ssid", "hours", "resolver", "phase", "route", "fallback", "dns")
+    "category", "companyName", "exceptDomains", "protocol", "network", "ssid", "hours", "resolver", "phase", "route", "fallback", "dns", "answer")
 
 @Composable
 internal fun matchingRules(cfg: Doc, profile: Doc, indexed: List<IndexedValue<Doc>>, term: String): List<IndexedValue<Doc>> {
     if (term.isBlank()) return indexed
     val labels = rememberAppNames(remember(indexed, profile) { indexed.flatMap { it.value.selectedPackages(profile) }.toSet() })
-    val choices = remember(cfg) { cfg.lookupChoices() + cfg.ruleChoices() + (TAIL_BACKUP to TAIL_BACKUP_LABEL) }
+    val choices = remember(cfg) { cfg.lookupChoices() + cfg.ruleChoices() + (TAIL_BACKUP to TAIL_BACKUP_LABEL) +
+        (LOCAL_ANSWER to LOCAL_ANSWER_LABEL) }
     val groups = remember(profile, term) {
         SharedGroup.entries.associate { kind ->
             kind.field to profile.rows(kind.collection).filter { kind.matches(it, term) }.mapTo(hashSetOf()) { it.id }

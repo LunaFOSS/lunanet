@@ -87,13 +87,17 @@ Luna uses the same rule order, conditions, exceptions, stops, lists and backups 
 
 Luna Net handles ordinary TCP and UDP DNS on port 53. Reading the question and reply adds no requests. A valid DNS error goes back to the app. If a resolver can’t be reached, Luna Net can try other configured servers, then the profile’s **If the DNS servers fail** route. This backup is independent of the traffic backup and uses its own DNS servers. A custom DNS-over-TLS setting or provider filter may therefore apply only to the primary route.
 
-Blocked lookups and MagicDNS queries skip public DNS backups. If a Tailscale route changes during a lookup, Luna Net rechecks before sending the question, trying a backup or accepting the answer. It discards stale replies. A question already sent can’t be recalled.
+Turn off **Use profile DNS backup** in a DNS rule to stop after the selected servers fail. Blocked lookups, local answers and MagicDNS queries skip public DNS backups. If a Tailscale route changes during a lookup, Luna Net rechecks before sending the question, trying a backup or accepting the answer. It discards stale replies. A question already sent can’t be recalled.
+
+An enabled, unexpired [local answer](GUIDE.md#local-dns-answers) reserves its names across the active profile. Only a rule targeting the name can send it to a resolver. A missing app match, a failed condition or an earlier stop that leaves no eligible DNS choice blocks the lookup. A matching block still wins. Changing profiles, disabling the rule or letting it expire can release that protection.
+
+Local answers return A and AAAA records with a 30-second lifetime. Other record types and missing address families return an empty answer locally. Apps may cache addresses across network changes or skip DNS entirely. A local answer grants no connection permission. The resulting traffic still needs an allowed route, and a shared IP alone cannot distinguish two private networks.
 
 Android Private DNS and apps with their own encrypted DNS can hide names. IP, port and app rules can still apply. **≈** marks a name inferred from DNS. If several names share an address, a conflicting match can appear in Activity but cannot select a route. See [how names are matched](CAPTURE_COMPARISON.md#which-name-did-the-app-use).
 
 ## Private devices and Tailscale
 
-With **Network → Private devices** on, automatic routing requires a unique, current match. Each Tailscale account has its own identity and device list. A route must also be usable inside that account’s Tailscale network.
+With **Network → Automatic Tailscale routing** on, automatic routing requires a unique, current match. Each Tailscale account has its own identity and device list. A route must also be usable inside that account’s Tailscale network.
 
 | Situation | Automatic routing |
 | --- | --- |
@@ -106,9 +110,23 @@ With **Network → Private devices** on, automatic routing requires a unique, cu
 
 Luna Net stores learned addresses, subnets, MagicDNS names and suffixes with each encrypted account, even when **Save new activity** is off. If Luna Net can’t save a new list, it keeps the destinations protected in memory and marks that network unavailable. If it can’t read a saved list at startup, it keeps the blocking policy in place.
 
-To release an obsolete entry, connect that network and choose **Network → Private devices → Review old destinations → Forget**. Other matching entries still apply. Removing an account deletes its list. Backups exclude these lists and Tailscale sign-ins.
+To release an obsolete entry, connect that network and choose **Network → Automatic Tailscale routing → Review old destinations → Forget**. Other matching entries still apply. Removing an account deletes its list. Backups exclude these lists and Tailscale sign-ins.
 
 **Your explicit route rules take priority.** A direct rule for `local` can send a home server’s address to a different device on hotel Wi-Fi. Restrict the rule to your home Wi-Fi or choose a named tailnet. A Tailscale backup still allows a direct attempt. [Direct-first routing](GUIDE.md#private-devices-and-failover) explains when Luna Net skips it. For sensitive destinations Luna Net has never learned, set a named route or block rule in advance.
+
+### Saved device addresses
+
+A [saved device](GUIDE.md#saved-devices-and-services) binds one virtual IP to an ordered list of private IPs, each on a specific network. While Luna handles traffic, it answers allowed standard DNS questions for a saved hostname locally. A reverse lookup of the virtual IP also stays local. A local DNS answer alone does not establish reachability. Private DNS and encrypted DNS inside apps can bypass these names. Removing a hostname releases the name for normal DNS resolution.
+
+- Apps and packet captures see the virtual IP. Luna opens TCP and UDP sockets to the real address on the selected route. IP rules can match either address. Use the virtual IP to distinguish identical real addresses. Port 53 on the virtual IP is blocked.
+- Explicit blocks, global protections and the profile’s access policy still apply. Automatic Tailscale routing can allow a saved Tailscale destination in private-only mode. An explicit rule can pin the virtual IP to a saved path or select a saved backup. A block on the virtual IP applies across paths. A block on a real IP prevents using that endpoint. The ordinary internet route and its backups cannot substitute for a missing path.
+- Luna evaluates each path separately and tries eligible paths in order. If a local TCP connection has a backup, it gets up to two seconds to open. A failed socket open can advance to another saved path. Interactive permissions are checked again for that endpoint. An open stream stays on its chosen path. Luna never retries a failed sign-in, moves a live SMB session or resends unanswered UDP packets.
+- A Tailscale target needs a current peer address or advertised subnet on that account. An exit node alone is insufficient. WireGuard needs an allowed route to the real IP. A local target needs a current LAN route and permission to go outside the VPN.
+- A local path alongside a VPN path defaults to **Selected Wi-Fi networks**. The current name must match one of the saved names exactly. If Android hides it, Luna skips that path. [Background access](GUIDE.md#android-permissions) lets Luna read names while another app is open. Luna never substitutes a previously observed name.
+- **Any Wi-Fi** explicitly allows all Wi-Fi names, including hidden names. A hotel or guest network can reuse your home server’s IP and receive a connection. Both Wi-Fi options recheck the active Android network, the local route and any required name before binding the socket to that network. A default internet route alone is insufficient.
+- **Wi-Fi names can be copied.** A name and subnet match cannot authenticate a network or a server. For sensitive services, verify the server’s identity in the app or pin access to an authenticated tunnel. Connecting to the real IP directly follows ordinary rules, outside the saved path list.
+- Luna checks virtual addresses against known LAN routes, selected WireGuard addresses and routes, and current Tailscale routes. Conflicts block the virtual address. When a path disappears, Luna closes affected flows on recheck. New connections can use another permitted path. Default internet routes and split defaults do not reserve the entire virtual address pool.
+- Removing a device, changing its virtual IP or replacing every endpoint reserves the old virtual IP across profiles. This prevents cached answers from reaching a different server. The reservation stores only the address. These protections apply to traffic handled by Luna. When Luna is off, Android and the current network determine where apps can connect.
 
 ## Luna Net’s own traffic
 

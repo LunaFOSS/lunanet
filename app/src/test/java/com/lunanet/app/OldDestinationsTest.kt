@@ -34,7 +34,7 @@ internal class OldDestinationsTest {
         app.links.value = listOf(running(home.id, 0), running(work.id, count))
         ui.setContent {
             LunaTheme(mapOf("accent" to "TEAL")) {
-                TailRuleSheet(app, cfg, p, {}, doc()) { op, args ->
+                TailRuleSheet(app, cfg, p, {}) { op, args ->
                     requests.add(op)
                     assertEquals(selected, args.text("id"))
                     reply(op, args)

@@ -14,6 +14,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal class TransferReview(val file: TransferCatalog, val current: Doc, val importing: Boolean) {
+    val keptDevices = if (!importing || file.devices.isEmpty()) emptySet() else {
+        val local = current.rows("devices").associateBy { it.id }
+        file.devices.filter { local[it.id]?.sameSavedDevice(it) == true }.mapTo(hashSetOf()) { it.id }
+    }
     var picked by mutableStateOf(file.all)
     val required by derivedStateOf { file.required(picked) }
     val selected by derivedStateOf { picked + required }

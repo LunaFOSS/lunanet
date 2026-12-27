@@ -16,12 +16,17 @@ internal enum class ProtectionPage(val title: String) {
 
 @Composable
 internal fun ProtectionReports(app: NetApplication, profile: Doc, page: ProtectionPage, close: () -> Unit) {
+    val request = retain(page) { ReportRequest(null, HistoryQuery(), emptyMap(), page) }
+    StandaloneReport(app, profile, request, close)
+}
+
+@Composable
+internal fun StandaloneReport(app: NetApplication, profile: Doc, request: ReportRequest, close: () -> Unit) {
     val state by app.history.state.collectAsStateWithLifecycle()
     val settings by app.settings.collectAsStateWithLifecycle()
     val cfg = settings ?: return
     val revision by app.databases.revision.collectAsStateWithLifecycle()
     val trackers = remember(revision) { ActivityTrackers { app.noBackupFilesDir } }
-    val request = retain(page) { ReportRequest(null, HistoryQuery(), emptyMap(), page) }
     var draft by rememberMenuState<RuleDraft?>(null, profile.id)
     var deleting by rememberMenuState<String?>(null)
     NetworkReports(app, request, state, profile, trackers, { draft = it }, { deleting = it }, close)
@@ -51,13 +56,13 @@ internal val ProtectionPage.groupFields get() = when (this) {
         HistoryField.DIRECT_REASON, HistoryField.APP, HistoryField.DESTINATION, HistoryField.DIRECT_IP, HistoryField.RULE,
         HistoryField.PROFILE, HistoryField.TYPE, HistoryField.NETWORK, HistoryField.SSID,
         HistoryField.TUNNEL, HistoryField.PORT, HistoryField.PROTOCOL, HistoryField.STATUS,
-        HistoryField.DNS_RULE, HistoryField.DAY,
+        HistoryField.DNS_RULE, HistoryField.DAY, HistoryField.DEVICE, HistoryField.DEVICE_SERVICE, HistoryField.DEVICE_PATH,
     )
     ProtectionPage.DNS -> listOf(
         HistoryField.DNS_PATH, HistoryField.DNS_RESOLVER, HistoryField.DNS_SOURCE, HistoryField.DNS_ATTEMPT,
         HistoryField.DNS_RULE, HistoryField.DNS_TRANSPORT, HistoryField.DNS_RESPONSE, HistoryField.TUNNEL, HistoryField.APP,
         HistoryField.DOMAIN, HistoryField.PROFILE, HistoryField.NETWORK, HistoryField.SSID, HistoryField.STATUS,
-        HistoryField.RULE, HistoryField.DAY,
+        HistoryField.RULE, HistoryField.DAY, HistoryField.DEVICE,
     )
     ProtectionPage.TIMELINE -> emptyList()
 }

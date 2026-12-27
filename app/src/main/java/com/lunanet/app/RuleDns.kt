@@ -76,6 +76,10 @@ private fun DnsHelp() {
         Caption("You can pick one connection for this profile’s lookups and make exceptions for individual apps or sites.")
         Line("Which server answers?",
             "Your VPN or network supplies the DNS servers. A custom server replaces them and may bypass VPN filters. If the servers are unreachable, an optional backup uses its own DNS.")
+        Line("Can I set my own answers?",
+            "Open Rules → Add rule → Local DNS answer. Set a hostname and IP addresses, then choose a network under Conditions. You can also import a hosts file into Rules.")
+        Line("What if a private DNS server fails?",
+            "Turn off Use profile DNS backup in its DNS rule to keep those names off the backup.")
         Line("What if the app already knows the address?",
             "DNS rules only affect lookups. Website rules can also use a name visible when the app connects.")
         Caption("Luna remembers standard DNS answers for up to 5 minutes without sending extra requests. Encrypted lookups may hide the name.")

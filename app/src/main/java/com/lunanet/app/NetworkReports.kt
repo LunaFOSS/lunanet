@@ -20,7 +20,7 @@ import java.time.ZoneId
 
 internal class ReportRequest(
     val subject: ReportSubject?, val period: HistoryQuery, val labels: Map<String, String>,
-    val page: ProtectionPage? = null,
+    val page: ProtectionPage? = null, val recordsTitle: String? = null,
 )
 
 internal fun HistoryQuery.reportPeriod(daily: Boolean) =
@@ -88,7 +88,7 @@ internal fun NetworkReports(
     edit: (RuleDraft) -> Unit, delete: (String) -> Unit, close: () -> Unit,
 ) {
     if (!state.recordingReady) {
-        Sheet(request.page?.title ?: "Network reports", close) {
+        Sheet(request.recordsTitle ?: request.page?.title ?: "Network reports", close) {
             if (state.error != null) Caption(state.error) else HistoryProgress(state)
         }
         return
@@ -116,7 +116,17 @@ internal fun NetworkReports(
         ReportContext(app, snapshot, available, request.labels, state.sessionStart, profile, edit, delete, visit)
     }
     val reload = { refresh += 1 }
-    if (request.page != null) ProtectionReport(context, request.page, snapshot?.rows, period, null, reload, close)
+    if (request.recordsTitle != null) {
+        val data by key(snapshot, request) {
+            produceState<ReportEvidence?>(null) {
+                val current = context.snapshot ?: return@produceState
+                value = withContext(Dispatchers.Default) {
+                    ReportEvidence(request.recordsTitle, current.select(request.period).matching, request.period, showRoute = true)
+                }
+            }
+        }
+        ReportRecords(context, null, request.recordsTitle, data, close)
+    } else if (request.page != null) ProtectionReport(context, request.page, snapshot?.rows, period, null, reload, close)
     else if (request.subject == null) ReportGroups(context, snapshot?.rows, period, null, close,
         change = { period = it }, refresh = reload)
     else SubjectReport(context, request.subject, period, { period = it }, close, reload)
@@ -126,6 +136,9 @@ internal val breakdowns = linkedMapOf(
     HistoryField.APP to "Apps", HistoryField.DESTINATION to "Destinations", HistoryField.DOMAIN to "Domains",
     HistoryField.IP to "IP addresses", HistoryField.COUNTRY to "Countries", HistoryField.COMPANY to "Companies",
     HistoryField.SERVICE to "Services", HistoryField.CATEGORY to "Categories",
+    HistoryField.DEVICE to "Saved devices", HistoryField.DEVICE_SERVICE to "Saved services",
+    HistoryField.DEVICE_PATH to "Device paths", HistoryField.DEVICE_IP to "Device IPs", HistoryField.VIRTUAL_IP to "Virtual IPs",
+    HistoryField.DEVICE_RESULT to "Device responses",
     HistoryField.OPERATOR to "Network operators", HistoryField.ASN to "Autonomous systems",
     HistoryField.TUNNEL to "Routes", HistoryField.PROVIDER to "VPN providers",
     HistoryField.NETWORK to "Networks", HistoryField.PHASE to "App activity", HistoryField.DNS_RESPONSE to "DNS responses",
@@ -150,7 +163,12 @@ private suspend fun ReportContext.listing(
         query.group.reportSubject(group.name) != null
     }
     // Publish the rows and their search labels together, reusing Activity's names.
-    val names = if (query.group != HistoryField.APP) emptyMap() else withContext(Dispatchers.IO) {
+    val names = if (query.group.deviceSubject) buildMap {
+        for ((i, row) in result.matching.withIndex()) {
+            if (i % 256 == 0) ensureActive()
+            row.device?.addLabels(this)
+        }
+    } else if (query.group != HistoryField.APP) emptyMap() else withContext(Dispatchers.IO) {
         val manager = app.packageManager
         visible.associate { group ->
             ensureActive()

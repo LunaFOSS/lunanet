@@ -68,6 +68,25 @@ internal class RulePreviewTest {
         assertEquals("192.0.2.53", fields["DNS server"])
     }
 
+    @Test fun localAnswerPreviewShowsAddressesAtHomeAndProtectsTheNameAway() = runBlocking {
+        val preview = plan(newRule().change("name" to "Printer", "route" to "", "dns" to "answer",
+            "answer" to "192.168.8.11, fd00::11", "domains" to "=printer.example", "network" to "wifi", "ssid" to "Lab"))
+        val query = sample.copy(destPort = 53, protocol = "udp", dns = true, domain = "printer.example",
+            ip = "10.111.0.2", visibility = "query")
+        val atHome = preview.previewRuleDetails(query)
+        assertTrue("dns" in atHome.values("changes"))
+        val fields = atHome.getJSONObject("proposed").previewDecisionFields(preview.proposed, true, preview.draft)
+        assertEquals("#1 · Printer", fields["Decision"])
+        assertEquals("192.168.8.11\nfd00::11", fields["Addresses"])
+        assertFalse(fields.keys.any { it in setOf("DNS server", "If unavailable", "VPN selection") })
+
+        val away = preview.previewRuleDetails(query.copy(network = "mobile", ssid = ""))
+        assertTrue("blocked" in away.values("changes"))
+        val denied = away.getJSONObject("proposed").previewDecisionFields(preview.proposed, true)
+        assertEquals(LOCAL_NAME_BLOCKED, denied["Decision"])
+        assertFalse("Addresses" in denied)
+    }
+
     @Test fun listExceptionNeedsEvidenceFromTheOpeningDecision() = runBlocking {
         val base = initial()
         val list = doc("enabled" to true, "name" to "Local list", "text" to sample.ip)

@@ -63,7 +63,7 @@ internal class NetworkPageTest {
         app.appliedProfile.value = profile
         app.phase.value = Phase.ON
         network.performClick()
-        ui.onNodeWithText("Private devices").assertDoesNotExist()
+        ui.onNodeWithText("Automatic Tailscale routing").assertDoesNotExist()
         ui.onNodeWithText("No VPNs or Tailscale networks").assertIsDisplayed()
         ui.preview("network-firewall")
         ui.onNodeWithText("Extra protection").assertTextContains("Off").performClick()

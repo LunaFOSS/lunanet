@@ -118,6 +118,14 @@ internal fun HistoryRow(
         daily -> joinFields(dateText(source), activityNetworkLabel(network), if (route == "block") "" else activityRouteLabel(connection),
             if (sessionOnly) "Session only" else "")
         dns -> domain.ifBlank { "Name unavailable" }
+        device != null -> {
+            val path = if (device.pathCount > 1 && routeNote.isEmpty()) device.route else ""
+            when {
+                device.service.isNotEmpty() -> joinFields(device.name, device.service, path)
+                inferred -> joinFields(destination, device.name, path)
+                else -> joinFields(device.name, destination, path)
+            }
+        }
         else -> destination.ifBlank { "Unknown destination" }
     }
     val outcome = when {
@@ -152,7 +160,7 @@ internal fun HistoryRow(
                         Modifier.semantics { contentDescription = countryName(code) },
                         style = MaterialTheme.typography.bodySmall)
                 }
-                if (!daily && inferred) InferredMarker("Inferred name")
+                if (!daily && inferred && device?.service.isNullOrEmpty()) InferredMarker("Inferred name")
                 Text(subtitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                     maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
                 if (!stacked && dns) DnsLookupStatus(entry)

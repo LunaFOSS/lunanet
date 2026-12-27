@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -36,7 +37,8 @@ internal data class TailDestination(
     val label: String,
     val addresses: List<String>,
     val peer: String,
-    val online: Boolean,
+    val peerId: String,
+    val status: String,
     val subnet: Boolean,
     val dnsName: String = "",
 ) {
@@ -66,12 +68,34 @@ private fun Doc.selectedTailnets(p: Doc): List<Doc> {
     return connections.filter { it.isTail && it.id in selected }
 }
 
+internal fun Doc.runningTail() = takeIf { text("State") == "Running" }?.optJSONObject("Tail")
+    ?.takeIf { it.text("State") == "Running" }
+
+internal fun Doc.tailDestinations(network: String, suffix: String): List<TailDestination> {
+    // Provider exits stay in the exit picker. A personal exit is also a device.
+    if (isMullvadExit && isNull("Routes")) return emptyList()
+    val name = text("Name")
+    val peerId = if (isMullvadExit) "" else text("ID")
+    return buildList {
+        if (!isMullvadExit) {
+            val ips = values("IPs").filter(String::isNotBlank)
+            if (ips.isNotEmpty()) add(TailDestination(network, name.ifBlank { "Device" }, ips, name, peerId,
+                tailPathLabel(), subnet = false, dnsName = magicName(name, suffix)))
+        }
+        for (prefix in values("Routes")) {
+            // Exit routes never count as shared private subnets.
+            if (prefix.substringAfter('/', "").toIntOrNull()?.let { it > 0 } != true) continue
+            val status = if (optBoolean("Online")) "" else "Offline"
+            add(TailDestination(network, prefix, listOf(prefix), name, peerId, status, subnet = true))
+        }
+    }
+}
+
 internal fun Doc.tailRuleNetworks(p: Doc, phase: Phase, links: List<Doc>): List<TailRuleNetwork> {
     return selectedTailnets(p).map { network ->
         // Status can briefly outlive a connection or belong to a sign-in attempt.
         val link = if (phase == Phase.ON) links.status(network.id) else null
-        val tail = link?.takeIf { it.text("State") == "Running" }?.optJSONObject("Tail")
-            ?.takeIf { it.text("State") == "Running" }
+        val tail = link?.runningTail()
         val suffix = tail?.text("Suffix").orEmpty()
         val status = when (phase) {
             Phase.ON -> link?.linkState() ?: "Connecting…"
@@ -83,23 +107,7 @@ internal fun Doc.tailRuleNetworks(p: Doc, phase: Phase, links: List<Doc>): List<
         val targets = buildList {
             val peers = tail?.optJSONArray("Peers") ?: return@buildList
             for (index in 0 until peers.length()) {
-                val peer = peers.getJSONObject(index)
-                // A personal exit node is also a device. Provider exits belong in the
-                // exit picker, but any advertised subnet remains a separate destination.
-                val device = !peer.isMullvadExit
-                if (!device && peer.isNull("Routes")) continue
-                val name = peer.text("Name")
-                val online = peer.optBoolean("Online")
-                if (device) {
-                    val ips = peer.values("IPs").filter(String::isNotBlank)
-                    if (ips.isNotEmpty()) add(TailDestination(network.id, name.ifBlank { "Device" }, ips, name, online,
-                        subnet = false, dnsName = magicName(name, suffix)))
-                }
-                for (prefix in peer.values("Routes")) {
-                    // An exit node's default route is never a shared private destination.
-                    if (prefix.substringAfter('/', "").toIntOrNull()?.let { it > 0 } != true) continue
-                    add(TailDestination(network.id, prefix, listOf(prefix), name, online, subnet = true))
-                }
+                addAll(peers.getJSONObject(index).tailDestinations(network.id, suffix))
             }
         }.sortedByDescending { it.subnet }
         TailRuleNetwork(network.id, network.name, status, tail != null, suffix, targets,
@@ -114,42 +122,25 @@ internal fun rememberTailNetworks(app: NetApplication, cfg: Doc, p: Doc): List<T
     return remember(cfg, p, phase, links) { cfg.tailRuleNetworks(p, phase, links) }
 }
 
-private fun List<TailRuleNetwork>.summary(): String {
-    val subnets = sumOf { it.targets.count(TailDestination::subnet) }
-    val devices = sumOf { it.targets.size } - subnets
-    if (isEmpty()) return "No Tailscale network selected"
-    if (devices + subnets == 0) return if (size == 1) first().name + " · " + first().status else "$size networks selected"
-    return listOfNotNull(
-        if (devices == 1) "1 device" else if (devices > 0) "$devices devices" else null,
-        if (subnets == 1) "1 shared network" else if (subnets > 0) "$subnets shared networks" else null,
-    ).joinToString(" · ")
-}
-
-@Composable
-internal fun TailRuleSetting(app: NetApplication, cfg: Doc, draft: Doc, change: (Boolean) -> Unit) {
-    var preview by remember { mutableStateOf(false) }
-    Panel {
-        Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL,
-            draft.optBoolean("tailRoutes"), change)
-        TextButton(onClick = { preview = true }) { Text("View system rule") }
-    }
-    if (preview) TailRuleSheet(app, cfg, draft, { preview = false })
-}
-
 @Composable
 internal fun TailRuleRow(app: NetApplication, cfg: Doc, p: Doc, open: () -> Unit) {
     val selected = remember(cfg, p) { cfg.selectedTailnets(p).isNotEmpty() }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val detail = if (p.optBoolean("tailRoutes") && !selected) "No network selected" else ""
+        NetworkRow(TAIL_RULE_TITLE, detail, Modifier.weight(1f), open)
+        TailRuleSwitch(app, p)
+    }
+}
+
+@Composable
+private fun TailRuleSwitch(app: NetApplication, p: Doc) {
     val enabled = p.optBoolean("tailRoutes")
-    var confirmOff by remember(enabled) { mutableStateOf(false) }
+    var confirmOff by remember(p.id, enabled) { mutableStateOf(false) }
     fun change(value: Boolean) {
         app.save { it.updateProfile(p.id) { current -> current.change("tailRoutes" to value) } }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val route = if (enabled && !selected) "No network selected" else "Tailscale"
-        NetworkRow("Private devices", route, Modifier.weight(1f), open)
-        Switch(enabled, { if (it) change(true) else confirmOff = true },
-            modifier = Modifier.semantics { contentDescription = TAIL_RULE_TITLE })
-    }
+    Switch(enabled, { if (it) change(true) else confirmOff = true },
+        modifier = Modifier.semantics { contentDescription = TAIL_RULE_TITLE })
     if (confirmOff) DecisionDialog("Turn off automatic Tailscale routing?",
         "Private addresses and device names may use your default connection. Your rules and Tailscale connections stay on.",
         "Turn off", { confirmOff = false }) {
@@ -163,6 +154,8 @@ private fun TailRuleHelp() {
     HelpButton("How Tailscale routing works") {
         Line("Your rules come first",
             "A direct rule for local addresses also covers shared subnets. Choose a Tailscale backup under “If that fails” to reach them away from home.")
+        Line("Saved devices",
+            "Use a saved hostname or virtual IP to follow the device’s access paths. Connecting to a Tailscale IP directly skips the path list.")
         Line("While connecting",
             "Automatic routes and short names like nas wait for the device lists from all selected Tailscale networks.")
         Line("Overlapping networks",
@@ -174,39 +167,68 @@ private fun TailRuleHelp() {
 }
 
 @Composable
+internal fun TailRouteActions(
+    target: TailDestination, test: (TraceTarget) -> Unit, create: (Doc) -> Unit, viewRouter: (() -> Unit)? = null,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (address in target.addresses) {
+            val label = if (target.addresses.size == 1) "Test route" else if (':' in address) "Test IPv6" else "Test IPv4"
+            TextButton({ test(TraceTarget(ip = address.substringBefore('/'))) }) { Text(label) }
+        }
+        if (target.dnsName.isNotBlank()) TextButton({ test(TraceTarget(dnsName = target.dnsName)) }) { Text("Test DNS") }
+        TextButton({ create(target.exception()) }) { Text("Create exception") }
+        if (viewRouter != null) TextButton(viewRouter) { Text("View router") }
+    }
+}
+
+@Composable
 internal fun TailRuleSheet(
-    app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit, env: Doc? = null,
+    app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit,
     request: (String, Doc) -> Doc = { op, args -> Native.request(op, args) },
 ) {
     val networks = rememberTailNetworks(app, cfg, p)
     val enabled = p.optBoolean("tailRoutes")
-    var query by remember { mutableStateOf("") }
-    var expanded by remember { mutableStateOf<TailDestination?>(null) }
-    var exception by remember { mutableStateOf<Doc?>(null) }
-    var test by remember { mutableStateOf<TraceTarget?>(null) }
-    var review by remember(p.id) { mutableStateOf<String?>(null) }
-    val results = remember(networks, query) { networks.mapNotNull { it.search(query.trim()) } }
+    var query by retain { mutableStateOf("") }
+    var expanded by retain { mutableStateOf<TailDestination?>(null) }
+    var device by rememberMenuState<TailDestination?>(null, p.id)
+    var exception by rememberMenuState<Doc?>(null, p.id)
+    var test by rememberMenuState<TraceTarget?>(null, p.id)
+    var review by rememberMenuState<String?>(null, p.id)
+    val term = query.trim()
+    val results = remember(networks, term) { networks.mapNotNull { it.search(term) } }
     SheetFrame(TAIL_RULE_TITLE, close, titleAction = { TailRuleHelp() }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (enabled) "On · Use the matching Tailscale network" else "Off · Automatic routing is disabled",
-                style = MaterialTheme.typography.titleSmall)
-            Caption("Your rules run first. Rules that choose Tailscale as a route or backup work even when this is off.")
-            if (networks.sumOf { it.targets.size } > 8 || query.isNotEmpty()) {
-                Caption(networks.summary())
-                Field("Search devices, networks or IPs", query) { query = it }
+        if (networks.sumOf { it.targets.size } > 8 || query.isNotEmpty()) {
+            Box(Modifier.padding(horizontal = 18.dp)) {
+                SearchField("Search devices, networks or IPs", query) { query = it }
             }
         }
-        key(query) {
+        key(term) {
             SheetList {
+                if (term.isEmpty()) item {
+                    Panel {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${p.name} profile", style = MaterialTheme.typography.titleSmall)
+                                Caption(if (enabled) "Use Tailscale for these devices and subnets unless a rule chooses another route."
+                                    else "Off. Your Tailscale rules and backups still work.")
+                            }
+                            TailRuleSwitch(app, p)
+                        }
+                    }
+                }
                 if (networks.isEmpty()) item { Line("No network selected", "Turn on a Tailscale network in Network.") }
                 else if (results.isEmpty()) item { Line("No matches") }
                 for (network in results) {
                     item {
                         Section(network.name)
-                        Caption(listOfNotNull(network.status, network.suffix.takeIf(String::isNotBlank)?.let {
-                            "MagicDNS · $it"
-                        }).joinToString(" · "))
+                        val suffix = network.suffix
+                        Caption(joinFields(network.status, if (suffix.isBlank()) "" else "MagicDNS · $suffix"))
+                        if (network.targets.size > 8) {
+                            val subnets = network.targets.count { it.subnet }
+                            val devices = network.targets.size - subnets
+                            Caption(joinFields(if (devices == 1) "1 device" else "$devices devices",
+                                if (subnets == 1) "1 subnet" else "$subnets subnets"))
+                        }
                         if (network.remembered > 0) TextButton({ review = network.id }) {
                             Text("Review old destinations")
                         }
@@ -214,26 +236,19 @@ internal fun TailRuleSheet(
                             else "Connect to see devices and shared networks.")
                     }
                     items(network.targets) { target ->
-                        val shared = target.subnet
-                        val detail = if (shared) "Shared by ${target.peer.ifBlank { "a subnet router" }}"
-                            else target.addresses.joinToString("\n")
-                        val interactive = env != null
-                        val selected = expanded == target
-                        Line(target.label, if (target.online) detail else "$detail · Offline",
-                            if (shared) Icons.Outlined.Lan else Icons.Outlined.Devices,
-                            onClick = if (interactive) ({ expanded = if (selected) null else target }) else null) {
-                            if (interactive) Icon(if (selected) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
-                        }
-                        if (interactive && selected) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton({ test = TraceTarget(ip = target.addresses.first().substringBefore('/')) }) {
-                                    Text("Test route")
-                                }
-                                if (target.dnsName.isNotBlank()) TextButton({ test = TraceTarget(dnsName = target.dnsName) }) {
-                                    Text("Test DNS")
-                                }
-                                TextButton({ exception = target.exception() }) { Text("Create exception") }
+                        if (target.subnet) {
+                            val selected = expanded == target
+                            val detail = "Shared by ${target.peer.ifBlank { "a subnet router" }}"
+                            Line(target.label, joinFields(detail, target.status), Icons.Outlined.Lan,
+                                { expanded = if (selected) null else target }) {
+                                Icon(if (selected) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
                             }
+                            if (selected) TailRouteActions(target, { test = it }, { exception = it },
+                                viewRouter = if (target.peerId.isEmpty()) null else ({ device = target }))
+                        } else {
+                            val detail = target.addresses.joinToString("\n", prefix = target.status + "\n")
+                            Line(target.label, detail, Icons.Outlined.Devices,
+                                { device = target })
                         }
                         HorizontalDivider()
                     }
@@ -241,9 +256,9 @@ internal fun TailRuleSheet(
             }
         }
     }
-    // Keep the live list, scroll position and open destination underneath child editors.
-    exception?.let { RuleEditor(app, cfg, p, it, onSaved = { close() }) { exception = null } }
-    test?.let { target -> if (env != null) Trace(app, cfg, p, env, { test = null }, target) }
+    device?.let { TailDeviceSheet(app, cfg, p, it.network, it.peerId) { device = null } }
+    exception?.let { RuleEditor(app, cfg, p, it) { exception = null } }
+    test?.let { target -> Trace(app, cfg, p, deviceEnvironment(app, cfg), { test = null }, target) }
     review?.let { id ->
         val network = networks.firstOrNull { it.id == id && it.running }
         val dismiss = { review = null }

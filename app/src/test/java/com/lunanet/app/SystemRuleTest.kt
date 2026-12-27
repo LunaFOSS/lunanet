@@ -117,9 +117,9 @@ class SystemRuleTest {
 
     @Test fun explicitTailscaleBackupIsNamedOnlyForDirectAndLocalConnections() {
         for (route in listOf("direct", "lan")) {
-            val rule = newRule().change("ips" to "192.168.1.10", "route" to route, "fallback" to "home")
+            val rule = newRule().change("ips" to "192.168.1.42", "route" to route, "fallback" to "home")
             val summary = cfg.rulePreview(rule, "", p)
-            assertTrue(summary.contains("192.168.1.10"))
+            assertTrue(summary.contains("192.168.1.42"))
             assertTrue(summary.contains("Home"))
             assertFalse(summary.contains("matching Tailscale network"))
             assertEquals(route == "lan", summary.contains("only local"))

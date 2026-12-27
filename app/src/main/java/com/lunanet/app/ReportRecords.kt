@@ -31,6 +31,29 @@ internal suspend fun HistoryQuery.reportRule(
     }
     if (excludingApps || selectedApps.any { it.isBlank() }) return null
     set("apps", selectedApps.joinToString(","))
+    if (selected == null && exact.keys.any { it.deviceSubject }) {
+        // A real IP can belong to several networks. Auto-fill a rule only
+        // for one virtual endpoint and one unambiguous service, if selected.
+        if (exact.keys.any { !it.deviceSubject && it != HistoryField.APP } ||
+            filters.any { it != HistoryFilter.CONNECTIONS } || dnsResponses.isNotEmpty() ||
+            selectedCategories.isNotEmpty() || selectedCountries.isNotEmpty()) return null
+        val row = rows.firstOrNull() ?: return null
+        val device = row.device ?: return null
+        val service = exact[HistoryField.DEVICE_SERVICE]
+        val path = exact[HistoryField.DEVICE_PATH]
+        if (device.virtual.isBlank() || exact[HistoryField.DEVICE]?.let { it != device.id } == true) return null
+        if (service != null && (service.isBlank() || service != device.serviceKey)) return null
+        if (path != null && (path.isBlank() || path != device.pathKey)) return null
+        for ((i, event) in rows.withIndex()) {
+            if (i % 256 == 0) kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val saved = event.device ?: return null
+            if (event.dns || saved.id != device.id || event.ip != device.virtual) return null
+            if (path != null && saved.pathKey != path) return null
+            if (service != null && (saved.serviceKey != service ||
+                    event.protocol != row.protocol || event.destPort != row.destPort)) return null
+        }
+        return draft.forMappedDevice(row, service != null)
+    }
     val host = exact[HistoryField.DESTINATION] ?: exact[HistoryField.DOMAIN] ?: exact[HistoryField.IP]
     val target = selected ?: host?.let { parseLookupTarget(it) ?: return null }
     if (target != null) {
@@ -98,7 +121,7 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
     val state by app.history.state.collectAsStateWithLifecycle()
     val retained = remember(state.removalRevision) { state.events }
     val entries by retainedSelection(evidence.events, retained)
-    val labels = historyAppNames(entries).ifEmpty { context.labels }
+    val labels = historyLabels(entries).ifEmpty { context.labels }
     val query = remember(subject, evidence) { evidence.query?.let { subject?.scope(it) ?: it } }
     val details = remember { mutableStateListOf<HistoryVisit>() }
     var watch by rememberMenuState<SavedActivityView?>(null)
@@ -137,7 +160,8 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
                 }, enabled = options != null) {
                     Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Create rule")
+                    Text(if (HistoryField.DEVICE_PATH in targetQuery.exact && options?.first != null)
+                        "Create rule for all paths" else "Create rule")
                 }
             }
         }
@@ -156,7 +180,7 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
             }
         }
     }
-    watch?.let { ActivityAlertEditor(app, it, creating = true) { watch = null } }
+    watch?.let { ActivityAlertEditor(app, it, labels, creating = true) { watch = null } }
     if (chooseTarget) RuleFromDestination(entries, targetQuery, options?.second.orEmpty(),
         { chooseTarget = false }, context.edit)
     ReportDetailPages(context, details, open.takeUnless { subject?.app == true })

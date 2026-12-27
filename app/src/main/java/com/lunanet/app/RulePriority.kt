@@ -148,7 +148,8 @@ internal fun RulePriority(app: NetApplication, cfg: Doc, profile: Doc, rules: Li
     SheetFrame("Rule priority", close, titleAction = {
         HelpButton("How priority works") {
             Caption("Rules run from top to bottom across folders. Every match applies. A block wins even after a route is chosen. " +
-                "If routes or DNS servers conflict, the earlier choice wins.")
+                "If routes, DNS servers or local answers conflict, the earlier choice wins. " +
+                "For local names, only DNS rules that target the name can choose a server.")
             Spacer(Modifier.height(8.dp))
             Caption("Under More options → Later rules, a rule can skip the rest, including blocks, when it matches or when a condition fails. " +
                 "Only the selected apps and destinations are affected. Global protections always apply.")

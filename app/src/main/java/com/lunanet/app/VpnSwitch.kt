@@ -60,7 +60,7 @@ internal fun VpnSwitchPicker(
     cfg: Doc, profile: Doc, running: Boolean, close: () -> Unit, choose: (Doc, Boolean) -> Unit,
 ) {
     val previous = cfg.connection(profile.internet) ?: return
-    val required = remember(profile, previous) { profile.refersTo(previous) }
+    val required = remember(cfg, profile, previous) { profile.refersTo(previous) || cfg.hasDeviceOn(previous.id) }
     var keep by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val options = remember(cfg, previous) {
@@ -101,8 +101,8 @@ internal fun VpnSwitchPicker(
 internal data class ServerChoice(val server: Doc, val connect: Boolean, val keepPrevious: Boolean = true)
 
 @Composable
-internal fun KeepPrevious(previous: Doc, next: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
-    if (!next.canRelease(previous)) Caption("${previous.name} stays on for your existing settings.")
+internal fun KeepPrevious(cfg: Doc, previous: Doc, next: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
+    if (!cfg.canRelease(next, previous)) Caption("${previous.name} stays on for your existing settings.")
     else KeepPreviousChoice(previous, running, keep, set)
 }
 
@@ -134,7 +134,7 @@ internal fun SwitchServer(cfg: Doc, p: Doc, running: Boolean, choice: ServerChoi
             Line("Website lookups (DNS)", cfg.ruleDnsDescription(next), Icons.Outlined.Dns)
             Line("If it fails", cfg.defaultFailure(next), Icons.Outlined.Shield)
         }
-        if (previous != null) KeepPrevious(previous, next, running, keep) { keep = it }
+        if (previous != null) KeepPrevious(cfg, previous, next, running, keep) { keep = it }
         CustomModeNotice(cfg, p, next)
         if (warning != null) Text(warning, color = MaterialTheme.colorScheme.error)
         MainButton(if (running) "Set as default" else if (!choice.connect) "Save for next start" else if (warning != null) "Connect anyway" else "Connect") { confirm(keep) }

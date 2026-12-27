@@ -151,7 +151,7 @@ private fun OffsetSheet(size: Int, base: Long, close: () -> Unit, reveal: (IntRa
     val valid = from != null && last != null && last >= from
     Sheet("Select bytes", close) {
         Caption(byteRangeLabel(0 until size, base))
-        Field("First offset", start, placeholder = "32 or 0x20") { start = it }
+        Field("First offset", start, placeholder = "e.g. 32 or 0x20") { start = it }
         Field("Last offset (optional)", end) { end = it }
         if (start.isNotEmpty() && !valid) RuleWarning("Enter offsets within this range, in ascending order.")
         MainButton(if (end.isBlank()) "Go to byte" else "Select range", enabled = valid) {
@@ -182,7 +182,7 @@ private fun FindBytes(bytes: ByteArray, reveal: (IntRange) -> Unit, selection: B
     fun step(next: Boolean) {
         result?.next(selection.range?.first ?: -1, next)?.let(reveal)
     }
-    Field(if (hex) "Hex on this page" else "Text on this page", query, placeholder = if (hex) "17 03 03" else "UTF-8",
+    Field(if (hex) "Hex on this page" else "Text on this page", query, placeholder = if (hex) "e.g. 17 03 03" else "UTF-8",
         trailingIcon = {
             TextButton(onClick = { hex = !hex }) { Text(if (hex) "Text" else "Hex") }
         }) { query = it.take(4096) }

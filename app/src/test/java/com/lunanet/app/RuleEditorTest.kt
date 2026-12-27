@@ -57,6 +57,31 @@ class RuleEditorTest {
         assertEquals("block", updated.internet)
     }
 
+    @Test fun switchingBetweenCustomAndLocalDnsClearsTheIncompatibleFields() {
+        val remote = newRule().change("route" to "", "domains" to "=nas.home", "dns" to "route",
+            "resolver" to "192.168.1.1", "dnsNoFallback" to true)
+        val local = remote.withDnsChoice(LOCAL_ANSWER)
+        assertNotNull(local.ruleProblem(false))
+        val saved = local.change("answer" to "192.168.1.40 fd00::40").preparedRule("My NAS")
+        assertFalse(saved.has("resolver"))
+        assertFalse(saved.has("dnsNoFallback"))
+        assertNull(saved.ruleProblem(false))
+        assertFalse(saved.withDnsChoice("direct").has("answer"))
+        assertNotNull(saved.change("apps" to "example.news", "matchAnyTarget" to true).ruleProblem(false))
+        assertNotNull(saved.change("ips" to "192.168.1.0/24").ruleProblem(false))
+    }
+
+    @Test fun localAnswersCheckTheAddressBytesAndNeverAcceptPortsOrTheVpnInterface() {
+        val rule = newRule().change("route" to "", "domains" to "=nas.home", "dns" to LOCAL_ANSWER)
+        for (value in listOf("192.168.1.42:8080", "::ffff:192.168.1.42", "fe80::4%3", "0.0.0.0",
+            "fd91:7573:0001:0:0:0:0:1", "fd00::1, fd00:0:0:0:0:0:0:1", "::1", "224.0.0.1", "255.255.255.255")) {
+            assertNotNull(value, rule.change("answer" to value).ruleProblem(false))
+        }
+        assertNull(rule.change("answer" to "2001:db8::a").ruleProblem(false))
+        assertNotNull(rule.change("route" to "lan", "answer" to "2001:db8::a").ruleProblem(false))
+        assertNull(rule.change("route" to "lan", "answer" to "192.168.1.42, fd00::a").ruleProblem(false))
+    }
+
     @Test fun builtInDestinationsPrecedeEverySavedVpnAndGroup() {
         val cfg = initial().createVpnFolder("Europe").change("connections" to JSONArray((1..100).map { index ->
             exampleServer().change("id" to "vpn$index", "name" to "Server $index", "group" to "Europe")

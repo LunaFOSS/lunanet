@@ -24,13 +24,15 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
     val signInIssue by app.signInIssue.collectAsStateWithLifecycle()
     val waiting = enrolling == initial.id
     var draft by retain(initial.id) { mutableStateOf(initial) }
+    var routing by rememberMenuState(false, p.id)
     var delete by remember { mutableStateOf(false) }
     val fresh = existing == null
     val connected = phase != Phase.OFF
     val active = initial.id in p.activeIds
     val tail = initial.isTail
     val firstTail = fresh && cfg.connections.none { it.isTail }
-    var privateAccess by retain(p.id) { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
+    var setupRouting by retain(p.id) { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
+    val privateAccess = if (fresh) setupRouting else p.optBoolean("tailRoutes")
     val chooseInternet = fresh && p.awaitingMode() && !connected && forMode == null
     var internet by retain(p.id) { mutableStateOf(if (chooseInternet) "" else p.internet) }
     val context = LocalContext.current
@@ -75,8 +77,8 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
             } else if (existing == null && c.vpnGroup.isNotBlank()) {
                 old.replace("connections", c.change("group" to null)).moveToVpnGroup(setOf(c.id), c.vpnGroup)
             } else old.replace("connections", c)
-            if (!tail || forMode != null) next else next.updateProfile(p.id) { cur ->
-                var result = cur.change("tailRoutes" to privateAccess)
+            if (!tail || forMode != null || (!fresh && !signIn)) next else next.updateProfile(p.id) { cur ->
+                var result = if (fresh) cur.change("tailRoutes" to privateAccess) else cur
                 if (chooseInternet) {
                     if (!cur.untouched() || app.serviceStarted) throw InvalidSettings("This profile changed. Close and reopen setup.")
                     result = result.change("route" to internet, "explicitRoute" to true)
@@ -114,7 +116,15 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
                     if (!connected && !waiting) signInIssue?.takeIf { it.first == initial.id }?.let {
                         Text(it.second, color = MaterialTheme.colorScheme.error)
                     }
-                    TailPeerSettings(node, draft.text("exit"), initial.text("exit")) { update("exit", it) }
+                    TailPeerSettings(app, cfg, p, initial.id, node, draft.text("exit"), initial.text("exit")) {
+                        update("exit", it)
+                    }
+                    if (forMode == null) {
+                        HorizontalDivider()
+                        val state = if (p.optBoolean("tailRoutes")) "On" else "Off"
+                        Line("Automatic routing", "$state · Selected networks in ${p.name}",
+                            Icons.Outlined.Route, { routing = true })
+                    }
                 }
             }
             if (chooseInternet) {
@@ -132,11 +142,9 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
             } else if (fresh && forMode == null) {
                 Line("Other internet traffic", cfg.routeDescription(p), Icons.Outlined.Language)
             }
-            if (forMode == null && !fresh) {
-                TailRuleSetting(app, cfg, p.change("tailRoutes" to privateAccess)) { privateAccess = it }
-            } else if (forMode == null) {
+            if (fresh && forMode == null) {
                 Panel {
-                    Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL, privateAccess) { privateAccess = it }
+                    Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL, privateAccess) { setupRouting = it }
                 }
             }
             if (forMode == null && privateAccess && p.text("dns") == "block")
@@ -185,6 +193,7 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
             Text(if (tail) "Remove Tailscale network" else "Remove VPN", color = MaterialTheme.colorScheme.error)
         }
     }
+    if (routing) TailRuleSheet(app, cfg, p, { routing = false })
     if (delete && existing != null) {
         val disconnect = connected && active || status != null
         val detail = cfg.removalDetails(p, existing, disconnect, waiting)

@@ -172,6 +172,12 @@ func (r *router) tailRoute(p packet, explain bool) (route, detail string) {
 	if !r.conf.Profile.TailRoutes {
 		return "", ""
 	}
+	// The saved address disambiguates overlapping private routes. Only
+	// its own Tailscale link can grant automatic private access. The
+	// socket still requires a current route to the actual device.
+	if v, reserved := r.conf.Profile.devices.lookup(p); reserved {
+		return v.privateRoute(r.liveTail), ""
+	}
 	return r.matchTail(p, explain)
 }
 

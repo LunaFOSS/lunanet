@@ -45,8 +45,12 @@ private fun Doc.reviewFields(fields: List<String>) = buildMap {
     }
 }
 
+private data class DnsAction(val path: String, val server: String, val answer: String, val noFallback: Boolean)
+
+private fun Doc.dnsAction() = DnsAction(text("dns"), text("resolver"), text("answer"), optBoolean("dnsNoFallback"))
+
 private data class ActionKey(
-    val route: String, val backup: String, val dns: String, val server: String,
+    val route: String, val backup: String, val lookup: DnsAction,
     val stop: String, val bypass: Boolean, val expires: Long,
 )
 
@@ -112,8 +116,9 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
                 "apps" to rule.selectedPackages(profile).joinToString(), "appGroup" to null)
             val scope = ScopeKey(expanded.reviewFields(reviewTargets), rule.reviewFields(ruleConditionFields + "exceptNetworkGroup"),
                 rule.optBoolean("matchAnyTarget"))
-            val action = ActionKey(rule.text("route"), rule.text("fallback"), rule.text("dns"),
-                rule.text("resolver"), rule.text("stop"), rule.optBoolean("bypass"), rule.until())
+            val action = ActionKey(rule.text("route"), rule.text("fallback"), rule.dnsAction(),
+                rule.text("stop"), rule.optBoolean("bypass"), rule.until())
+            val dnsPath = action.lookup.path
             val choices = seen.getOrPut(scope) { EarlierChoices() }
             val duplicate = choices.actions[action]
             if (duplicate != null) {
@@ -142,7 +147,7 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
             val missingFields = buildList {
                 if (missing(action.route)) add("route")
                 if (missing(action.backup)) add("backup")
-                if (missing(action.dns)) add("DNS")
+                if (!rule.localAnswer && missing(dnsPath)) add("DNS")
                 if (rule.text("tunnelId").isNotEmpty() && cfg.connection(rule.text("tunnelId")) == null) add("VPN status")
             }
             if (missingFields.isNotEmpty()) add(RuleCheck.MISSING, "Choose a saved connection for " + missingFields.joinToString() + ".")
@@ -154,9 +159,9 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
                     add(RuleCheck.ROUTES, "Same targets and conditions, different routes or backups. The earlier choice has priority. A block wins.", route)
                 }
             }
-            if (action.dns.isNotEmpty() || action.server.isNotEmpty()) {
+            if (dnsPath.isNotEmpty() || action.lookup.server.isNotEmpty()) {
                 if (dns == null) choices.dns = index
-                else if (rules[dns].text("dns") != action.dns || rules[dns].text("resolver") != action.server) {
+                else if (rules[dns].dnsAction() != action.lookup) {
                     add(RuleCheck.DNS, "These rules choose different DNS settings for the same traffic. The earlier choice has priority. A DNS block wins.", dns)
                 }
             }
@@ -164,17 +169,17 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
                 val outside = buildList {
                     if (route == null && action.route.directRoute) add(if (action.route == "lan") "Local access" else "Regular internet")
                     if (route == null && action.backup.directRoute) add("Backup")
-                    if (dns == null && action.dns.directRoute) add("DNS")
+                    if (dns == null && dnsPath.directRoute) add("DNS")
                 }
                 if (outside.isNotEmpty()) add(RuleCheck.DIRECT, outside.joinToString(" · ") + " selected outside the VPN.")
             }
             // Compare explicit settings on this rule. Other matches can still
             // control each choice independently on an individual lookup.
             val path = if (action.route == "default") profile.internet else action.route
-            if (route == null && dns == null && path in routes && action.dns in routes &&
-                path != "block" && action.dns != "block" && path != action.dns &&
-                !(profile.optBoolean("noDirect") && (path.directRoute || action.dns.directRoute))) {
-                add(RuleCheck.SEPARATE_DNS, "This rule selects ${routes[path]} for traffic and ${routes[action.dns]} for DNS.")
+            if (route == null && dns == null && path in routes && dnsPath in routes &&
+                path != "block" && dnsPath != "block" && path != dnsPath &&
+                !(profile.optBoolean("noDirect") && (path.directRoute || dnsPath.directRoute))) {
+                add(RuleCheck.SEPARATE_DNS, "This rule selects ${routes[path]} for traffic and ${routes[dnsPath]} for DNS.")
             }
         }
         findings

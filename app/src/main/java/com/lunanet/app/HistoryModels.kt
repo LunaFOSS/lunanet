@@ -75,6 +75,7 @@ internal data class HistoryEntry(
     val recordingSegment: String = "",
     val recordingIndex: Long = 0,
 ) {
+    val device = detailFields("\"deviceId\"")?.recordedDevice(this)
     val historySize get() = diskSize - captureSize
     val sessionOnly get() = diskId < 0
     // Open flows stay in memory. Only a frozen bookmark has a stored row while still active.

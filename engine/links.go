@@ -30,19 +30,21 @@ type tailPath interface {
 }
 
 type link struct {
-	done      chan struct{}
-	cfg       connection
-	conf      wg.Config
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.RWMutex
-	wire      wirePath
-	node      tailPath
-	failed    bool
-	latency   atomic.Int64
-	confirmed atomic.Bool
-	mapped    atomic.Bool
-	since     time.Time
+	deviceRoutes []netip.Prefix
+	deviceIPs    []netip.Addr
+	done         chan struct{}
+	cfg          connection
+	conf         wg.Config
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.RWMutex
+	wire         wirePath
+	node         tailPath
+	failed       bool
+	latency      atomic.Int64
+	confirmed    atomic.Bool
+	mapped       atomic.Bool
+	since        time.Time
 }
 
 type health struct {
@@ -74,6 +76,18 @@ func prepareLinks(connections []connection, selected []string) (map[string]*link
 				return nil, errors.New("Invalid WireGuard configuration")
 			}
 			l.conf = parsed
+			for _, raw := range parsed.Addresses {
+				if prefix, err := netip.ParsePrefix(raw); err == nil {
+					l.deviceIPs = append(l.deviceIPs, prefix.Addr())
+				}
+			}
+			for _, peer := range parsed.Peers {
+				for _, raw := range peer.AllowedIPs {
+					if prefix, err := netip.ParsePrefix(raw); err == nil {
+						l.deviceRoutes = append(l.deviceRoutes, prefix)
+					}
+				}
+			}
 		} else if c.Kind != "tail" || c.Host == "" {
 			return nil, errors.New("Invalid connection")
 		}

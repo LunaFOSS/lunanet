@@ -191,6 +191,7 @@ type accessTarget struct {
 	minute      int // policy time, excluded from prompt identity
 	unknownPort uint16
 	addr        netip.Addr
+	realIP      string
 }
 
 func targetFor(p packet, src uint16, d decision, route string, host func(any, any) error) accessTarget {
@@ -205,6 +206,9 @@ func targetFor(p packet, src uint16, d decision, route string, host func(any, an
 	}
 	if p.IP.IsValid() && !p.Query {
 		t.addr, t.IP = p.IP, p.IP.String()
+		if d.device != nil {
+			t.realIP = d.device.IP.String()
+		}
 		if d.log.operator != "" {
 			p.operator, p.asn = d.log.operator, d.log.asn
 		}
@@ -216,12 +220,15 @@ func targetFor(p packet, src uint16, d decision, route string, host func(any, an
 func (s accessScope) matches(pr *profile, t accessTarget, deny bool) bool {
 	if s.App != "" && s.App != t.App || s.Network != "" && s.Network != t.Network ||
 		s.Port != 0 && s.Port != t.Port ||
-		s.Protocol != "" && s.Protocol != t.Protocol || s.IP != "" && s.IP != t.IP ||
+		s.Protocol != "" && s.Protocol != t.Protocol || s.IP != "" && s.IP != t.IP && s.IP != t.realIP ||
 		s.Domain != "" && s.Domain != t.Domain || s.Company != "" && s.Company != t.Company {
 		return false
 	}
-	if s.DestinationGroup != "" && !pr.groupMatch(s.DestinationGroup, packet{Domain: t.Domain, IP: t.addr, Query: t.DNS}) {
-		return false
+	if s.DestinationGroup != "" {
+		v := pr.devices.pathFor(t.addr, t.Route)
+		if !pr.groupMatch(s.DestinationGroup, packet{Domain: t.Domain, IP: t.addr, mapped: v, Query: t.DNS}) {
+			return false
+		}
 	}
 	if s.AppGroup != "" && !pr.shared.apps[s.AppGroup][t.App] ||
 		s.ServiceGroup != "" && !pr.shared.services[s.ServiceGroup].matches(t.Protocol, t.Port) ||
@@ -255,8 +262,8 @@ func (t accessTarget) sameRequest(other accessTarget) bool {
 	return t == other
 }
 
-func (c *interactiveConfig) candidates(t accessTarget) [4][]*accessGrant {
-	return [4][]*accessGrant{c.byApp[""], c.byApp[t.App], c.byName[t.Domain], c.byIP[t.IP]}
+func (c *interactiveConfig) candidates(t accessTarget) [5][]*accessGrant {
+	return [5][]*accessGrant{c.byApp[""], c.byApp[t.App], c.byName[t.Domain], c.byIP[t.IP], c.byIP[t.realIP]}
 }
 
 func (pr *profile) savedAccess(t accessTarget) string {

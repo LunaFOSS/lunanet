@@ -105,11 +105,17 @@ private fun Doc.routeDescription(prefix: String): String {
 
 @Composable
 internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
-    val routeChoice = if (route == "direct" && status != "blocked") when (directReason(info)) {
-        DirectReason.RULE -> "Routing rule"
-        DirectReason.DEFAULT -> "Profile default"
+    val routeChoice = when {
+        status == "blocked" -> ""
+        routedByDevice -> "Saved device"
+        !dns && device != null && ip == device.virtual && reason.substringBefore(" · ") == "Rule" -> "Routing rule"
+        route == "direct" -> when (directReason(info)) {
+            DirectReason.RULE -> "Routing rule"
+            DirectReason.DEFAULT -> "Profile default"
+            else -> ""
+        }
         else -> ""
-    } else ""
+    }
     // History may also show names learned after choosing the route.
     val checkedName = if (observed && info.text("websiteSource") == visibility) joinFields(domain, nameSource) else ""
     val routeType = when (info.text("kind")) {
@@ -123,21 +129,36 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     val selected = activityRouteLabel(connection)
     val requested = info.routeDescription("requested")
     val skipped = info.optBoolean("directSkipped")
-    val failedBackup = !backup && (info.has("tailAttemptMs") || info.optBoolean("directBackupAttempt"))
+    val failedBackup = !backup && (info.has("tailAttemptMs") || info.optBoolean("directBackupAttempt") ||
+        device?.attempted == true && info.optInt("attempts") > 1)
     val backupLabel = when {
         failedBackup -> "Backup failed"
         backup -> "Backup used"
         else -> "Backup"
     }
     val backupName = info.routeDescription("fallback").ifBlank { if (backup) selected else "" }
+    val pathReason = devicePathReason(info)
+    val preferred = if (device != null && device.pathCount == 2 && ip == device.virtual && !dns &&
+        (device.routeId != info.text("devicePrimaryRoute") || device.ip != info.text("devicePrimaryIP"))) {
+        val network = info.text("devicePrimaryRouteName").ifEmpty {
+            if (info.text("devicePrimaryRoute") == "lan") "Local network" else ""
+        }
+        joinFields(network, info.text("devicePrimaryIP"))
+    } else ""
     val directAttempt = when {
         skipped -> "Skipped · No local route"
-        info.has("directFailure") -> joinFields(info.text("directFailure"), info.duration("directAttemptMs"))
+        info.has("directFailure") -> joinFields(info.text("deviceDirectIP"),
+            info.text("directFailure"), info.duration("directAttemptMs"))
         info.has("directAttemptMs") && info.has("openMs") -> "Connected · ${info.duration("directAttemptMs")}"
         else -> ""
     }
     val fields = listOf(
         "Profile" to info.text("profile"),
+        "Virtual IP" to device?.virtual.orEmpty(),
+        "Preferred path" to preferred,
+        "Path selection" to pathReason,
+        (if (status == "failed") "Last path tried" else "Device path") to device?.pathTitle.orEmpty(),
+        "Device response" to deviceObservation?.title.orEmpty(),
         "Global protection" to info.text("protection"),
         "Disallowed route" to info.routeDescription("denied"),
         "Backup restricted by" to info.text("protectedBackup"),
@@ -145,6 +166,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         "App route at lookup" to info.routeDescription("app"),
         "DNS choice" to joinFields(dnsSourceLabel(dnsSource(info)),
             if (info.optBoolean("dnsFollowsApp")) "Via the app route" else ""),
+        "DNS backup" to if (info.optBoolean("dnsNoFallback")) "Disabled by rule" else "",
         "DNS retry" to if (dns && info.dnsAttempt() == DnsAttempt.RETRY) DnsAttempt.RETRY.title else "",
         "Wait for approval" to info.duration("approvalMs"),
         "Name at rule check" to checkedName,
@@ -165,6 +187,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     ).filter { it.second.isNotBlank() }
     if (fields.isEmpty()) return@with
     val summary = when {
+        pathReason.isNotEmpty() && !routedByDevice -> pathReason
         skipped -> "No local route"
         info.has("tailBackupReason") -> "No Tailscale backup"
         failedBackup || backup -> backupLabel
@@ -173,6 +196,10 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     }
     Disclosure("Routing and firewall", summary) {
         fields.forEach { (name, value) -> DetailField(name, value) }
+        val paths = recordedDevicePaths(info)
+        if (paths.isNotEmpty()) Disclosure("Access paths", "${paths.size} in order") {
+            paths.forEach { (label, detail) -> DetailField(label, detail) }
+        }
     }
 }
 

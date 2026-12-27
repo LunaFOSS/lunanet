@@ -24,21 +24,29 @@ class ModesTest {
     private val regular = ModeChoice(NetMode.FIREWALL)
 
     @Test fun localNetworkShortcutFollowsDirectRoutesAndRespectsRestrictions() {
-        assertFalse(p.usesLocalNetwork())
+        assertFalse(cfg.usesLocalNetwork(p))
         val firewall = cfg.planFor(p, regular)
-        assertTrue(firewall.usesLocalNetwork())
+        assertTrue(cfg.usesLocalNetwork(firewall))
         assertEquals("direct", firewall.internet)
         assertEquals("route", firewall.text("dns"))
         assertTrue(firewall.rows("rules").isEmpty())
         val combined = cfg.planFor(p, both)
-        assertFalse(combined.usesLocalNetwork())
-        assertFalse(cfg.planFor(p, privateChoice).usesLocalNetwork())
+        assertFalse(cfg.usesLocalNetwork(combined))
+        assertFalse(cfg.usesLocalNetwork(cfg.planFor(p, privateChoice)))
         val lan = newRule().change("route" to "lan", "enabled" to true)
         val exception = combined.change("rules" to JSONArray(listOf(lan)))
-        assertTrue(exception.usesLocalNetwork())
-        assertFalse(exception.change("noDirect" to true).usesLocalNetwork())
-        assertFalse(combined.change("rules" to JSONArray(listOf(lan.change("enabled" to false)))).usesLocalNetwork())
-        assertTrue(combined.change("dns" to "direct").usesLocalNetwork())
+        assertTrue(cfg.usesLocalNetwork(exception))
+        assertFalse(cfg.usesLocalNetwork(exception.change("noDirect" to true)))
+        assertFalse(cfg.usesLocalNetwork(combined.change("rules" to JSONArray(listOf(lan.change("enabled" to false))))))
+        assertTrue(cfg.usesLocalNetwork(combined.change("dns" to "direct")))
+
+        val server = doc("id" to newId(), "name" to "Storage", "route" to home.id, "ip" to "100.99.0.1",
+            "virtual" to "198.18.0.1")
+        assertFalse(cfg.saveDevice(server).usesLocalNetwork(combined))
+        val local = doc("route" to "lan", "wifi" to "Home", "ip" to "192.168.1.42")
+        val settings = cfg.saveDevice(server.change("paths" to JSONArray(listOf(local))))
+        assertTrue(settings.usesLocalNetwork(combined))
+        assertFalse(settings.usesLocalNetwork(combined.change("noDirect" to true)))
     }
 
     @Test fun switchingModesPreservesRulesAndSelectsExactlyTheConnectionsShown() {

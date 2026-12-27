@@ -5,11 +5,13 @@ import org.json.JSONArray
 
 private const val VIEWS = "activityViews"
 private const val PROTECTIONS = "protections"
+private const val DEVICES = "devices"
+private const val RETIRED = "retiredVirtual"
 private const val NETWORK = "network"
 private const val ITEMS = "items"
 internal const val COLORS = "colors"
 internal const val SIZE = "size"
-private val allParts = setOf(NETWORK, COLORS, SIZE, VIEWS, PROTECTIONS)
+private val allParts = setOf(NETWORK, COLORS, SIZE, VIEWS, PROTECTIONS, DEVICES)
 private val colorKeys = appearanceKeys - "uiScale"
 private val targetFields = listOf("route", "fallback", "dns", "dnsFallback", "via", "lastVpn", "tunnelId")
 
@@ -45,32 +47,41 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
     val profiles = data.profiles
     val links = data.connections
     val appearance = parts.intersect(setOf(COLORS, SIZE))
-    val network = (profiles + links).mapTo(mutableSetOf()) { it.id }
+    val devices = data.rows(DEVICES)
+    private val setup = (profiles + links).mapTo(mutableSetOf()) { it.id }
+    val network = setup + devices.map { it.id }
     val views = data.activityViews()
     val protections = data.rows(PROTECTIONS)
     val all = network + appearance + views.map { it.id } + protections.map { it.id }
     private val dependencies = run {
         val clients = links.mapTo(hashSetOf()) { it.id }
-        profiles.associate { it.id to it.linkedIds().intersect(clients) } +
-            protections.associate { it.id to setOf(it.text("requirement")).intersect(clients) }
+        val aliases = DeviceReferences(devices)
+        profiles.associate { it.id to (it.linkedIds().intersect(clients) + aliases.required(it)) } +
+            protections.associate { it.id to (setOf(it.text("requirement")).intersect(clients) + aliases.required(it)) } +
+            devices.associate { device ->
+                device.id to device.devicePaths().map { it.text("route") }.intersect(clients)
+            }
     }
 
     fun required(selection: Set<String>) = buildSet {
-        for ((id, links) in dependencies) if (id in selection) addAll(links)
+        for (id in selection) addAll(dependencies[id].orEmpty())
+        // A rule can require a device that in turn requires its own tunnel.
+        for (device in devices) if (device.id in this) addAll(dependencies[device.id].orEmpty())
     }
 
-    fun complete(selection: Set<String>) = NETWORK in parts && selection.containsAll(network)
+    fun complete(selection: Set<String>) = NETWORK in parts && selection.containsAll(setup)
 
     private fun validateBackup() {
         require(all.isNotEmpty() && (allParts + ITEMS).containsAll(parts))
         require((VIEWS in parts) == views.isNotEmpty())
         require((PROTECTIONS in parts) == protections.isNotEmpty())
-        require((NETWORK in parts || ITEMS in parts) == network.isNotEmpty())
+        require((DEVICES in parts) == devices.isNotEmpty())
+        require((NETWORK in parts || ITEMS in parts) == setup.isNotEmpty())
         if (NETWORK in parts) require(ITEMS !in parts && profiles.isNotEmpty())
         require(data.optJSONArray("profiles") != null && data.optJSONArray("connections") != null)
         data.checkAppearance()
         data.checkStructure()
-        if (protections.isNotEmpty()) Native.request("validate", doc("settings" to
+        if (protections.isNotEmpty() || devices.isNotEmpty() || data.has(RETIRED)) Native.request("validate", doc("settings" to
             doc("profile" to doc().withProtections(data))))
         for (c in links) if (c.isVpn) Native.request("parse", doc("text" to c.text("config")))
     }
@@ -95,8 +106,13 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
         if (savedViews.isNotEmpty()) included.add(VIEWS)
         val savedProtections = protections.filter { it.id in chosen }
         if (savedProtections.isNotEmpty()) included.add(PROTECTIONS)
-        if (chosen.any { it in network }) included.add(if (full) NETWORK else ITEMS)
+        val savedDevices = devices.filter { it.id in chosen }
+        if (savedDevices.isNotEmpty()) included.add(DEVICES)
+        if (chosen.any { it in setup }) included.add(if (full) NETWORK else ITEMS)
+        val reserve = savedDevices.isNotEmpty() || savedProfiles.isNotEmpty() || savedProtections.isNotEmpty()
         return doc(
+            DEVICES to if (savedDevices.isEmpty()) null else JSONArray(savedDevices),
+            RETIRED to data.optJSONArray(RETIRED)?.takeIf { reserve },
             VIEWS to if (savedViews.isEmpty()) null else JSONArray(savedViews),
             PROTECTIONS to if (savedProtections.isEmpty()) null else JSONArray(savedProtections),
             "version" to SETTINGS_VERSION, "backupParts" to JSONArray(included),
@@ -130,30 +146,34 @@ internal fun Doc.restoreSettings(file: TransferCatalog, selection: Set<String>, 
     val merged = when {
         replace -> {
             require(NETWORK in incoming.values("backupParts"))
-            val setup = incoming.freshIdentities(renew = changedProtectedVpns(incoming))
+            val setup = incoming.freshIdentities(renew = changedPinnedVpns(incoming))
             base.change(*listOf("profiles", "connections", "vpnFolders", "selected", "manualProfile", "automatic")
                 .map { it to setup.opt(it) }.toTypedArray())
         }
         incoming.profiles.isEmpty() && incoming.connections.isEmpty() -> base
         else -> base.addCopies(incoming)
     }
-    // Copies have new profile IDs. Bind a view only to its own imported profile.
+    val clients = incoming.connections.zip(merged.connections.takeLast(incoming.connections.size))
+        .associate { (source, target) -> source.id to target.id }
+    val devices = merged.importDevices(incoming, clients)
+    // Copies have new profile and device IDs. Bind a view only to its own imported selections.
     val ids = incoming.profiles.zip(merged.profiles.takeLast(incoming.profiles.size)).associate { (a, b) -> a.id to b.id }
     val copies = incoming.activityViews().map { view ->
-        view.mapAppGroup(ids).copy(id = newId(), name = names.take(view.name), alert = view.alert?.copy(enabled = false))
+        devices.remap(view.mapAppGroup(ids)).copy(id = newId(), name = names.take(view.name), alert = view.alert?.copy(enabled = false))
     }
     val kept = if (replace) existing.map { it.mapAppGroup(emptyMap()) } else existing
-    val restored = if (copies.isEmpty() && kept == existing) merged else merged.change(
+    val restored = if (copies.isEmpty() && kept == existing) devices.settings else devices.settings.change(
         VIEWS to JSONArray((kept + copies).map { it.encode() }))
-    val result = restored.addProtections(incoming)
+    val result = restored.addProtections(incoming, clients)
     result.checkStructure()
     return result
 }
 
-// A restored VPN must not inherit a local restriction's trust just by
-// reusing an unavailable or different client's ID.
-internal fun Doc.changedProtectedVpns(incoming: Doc): Set<String> {
+// A restored VPN must not inherit trust from a protection or device just
+// by reusing an unavailable or different client's ID.
+internal fun Doc.changedPinnedVpns(incoming: Doc): Set<String> {
     val pinned = rows(PROTECTIONS).mapTo(hashSetOf()) { it.text("requirement") }
+    rows(DEVICES).forEach { device -> device.devicePaths().mapTo(pinned) { it.text("route") } }
     if (pinned.isEmpty()) return emptySet()
     val trusted = connections.filter { it.isVpn }.associate { it.id to it.text("config") }
     return incoming.connections.filter { it.isVpn && it.id in pinned && trusted[it.id] != it.text("config") }
@@ -162,13 +182,11 @@ internal fun Doc.changedProtectedVpns(incoming: Doc): Set<String> {
 
 // Existing protections survive even a full replacement. Imported requirements
 // refer only to the copies from their own backup, including fresh tailnet IDs.
-private fun Doc.addProtections(incoming: Doc): Doc {
+private fun Doc.addProtections(incoming: Doc, ids: Map<String, String>): Doc {
     val added = incoming.rows(PROTECTIONS)
     if (added.isEmpty()) return this
     val local = rows(PROTECTIONS)
     val names = ImportNames(local.map { it.name })
-    val ids = incoming.connections.zip(connections.takeLast(incoming.connections.size))
-        .associate { (source, target) -> source.id to target.id }
     val fields = listOf("name", "enabled", "apps", "domains", "ips", "requirement")
     val copies = added.mapNotNull { item ->
         val target = item.text("requirement")
@@ -186,6 +204,12 @@ internal fun Doc.checkStructure() {
     val ids = mutableSetOf<String>()
     fun checkId(id: String) = require(UUID.fromString(id).toString() == id && ids.add(id))
     activityViews().forEach { checkId(it.id) }
+    if (has(DEVICES)) require(optJSONArray(DEVICES) != null)
+    if (has(RETIRED)) require(optJSONArray(RETIRED) != null)
+    rows(DEVICES).forEach { device ->
+        checkId(device.id)
+        device.checkDeviceFields()
+    }
     rows(PROTECTIONS).forEach {
         checkId(it.id)
         require(it.opt("enabled") is Boolean && it.name.isNotBlank() && it.name == it.name.trim())
@@ -199,7 +223,9 @@ internal fun Doc.checkStructure() {
     require(profiles.isEmpty() || profiles.any { it.id == text("selected") })
     for (profile in profiles) {
         // The native JSON decoder also recognizes case variants.
-        require(profile.keys().asSequence().none { it.equals(PROTECTIONS, ignoreCase = true) })
+        require(profile.keys().asSequence().none { key ->
+            key.equals(PROTECTIONS, true) || key.equals(DEVICES, true) || key.equals(RETIRED, true)
+        })
         checkId(profile.id)
         require(profile.text("hours").validHours())
         profile.checkSharedGroups()

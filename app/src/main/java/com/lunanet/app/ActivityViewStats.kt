@@ -35,7 +35,7 @@ internal fun ActivityViewStats(
     val rows = if (source == HistorySource.DAILY) state.daily else state.events
     val sessionStart = state.sessionStart
     // Only text search needs every app label. Otherwise resolve just the leaders.
-    val names = if (view.query.search.isNotBlank()) historyAppNames(rows) else emptyMap()
+    val names = if (view.query.search.isNotBlank()) historyLabels(rows) else emptyMap()
     val revision by app.databases.revision.collectAsStateWithLifecycle()
     val trackers = remember(revision) { ActivityTrackers { app.noBackupFilesDir } }
 

@@ -21,7 +21,7 @@ internal fun SubjectReport(
     close: () -> Unit, refresh: (() -> Unit)? = null,
 ) {
     val snapshot = context.snapshot
-    val title = if (subject.app) context.labels[subject.value] ?: appDisplayName(subject.value) else subject.value
+    val device = subject.field.deviceSubject
     val valid = context.valid(period)
     var comparison by rememberTransientMenuState(false, snapshot)
     var policies by rememberMenuState(false, context.visit)
@@ -32,6 +32,12 @@ internal fun SubjectReport(
     }
     val all = subjectResult
     val rows = all?.matching
+    val title = when {
+        subject.app -> context.labels[subject.value] ?: appDisplayName(subject.value)
+        device -> context.labels[deviceLabelKey(subject.value)] ?:
+            subject.field.display(subject.value, buildMap { rows?.firstOrNull()?.device?.addLabels(this) })
+        else -> subject.value
+    }
     val query = period.copy(group = if (subject.app) HistoryField.ROW else HistoryField.APP)
     val data by key(snapshot, query, rows != null) {
         produceState<NetworkReportData?>(null) {
@@ -65,7 +71,7 @@ internal fun SubjectReport(
                 value = withContext(Dispatchers.Default) { recurringTraffic(events) }
         }
     }
-    Sheet(if (subject.app) "App report" else "Organization report", close, titleAction = {
+    Sheet(if (subject.app) "App report" else if (device) "${subject.field.title} report" else "Organization report", close, titleAction = {
         if (refresh != null) CompactAction("Refresh report", Icons.Outlined.Refresh, onClick = refresh)
     }) {
         PageColumns(first = {
@@ -75,7 +81,7 @@ internal fun SubjectReport(
                     subject.field == HistoryField.GHOSTERY_OWNER
                 Line(title, if (subject.app) subject.value else joinFields(subject.field.title,
                     if (byName && inferred > 0) "≈ $inferred inferred" else ""),
-                    icon = Icons.Outlined.Business,
+                    icon = if (device) Icons.Outlined.Devices else Icons.Outlined.Business,
                     leading = if (subject.app) ({ AppIcon(subject.value, 36.dp) }) else null)
                 context.Progress()
                 FilterPeriod(period, context.periods(period.period), valid, comparisons = false, change = change)

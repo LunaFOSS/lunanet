@@ -65,7 +65,7 @@ internal fun Doc.requestGroups(profile: Doc, kind: SharedGroup): Map<String, Str
             SharedGroup.APPS -> if (text("app").ifEmpty { "?" } in group.packages()) group.name else continue
             SharedGroup.NETWORKS -> when (text("network")) {
                 "wifi" -> when (text("ssid")) {
-                    "", "<unknown ssid>" -> continue
+                    "", UNKNOWN_WIFI_NAME -> continue
                     in group.values("ssids") -> "On “${group.name}”"
                     else -> "Outside “${group.name}”"
                 }

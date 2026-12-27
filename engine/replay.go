@@ -126,6 +126,8 @@ type replayRow struct {
 }
 
 type replayFacts struct {
+	DevicePaths                                                        []devicePathFact
+	DeviceID, DeviceIP, DeviceRoute, DevicePath                        string
 	Charging, Locked, Metered, Roaming                                 *bool
 	Battery                                                            *int
 	TunnelStates                                                       map[string]bool
@@ -264,12 +266,30 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 			pr.differentTails && (tail != "" || p.Query || pendingPrivate(p)) {
 			known, tail = false, ""
 		}
+		if v, reserved := pr.devices.lookup(p); reserved {
+			known, tail = true, ""
+			tail = v.privateRoute(pr.activeTail)
+		}
 	}
 	if pr.simulation.unavailableTail(p, tail) {
 		tail = "block"
 	}
-	d := pr.decideFor(p, at, tail, simulate, nil)
-	d.automatic = tail
+	var d decision
+	if !p.Query && pr.devices.virtual[p.IP] != nil {
+		var unknown bool
+		d = pr.deviceDecision(p, at, simulate, nil, pr.activeTail, func(v *savedDevice) string {
+			issue, confirmed := pr.recordedPath(v, p, row, f)
+			unknown = unknown || !confirmed
+			return issue
+		})
+		if unknown {
+			return replayDecision{}, "History can’t confirm the saved device’s route on this network."
+		}
+		p.mapped, tail = d.device, d.automatic
+	} else {
+		d = pr.decideFor(p, at, tail, simulate, nil)
+		d.automatic = tail
+	}
 	if d.stateIssue != "" {
 		return replayDecision{}, d.stateIssue + " for this event."
 	}
@@ -283,7 +303,7 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		// A pinned app route or an explicit denial may settle the result
 		// without a map. Check whether a private match could change it.
 		alternative := pr.decideFor(p, at, "tail:unknown", recheckFlow, nil)
-		if alternative.Route != d.Route || p.Query && d.Route != "block" && d.DNS != "block" {
+		if alternative.Route != d.Route || p.Query && d.Route != "block" && d.DNS != "block" && d.DNS != localAnswer {
 			return replayDecision{}, unknownTail
 		}
 	}
@@ -300,11 +320,11 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 			return replayDecision{}, "The network’s DNS server list is unknown."
 		}
 		d.Route, magic, dnsDecision, targets = pr.router.protectedDNS(&d, tail)
-		d.Fallback = pr.DNSFallback
+		d.Fallback = d.dnsBackup(pr.profile)
 		if d.ProtectedBackup != "" && !slices.ContainsFunc(targets, func(t resolver) bool { return t.backupRoute }) {
 			d.Fallback = ""
 		}
-		if magic || d.Route == "block" {
+		if magic || d.Route == "block" || d.Route == localAnswer {
 			d.Fallback, d.Resolver = "", ""
 		} else if pr.NoDirect && isDirect(d.Route) {
 			dnsDecision = "route"
@@ -315,7 +335,7 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		}
 	} else {
 		d.DNSRule, d.Resolver = "", ""
-		if pr.compareRoutes || len(d.limits) > 0 {
+		if d.device == nil && (pr.compareRoutes || len(d.limits) > 0) {
 			if issue := pr.replayBackup(p, f, &d, known); issue != "" {
 				return replayDecision{}, issue
 			}
@@ -329,8 +349,11 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		}
 	}
 	interactive := pr.previewAccess(p, &d, nil)
+	if d.plan != nil && d.Route != "block" {
+		d.Fallback = d.nextDeviceRoute()
+	}
 	if d.Route == "block" || d.Fallback == "block" || d.Fallback == d.Route || pr.NoDirect && isDirect(d.Fallback) ||
-		!p.Query && d.Fallback == "lan" && !local(p.IP) {
+		d.device == nil && !p.Query && d.Fallback == "lan" && !local(p.IP) {
 		d.Fallback = ""
 	}
 	var outcome *simulatedOutcome
@@ -351,6 +374,38 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		decision: d, outcome: outcome, name: p.Domain, otherName: p.otherName, source: p.websiteSource,
 		magic: magic && d.Route != "block", dnsDecision: dnsDecision, interactive: interactive,
 	}, ""
+}
+
+func (pr *replayPolicy) activeTail(id string) bool {
+	return pr.activeTails[id] && !pr.simulation.failed(id)
+}
+
+// Availability is evidence from the original network. A new binding
+// cannot inherit another endpoint's reachability or today's route table.
+func (pr *replayPolicy) recordedPath(v *savedDevice, p packet, row *replayRow, f replayFacts) (string, bool) {
+	if v.Route != "lan" && !slices.Contains(pr.Enabled, v.Route) || pr.simulation.failed(v.Route) ||
+		slices.Contains(pr.simulation.Private, v.Route) {
+		return "Device route unavailable", true
+	}
+	if !v.onNetwork(p.network) {
+		return "Device Wi-Fi unavailable", true
+	}
+	if f.DeviceID == v.ID && p.Network == row.Network && p.SSID == row.SSID {
+		for _, path := range f.DevicePaths {
+			if path.Route == v.Route && path.IP == v.IP && path.Issue != "Device Wi-Fi unavailable" {
+				return path.Issue, true
+			}
+		}
+		if f.DeviceIP == v.IP.String() && f.DeviceRoute == v.Route {
+			switch f.DevicePath {
+			case "available":
+				return "", true
+			case "Device route unavailable", "Virtual address conflict":
+				return f.DevicePath, true
+			}
+		}
+	}
+	return "", false
 }
 
 func (d *replayDecision) addsDirectAccess(previous *replayDecision) bool {
@@ -377,6 +432,18 @@ func (d *replayDecision) describe(labels map[string]string) map[string]any {
 	}
 	if d.outcome != nil {
 		out["outcome"] = d.outcome
+	}
+	if d.Route == localAnswer {
+		out["answers"] = d.answers
+		if d.device != nil {
+			out["dnsRule"] = d.device.Name
+		}
+	}
+	if d.device != nil {
+		out["deviceName"], out["deviceIP"], out["deviceVirtual"] = d.device.Name, d.device.IP.String(), d.device.Virtual.String()
+	}
+	if d.dnsNoFallback {
+		out["dnsNoFallback"] = true
 	}
 	out["protection"], out["restriction"], out["protectedBackup"] = d.Protection, d.Restriction, d.ProtectedBackup
 	out["deniedRoute"] = d.deniedRoute
@@ -424,6 +491,7 @@ func (plan *replayPlan) compare(row *replayRow, details bool) replayResult {
 	case a.Route == "block" && b.Route != "block":
 		result.Changes = append(result.Changes, "allowed")
 	case differentPath || a.Route != b.Route || a.Fallback != b.Fallback || a.Resolver != b.Resolver || a.magic != b.magic ||
+		p.Query && b.Route != "block" && (a.dnsNoFallback != b.dnsNoFallback || !slices.Equal(a.answers, b.answers)) ||
 		plan.changedRoutes[b.Route] || plan.changedRoutes[b.Fallback]:
 		if p.Query {
 			result.Changes = append(result.Changes, "dns")

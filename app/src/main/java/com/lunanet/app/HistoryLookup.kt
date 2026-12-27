@@ -95,7 +95,7 @@ internal fun StandaloneLookup(
     }
     val about = tab == LookupTab.ABOUT
     Field("Domain or IP address", input,
-        placeholder = "example.org or 192.0.2.1") { if (!busy) input = it }
+        placeholder = "e.g. example.org or 192.0.2.1") { if (!busy) input = it }
     val target = remember(input) { parseLookupTarget(input) }
     if (about) {
         val catalog = rememberDomainCatalog()

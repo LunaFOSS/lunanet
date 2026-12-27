@@ -33,6 +33,10 @@ internal fun SharedGroupFields(app: NetApplication, kind: SharedGroup, draft: Do
         SharedGroup.DESTINATIONS -> {
             RuleListField(RuleList.SITES, draft.text("domains")) { edit(draft.change("domains" to it)) }
             RuleListField(RuleList.IPS, draft.text("ips")) { edit(draft.change("ips" to it)) }
+            val cfg by app.settings.collectAsStateWithLifecycle()
+            cfg?.let { current ->
+                DevicePicker(current, "Add device") { device, _ -> edit(draft.targetDevice(device, null)) }
+            }
             Caption("A match on any website or IP in this group counts.")
         }
         SharedGroup.NETWORKS -> {
@@ -54,6 +58,8 @@ internal fun SharedGroupFields(app: NetApplication, kind: SharedGroup, draft: Do
                 }) { Text("Use current Wi-Fi") }
             }
             Caption("Names are case-sensitive. Different Wi-Fi networks can share a name.")
+            val cfg by app.settings.collectAsStateWithLifecycle()
+            cfg?.let { WifiNameAccess(app, it) }
         }
         SharedGroup.SERVICES -> {
             val services = draft.rows("services")
@@ -156,13 +162,13 @@ internal fun NetworkGroupField(app: NetApplication, profile: Doc, draft: Doc, ch
         change(draft.change("networkGroup" to id.ifEmpty { null },
             "exceptNetworkGroup" to true.takeIf { id.isNotEmpty() && draft.optBoolean("exceptNetworkGroup") }))
     }
-    if (group.isEmpty()) return
-    val settings by app.settings.collectAsStateWithLifecycle()
-    Pick("Apply", if (draft.optBoolean("exceptNetworkGroup")) "outside" else "inside",
+    if (group.isNotEmpty()) Pick("Apply", if (draft.optBoolean("exceptNetworkGroup")) "outside" else "inside",
         mapOf("inside" to "On these Wi-Fi networks", "outside" to "Outside these Wi-Fi networks"),
         "Outside includes mobile data and other Wi-Fi networks.") { mode ->
         change(draft.change("exceptNetworkGroup" to true.takeIf { mode == "outside" }))
     }
-    if (settings?.optBoolean("readWifi") != true)
-        RuleWarning("Enable Wi-Fi name access in Settings. Luna can’t identify this group without it.")
+    if (group.isNotEmpty() || draft.text("ssid").isNotBlank()) {
+        val settings by app.settings.collectAsStateWithLifecycle()
+        settings?.let { WifiNameAccess(app, it) }
+    }
 }

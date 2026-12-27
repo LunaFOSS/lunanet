@@ -11,6 +11,10 @@ import (
 type connection struct{ ID, Name, Kind, Host, Config, Exit, Provider, Group string }
 
 type profile struct {
+	Devices                                           []savedDevice `json:"devices,omitempty"`
+	RetiredVirtual                                    []netip.Addr  `json:"retiredVirtual,omitempty"`
+	devices                                           deviceIndex
+	localNames                                        localNames
 	usesSchedule                                      bool
 	usesDevice                                        bool
 	stateTunnels                                      map[string]bool
@@ -38,6 +42,9 @@ type profile struct {
 
 type rule struct {
 	stateCondition
+	Answer                                                                 string `json:"answer,omitempty"`
+	DNSNoFallback                                                          bool   `json:"dnsNoFallback,omitempty"`
+	answers                                                                []netip.Addr
 	DestinationGroup                                                       string `json:"destinationGroup,omitempty"`
 	AppGroup                                                               string `json:"appGroup,omitempty"`
 	ServiceGroup                                                           string `json:"serviceGroup,omitempty"`
@@ -93,8 +100,11 @@ type owner struct {
 }
 
 type packet struct {
-	TunnelStates  map[string]bool
-	operator, asn string
+	mapped         *savedDevice
+	FollowPort     int
+	FollowProtocol string
+	TunnelStates   map[string]bool
+	operator, asn  string
 	owner
 	network
 	source        netip.Addr // app-side address, never read from rule test input
@@ -110,6 +120,11 @@ type packet struct {
 }
 
 type decision struct {
+	device                                             *savedDevice
+	plan                                               *devicePlan
+	deviceBackup                                       bool
+	answers                                            []netip.Addr
+	dnsNoFallback                                      bool
 	limits                                             []constraint
 	deniedRoute                                        string
 	Protection, Restriction, ProtectedBackup           string
@@ -225,7 +240,7 @@ func (r *rule) compile() error {
 	if !validResolver(r.Resolver) {
 		return errors.New("Invalid resolver")
 	}
-	return nil
+	return r.compileDNS()
 }
 
 func (r *rule) conditions(p *packet, at time.Time) bool {
@@ -274,7 +289,7 @@ func (l *filterList) compile() error {
 }
 
 func (l *filterList) matches(p packet) bool {
-	return l.Enabled && (l.domains.matches(p.Domain) || l.addresses.matches(p.IP))
+	return l.Enabled && (l.domains.matches(p.Domain) || l.addresses.matchesPacket(&p))
 }
 
 func (pr *profile) compile() error {
@@ -287,6 +302,9 @@ func (pr *profile) compile() error {
 }
 
 func (pr *profile) compileRules() error {
+	if err := pr.compileDevices(); err != nil {
+		return err
+	}
 	if err := pr.compileProtections(); err != nil {
 		return err
 	}
@@ -302,6 +320,10 @@ func (pr *profile) compileRules() error {
 		return err
 	}
 	pr.index, pr.catalog, pr.usesPhase, pr.usesCountry = nil, nil, false, false
+	pr.localNames = nil
+	if pr.DNS == localAnswer || pr.DNSFallback == localAnswer {
+		return errors.New("Set a local DNS answer on a rule with a website name")
+	}
 	if pr.Fallback == matchingTail || pr.DNSFallback == matchingTail {
 		return errors.New("Matching Tailscale backup is available in direct rules only")
 	}
@@ -322,6 +344,9 @@ func (pr *profile) compileRules() error {
 		}
 		if !r.Enabled {
 			continue
+		}
+		if r.DNS == localAnswer {
+			pr.reserveNames(r)
 		}
 		if r.Category != "" || r.Company != "" {
 			pr.catalog = catalog()
@@ -358,11 +383,28 @@ var dnsV4 = netip.MustParseAddr("10.111.0.2")
 var dnsV6 = netip.MustParseAddr("fd91:7573:1::2")
 
 func (pr *profile) decideFor(p packet, at time.Time, privateRoute string, mode decisionMode, host func(any, any) error) decision {
+	v, reserved := pr.devices.lookup(p)
+	return pr.decideBound(p, at, privateRoute, mode, host, v, reserved, "")
+}
+
+func (pr *profile) decideBound(p packet, at time.Time, privateRoute string, mode decisionMode, host func(any, any) error, v *savedDevice, reserved bool, autoBackup string) decision {
+	if reserved && v == nil {
+		return decision{Route: "block", Reason: "Retired virtual address"}
+	}
+	if reserved && p.IP == v.Virtual && (p.Query || p.Port == 53) {
+		return decision{Route: "block", Reason: "Device DNS port", device: v}
+	}
+	if !p.Query {
+		p.mapped = v
+	}
+	if v != nil && (!pr.TailRoutes || privateRoute != v.Route && !(p.Query && v.hasRoute(privateRoute))) {
+		privateRoute = ""
+	}
 	// Android sends system lookups to a synthetic IP. A LAN rule must not redirect them.
 	if p.Query && (p.IP == dnsV4 || p.IP == dnsV6) {
 		p.IP = netip.Addr{}
 	}
-	d := decision{Route: pr.Route, Fallback: pr.Fallback, DNS: pr.DNS, Resolver: pr.Resolver, Reason: "Default"}
+	d := decision{Route: pr.Route, Fallback: pr.Fallback, DNS: pr.DNS, Resolver: pr.Resolver, Reason: "Default", device: v}
 	if pr.usesSchedule {
 		d.minute = localWeekMinute(at, p.Offset)
 	}
@@ -372,9 +414,10 @@ func (pr *profile) decideFor(p packet, at time.Time, privateRoute string, mode d
 		d.Reason = "Tailnet"
 	}
 	if pr.RequireOwner && p.App == "" {
-		return decision{Route: "block", Reason: "Unknown app"}
+		return decision{Route: "block", Reason: "Unknown app", device: v}
 	}
-	pr.applyRules(&d, &p, at, mode, host)
+	pr.applyRules(&d, &p, at, mode, host, autoBackup)
+	d.bindDevice(p, autoBackup)
 	d.limits = pr.constraints(p)
 	if !d.Bypass {
 		list, block := pr.filter(p)
@@ -392,7 +435,7 @@ func (pr *profile) decideFor(p packet, at time.Time, privateRoute string, mode d
 			d.Reason = "Filter"
 		}
 	}
-	if d.Route == "" || d.Route == "lan" && !local(p.IP) || pr.NoDirect && (d.Route == "direct" || d.Route == "lan") {
+	if d.Route == "" || d.Route == "lan" && !local(p.destination()) && !(p.Query && d.DNS == localAnswer) || pr.NoDirect && isDirect(d.Route) {
 		d.Route = "block"
 		d.Reason = "Restricted route"
 	}

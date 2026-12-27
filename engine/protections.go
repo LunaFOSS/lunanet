@@ -77,7 +77,7 @@ func (pr *profile) constraints(p packet) []constraint {
 		}
 		if g.IPs != "" || g.Domains != "" {
 			if !g.domains.matches(p.Domain) && !g.domains.matches(p.otherName) &&
-				(p.Query || !g.addresses.matches(p.IP)) {
+				(p.Query || !g.addresses.matchesPacket(&p)) {
 				continue
 			}
 		}
@@ -147,7 +147,7 @@ func (d *decision) protect(p packet) {
 		return
 	}
 	for _, g := range d.limits {
-		if g.requirement == "block" || g.requirement == "lan" && !p.Query && !local(p.IP) {
+		if g.requirement == "block" || g.requirement == "lan" && !p.Query && !local(p.destination()) {
 			d.deny(g, d.Route)
 			return
 		}
@@ -203,7 +203,9 @@ func (r *router) protectRoutes(d *decision) {
 
 func (r *router) protectedDNS(d *decision, private string) (string, bool, string, []resolver) {
 	id, magic, source := r.dnsChoice(*d, private)
-	if id == "block" {
+	// A local answer never opens a socket. Block protections were applied
+	// to the question above, and route constraints apply to the next flow.
+	if id == "block" || id == localAnswer {
 		return id, false, source, nil
 	}
 	if g := r.routeRestriction(d, id); g.name != "" {
@@ -213,11 +215,11 @@ func (r *router) protectedDNS(d *decision, private string) (string, bool, string
 	if magic {
 		return id, true, source, nil
 	}
-	targets := r.dnsTargets(id, d.Resolver)
+	targets := r.dnsTargets(id, *d)
 	if len(d.limits) == 0 {
 		return id, false, source, targets
 	}
-	if g := r.routeRestriction(d, r.conf.Profile.DNSFallback); g.name != "" {
+	if g := r.routeRestriction(d, d.dnsBackup(&r.conf.Profile)); g.name != "" {
 		d.ProtectedBackup = g.name
 	}
 	if d.Resolver != "" && d.needsPrivateDNS() && !privateResolver(d.Resolver) {

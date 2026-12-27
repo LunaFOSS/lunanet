@@ -17,6 +17,22 @@ internal class RouteReportTest {
 
     private fun HistoryQuery.result(rows: List<HistoryEntry>) = requireNotNull(run(rows, 200, ZoneOffset.UTC))
 
+    @Test fun localAnswerShortcutKeepsOnlyTheExactNameAndCompleteUsableAddressSet() {
+        val event = lookup.copy(domain = "News.example.", dnsType = "A", dnsCode = "NOERROR",
+            dnsAnswers = listOf("192.168.0.1", "192.168.0.1", "192.168.0.2"))
+        val answer = requireNotNull(event.localAnswerDraft(event.app)).preparedRule("News")
+        assertEquals(event.app, answer.text("apps"))
+        assertEquals("=news.example", answer.text("domains"))
+        assertEquals("192.168.0.1, 192.168.0.2", answer.text("answer"))
+        assertEquals("answer", answer.text("dns"))
+        assertTrue(answer.text("route").isEmpty())
+        assertNull(event.copy(domain = "news.example,other.example").localAnswerDraft(""))
+        assertNull(event.copy(dnsAnswers = listOf("192.168.0.1", "10.111.0.2")).localAnswerDraft(""))
+        assertNull(event.copy(dnsAnswers = List(9) { "10.0.0.$it" }).localAnswerDraft(""))
+        assertNull(event.copy(dnsResult = "TRUNCATED").localAnswerDraft(""))
+        assertNull(event.copy(route = "answer").localAnswerDraft(""))
+    }
+
     @Test fun separatesDirectDataFromAttemptsAndHonorsTheRecordedRuleChoice() {
         val rows = listOf(direct, direct.copy(id = "rule", details = """{"routePinned":true}"""),
             direct.copy(id = "lan", ip = "fd00::2", route = "lan"),
@@ -78,5 +94,22 @@ internal class RouteReportTest {
         evaluator.update(listOf(saved), HistoryState(), now = 50L)
         val hits = evaluator.update(listOf(saved), HistoryState(events = rows), changed = rows, now = 200L)
         assertEquals(backup, hits.single().event)
+    }
+
+    @Test fun localAnswersStayDistinctFromResolverTrafficAndLocalRefusals() {
+        val answer = lookup.copy(id = "answer", route = "answer", rule = "Office", domain = "printer.example",
+            dnsAnswers = listOf("192.168.1.5"), details = """{"dnsTransport":"answer","dnsSource":"answer",
+                "dnsRule":"Office","dnsLocalReply":true,"appRoute":"direct"}""")
+        val denied = answer.copy(id = "miss", route = "block", status = "blocked", reason = "Local DNS name",
+            details = """{"dnsTransport":"local","dnsLocalReply":true}""", dnsAnswers = emptyList())
+        val rows = listOf(answer, denied, lookup)
+        val dns = ProtectionPage.DNS.query(HistoryQuery(group = HistoryField.DNS_PATH), false)
+        assertEquals(listOf(answer), dns.drillDown("answer").result(rows).matching)
+        assertEquals(listOf(denied), dns.drillDown("local").result(rows).matching)
+        assertTrue(denied.outcomeExplanation().contains("local name"))
+        assertTrue(answer.routeNote().contains("Office"))
+        assertFalse(answer.routeNote().contains("Direct"))
+        assertEquals(listOf(lookup), ProtectionPage.DIRECT.query(HistoryQuery(), false).result(rows).matching)
+        assertFalse(HistoryFilter.LAN.matches(answer))
     }
 }

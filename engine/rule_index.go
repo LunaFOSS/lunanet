@@ -118,6 +118,9 @@ func (idx *ruleIndex) visit(rules []rule, p *packet, class, other domainClass, v
 	add(idx.shared)
 	add(idx.apps[app])
 	add(idx.ips[p.IP])
+	if p.mapped != nil {
+		add(idx.ips[p.mapped.IP])
+	}
 	addName := func(name string, c domainClass) {
 		if c.category != "" {
 			add(idx.categories[c.category])

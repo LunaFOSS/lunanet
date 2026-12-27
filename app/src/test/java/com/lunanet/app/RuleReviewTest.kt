@@ -67,4 +67,16 @@ internal class RuleReviewTest {
         assertEquals(listOf(RuleCheck.DIRECT, RuleCheck.SEPARATE_DNS), findings(separate).map { it.check })
         assertTrue(findings(separate, p = profile.change("noDirect" to true)).isEmpty())
     }
+
+    @Test fun localAnswersAndDnsBackupPoliciesAreIndependentReviewChoices() {
+        val home = newRule().change("route" to "", "domains" to "=nas.home", "dns" to LOCAL_ANSWER,
+            "answer" to "192.168.1.40", "ssid" to "Home")
+        val away = home.change("answer" to "100.64.0.40")
+        assertTrue(findings(home, away.change("ssid" to "Away")).isEmpty())
+        assertEquals(RuleCheck.DNS, findings(home, away).single().check)
+        val remote = home.withDnsChoice("vpn")
+        assertEquals(RuleCheck.DNS, findings(remote, remote.change("dnsNoFallback" to true)).single().check)
+        val rules = listOf(home, away.change("route" to "vpn"), remote).withIndex().toList()
+        assertEquals(listOf(0, 1), RuleQuery(action = LOCAL_ANSWER).filter(rules, profile, 100).map { it.index })
+    }
 }

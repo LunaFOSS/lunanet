@@ -37,7 +37,7 @@ internal class RuleRevisions {
     }
 
     private companion object {
-        val collections = listOf("rules", "lists", "protections") + SharedGroup.entries.map { it.collection }
+        val collections = listOf("rules", "lists", "protections", "devices") + SharedGroup.entries.map { it.collection }
         val listFields = setOf("id", "text", "enabled", "allow")
         val labels = setOf("name", "description", "icon", "generatedName", "ruleGroup", "companyName")
     }

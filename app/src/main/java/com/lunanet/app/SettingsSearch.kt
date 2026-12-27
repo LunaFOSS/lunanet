@@ -59,7 +59,7 @@ private fun availableSettings(
         add(SettingsPage.PERMISSIONS, "App lock timeout", "delay")
     }
     add(SettingsPage.PERMISSIONS, "Block screenshots", "screen recordings recent apps")
-    add(SettingsPage.PERMISSIONS, "Wi-Fi name access", "location ssid")
+    add(SettingsPage.PERMISSIONS, "Wi-Fi name access", "location ssid background allow all the time")
     add(SettingsPage.PERMISSIONS, "App state access", "usage foreground background")
     if (Build.VERSION.SDK_INT >= 37) add(SettingsPage.PERMISSIONS, "Local network access", "nearby devices lan")
     add(SettingsPage.APPEARANCE, "Theme", "dark light mode")

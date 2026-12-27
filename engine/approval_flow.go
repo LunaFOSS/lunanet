@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"time"
 
 	"lunanet/flow"
@@ -114,13 +115,15 @@ func (r *router) samePolicy(ev *event, p packet, route string, match association
 		return false
 	}
 	d, tail, _ := r.routeDecision(p, now, recheckFlow)
-	if d.Route == "block" || d.Route != ev.d.Route || d.Fallback != ev.d.Fallback || d.directSkipped != ev.d.directSkipped {
+	d = d.currentPath(ev.d)
+	if d.Route == "block" || !d.sameDevice(ev.d) || d.Route != ev.d.Route || d.Fallback != ev.d.Fallback || d.directSkipped != ev.d.directSkipped {
 		return false
 	}
 	if p.Query {
 		before, wasMagic := r.dnsRoute(ev.d, ev.d.automatic)
 		after, magic := r.dnsRoute(d, tail)
-		return before == route && after == route && magic == wasMagic && d.Resolver == ev.d.Resolver
+		return before == route && after == route && magic == wasMagic && d.Resolver == ev.d.Resolver &&
+			d.dnsNoFallback == ev.d.dnsNoFallback && slices.Equal(d.answers, ev.d.answers)
 	}
 	return true
 }

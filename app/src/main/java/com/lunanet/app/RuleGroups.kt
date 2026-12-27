@@ -319,7 +319,7 @@ internal fun RuleLine(
     val detail = buildList {
         if (showFolder && rule.ruleGroup.isNotEmpty()) add(rule.ruleGroup)
         if (!generated && rule.name != summary) add(summary)
-        if (!compact) {
+        if (!compact || rule.localAnswer) {
             rule.ruleConditions(profile, cfg).takeIf(String::isNotBlank)?.let(::add)
             rule.dnsSummary(cfg).takeIf(String::isNotBlank)?.let(::add)
         }

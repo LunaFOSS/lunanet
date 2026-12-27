@@ -61,6 +61,7 @@ internal fun activityNetworkLabel(value: String) = when (value) {
 }
 
 internal fun activityRouteLabel(value: String) = when {
+    value == LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
     value == "direct" -> "Direct (no VPN)"
     value == "lan" -> "Local network"
     value == "block" -> "Blocked"
@@ -81,6 +82,14 @@ internal fun activityStatus(value: String) = when (value) {
 
 internal fun HistoryField.display(value: String, labels: Map<String, String>) = when (this) {
     HistoryField.APP -> labels[value] ?: value.ifEmpty { "Unknown app" }
+    HistoryField.DEVICE -> if (value.isEmpty()) "No saved device" else labels[deviceLabelKey(value)] ?: "Device · ${value.take(8)}"
+    HistoryField.DEVICE_SERVICE -> if (value.isEmpty()) "No saved service"
+        else labels[deviceLabelKey(value)] ?: "Service · ${value.substringAfter('/').take(8)}"
+    HistoryField.DEVICE_PATH -> if (value.isEmpty()) "No device path"
+        else labels[deviceLabelKey(value)] ?: "Device path · ${value.substringAfterLast('/')}"
+    HistoryField.DEVICE_IP -> value.ifEmpty { "No device IP" }
+    HistoryField.DEVICE_RESULT -> DeviceObservation.entries.find { it.name == value }?.title ?: "No observation"
+    HistoryField.VIRTUAL_IP -> value.ifEmpty { "No virtual IP" }
     HistoryField.CATEGORY -> value.ifEmpty { "Unknown (no name)" }
     HistoryField.COUNTRY -> countryLabel(value)
     HistoryField.RADAR_SAMPLE -> if (value in radarRegions) countryLabel(value) else ""

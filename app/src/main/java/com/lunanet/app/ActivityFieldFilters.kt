@@ -32,9 +32,11 @@ internal suspend fun HistoryField.recordedValues(
     val zone = ZoneId.systemDefault()
     val counts = mutableMapOf<String, Int>()
     val names = catalog?.let(::HistoryDomains)
+    val deviceNames = if (deviceSubject) mutableMapOf<String, String>() else null
     val radar = if (source == DatabaseSource.RADAR) RadarValues(data, this, exact - this) else null
     for ((i, row) in rows.withIndex()) {
         if (i % 256 == 0) coroutineContext.ensureActive()
+        if (deviceNames != null) row.device?.addLabels(deviceNames)
         if (radar != null) {
             for (raw in radar[row.domain]) counts[raw] = (counts[raw] ?: 0) + row.count
         } else {
@@ -42,7 +44,7 @@ internal suspend fun HistoryField.recordedValues(
             counts[raw] = (counts[raw] ?: 0) + row.count
         }
     }
-    return counts.map { (raw, count) -> RecordedValue(raw, display(raw, labels), count) }
+    return counts.map { (raw, count) -> RecordedValue(raw, display(raw, deviceNames ?: labels), count) }
         .sortedWith(compareBy<RecordedValue> { it.raw != selected }.thenBy { it.raw.isEmpty() }
             .thenByDescending { it.count }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
 }

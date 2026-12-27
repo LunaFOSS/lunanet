@@ -28,7 +28,7 @@ internal fun HistoryEntry.outcomeExplanation(info: Doc? = null): String {
         return if (backup.isBlank()) failure else joinFields(failure, "Backup restricted by “$backup”")
     }
     if (status != "blocked") return ""
-    return when (reason.substringBefore(" · ")) {
+    return when (val cause = reason.substringBefore(" · ")) {
         "Global protection" -> {
             val title = info?.text("protection").orEmpty()
             val requirement = info?.text("restriction").orEmpty()
@@ -55,6 +55,7 @@ internal fun HistoryEntry.outcomeExplanation(info: Doc? = null): String {
         }
         "Network operator data unavailable" -> "Luna couldn’t check the network operator against the local database."
         "Unknown app" -> "Your profile blocks apps Android can’t identify."
+        "Local DNS name" -> LOCAL_NAME_BLOCKED
         "Restricted route" -> "Your profile doesn’t allow this route."
         ServiceProtection.STARTUP.reason -> "Luna Net blocked all traffic while loading your profile at startup."
         ServiceProtection.RECOVERY.reason -> "Luna Net blocked all traffic while restoring the VPN connection."
@@ -67,17 +68,18 @@ internal fun HistoryEntry.outcomeExplanation(info: Doc? = null): String {
             dns -> "Your profile blocks this DNS lookup by default."
             else -> "Your profile blocks this traffic by default."
         }
-        else -> reason.substringBefore(" · ").stateIssueDescription() ?: reason
+        else -> deviceDecisionLabel(cause, this) ?: cause.stateIssueDescription() ?: reason
     }
 }
 
-internal fun HistoryEntry.decisionFields(showRule: Boolean = true): List<Pair<String, String>> = buildList {
+internal fun HistoryEntry.decisionFields(showRule: Boolean = true, info: Doc? = null): List<Pair<String, String>> = buildList {
     val cause = reason.substringBefore(" · ")
-    val automatic = cause == "Tailnet"
+    val localAnswer = dns && route == LOCAL_ANSWER
+    val automatic = cause == "Tailnet" && !localAnswer
     val denied = status == "blocked"
     if (automatic) add("System rule" to TAIL_RULE_TITLE)
     if (showRule && rule.isNotEmpty() && !(denied && cause == "Rule")) {
-        add((if (automatic && dns) "DNS rule" else "Rule") to rule)
+        add((if (localAnswer || automatic && dns) "DNS rule" else "Rule") to rule)
     }
     if (list.isNotEmpty() && !(denied && cause == "Filter")) add("Filter list" to list)
     if (automatic) {
@@ -85,9 +87,11 @@ internal fun HistoryEntry.decisionFields(showRule: Boolean = true): List<Pair<St
         var extra = reason.substringAfter(" · ", "")
         if (dns && rule.isNotEmpty()) extra = extra.removePrefix("DNS rule $rule").removePrefix(" · ")
         if (extra.isNotEmpty()) add("Decision" to extra)
-    } else if (!denied && reason.isNotEmpty() &&
+    } else if (routedByDevice && info != null && info.has("devicePathReason")) {
+        add("Path selection" to devicePathReason(info))
+    } else if (!localAnswer && !denied && reason.isNotEmpty() &&
         !(reason == "Rule" && rule.isNotBlank() || reason == "Filter" && list.isNotBlank())) {
-        add("Decision" to reason)
+        add("Decision" to (deviceDecisionLabel(cause) ?: reason))
     }
 }
 
@@ -211,6 +215,10 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
                 Text(if (dns) domain.ifBlank { "Name unavailable" } else ip.ifBlank { "IP unavailable" },
                     style = MaterialTheme.typography.titleMedium)
             }
+            device?.let { saved ->
+                DetailField("Saved device", joinFields(saved.name, saved.service))
+                if (saved.ip != ip) DetailField("Device IP", saved.ip)
+            }
             if (dns) DnsOverview(entry, info) else {
                 if (domain.isNotBlank()) DetailField(when {
                     inferred -> "Inferred name"
@@ -237,16 +245,17 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             val routeLabel = when {
                 daily || dns || status != "failed" || info.has("openMs") -> "Route"
-                info.optInt("attempts", -1) == 0 -> "Requested route"
+                info.optInt("attempts", -1) == 0 || device?.attempted == false -> "Requested route"
                 info.optInt("attempts") > 1 && !info.has("kind") -> "Requested route"
                 info.has("tailAttemptMs") || info.optInt("attempts") > 1 -> "Last attempt"
                 else -> "Route"
             }
-            DetailField(routeLabel, joinFields(route, provider.takeUnless { it == route }.orEmpty()))
+            val path = device?.takeIf { it.pathCount > 1 && it.route.isNotEmpty() }?.route
+            DetailField(routeLabel, joinFields(path ?: route, provider.takeUnless { it == route }.orEmpty()))
             DetailField("Network", networkLabel)
         }
         if (ruleDetails) RuleSummary(entry, info, blockedByRule)
-        decisionFields(showRule = !ruleDetails).forEach { (label, value) -> DetailField(label, value) }
+        decisionFields(showRule = !ruleDetails, info = info).forEach { (label, value) -> DetailField(label, value) }
         if (status != "blocked") DetailField("Firewall", when (info.text("interactive")) {
             "once" -> "Allowed once"
             "timeout" -> "Allowed after timeout"
@@ -273,6 +282,7 @@ private fun RuleSummary(entry: HistoryEntry, info: Doc, blocked: Boolean) {
     }
     val summary = when {
         blocked -> "Blocked by ${entry.rule}"
+        entry.dns && entry.route == LOCAL_ANSWER && info.text("dnsRule").isNotBlank() -> info.text("dnsRule")
         entry.rule.isNotBlank() -> entry.rule
         matches.isNotEmpty() -> matches.first()
         else -> "No matches"
@@ -364,6 +374,11 @@ private fun RelatedLinks(entry: HistoryEntry, match: DomainMatch?, appLabel: Str
             )
         }
         link("Same app", HistoryField.APP, app, appLabel)
+        device?.let { saved ->
+            link("Same saved device", HistoryField.DEVICE, saved.id, saved.title)
+            link("Same saved service", HistoryField.DEVICE_SERVICE, saved.serviceKey, saved.service)
+            link("Same device path", HistoryField.DEVICE_PATH, saved.pathKey, saved.pathTitle)
+        }
         link("Same IP address", HistoryField.IP, ip)
         if (!daily && !dns) {
             val code = rememberCountry(ip)
@@ -401,6 +416,17 @@ private fun SearchCapturedData(open: () -> Unit) {
     }
 }
 
+internal fun HistoryEntry.localAnswerDraft(target: String): Doc? {
+    if (!dns || route == LOCAL_ANSWER || status != "closed" || dnsResponse != DnsResponse.NOERROR ||
+        (dnsType != "A" && dnsType != "AAAA")) return null
+    val host = domain.removeSuffix(".").lowercase()
+    if (!host.isHostName()) return null
+    val addresses = dnsAnswers.distinct()
+    if (addresses.size !in 1..8 || addresses.any { localAnswerAddress(it) == null }) return null
+    return newRule().change("task" to LOCAL_ANSWER, "route" to "", "dns" to LOCAL_ANSWER,
+        "domains" to host, "answer" to addresses.joinToString(), "apps" to target)
+}
+
 @Composable
 private fun NewRuleActions(entry: HistoryEntry, match: DomainMatch?, onRule: (Doc) -> Unit) = with(entry) {
     var appOnly by rememberSaveable { mutableStateOf(false) }
@@ -413,9 +439,20 @@ private fun NewRuleActions(entry: HistoryEntry, match: DomainMatch?, onRule: (Do
         }
         if (domain.isNotEmpty()) {
             RuleButtons("domain") { onRule(draft(it).change("name" to domain, "domains" to domain)) }
+            remember(entry, target) { entry.localAnswerDraft(target) }?.let { answer ->
+                TextButton(onClick = { onRule(answer) }) { Text("Use as local DNS answer") }
+            }
         }
-        if (ip.isNotEmpty() && !dns) RuleButtons("IP") { onRule(draft(it).change("name" to ip, "ips" to ip)) }
         if (!dns) {
+            val mapped = device?.takeIf { ip == it.virtual }
+            if (mapped != null && mapped.pathCount > 1) Caption("The virtual IP covers all paths to ${mapped.name}.")
+            if (ip.isNotEmpty()) RuleButtons(if (mapped == null) "IP" else "virtual IP") {
+                onRule(if (mapped == null) draft(it).change("name" to ip, "ips" to ip)
+                    else draft(it).forMappedDevice(entry, service = false))
+            }
+            if (mapped != null && mapped.service.isNotBlank()) RuleButtons("saved service") {
+                onRule(draft(it).forMappedDevice(entry, service = true))
+            }
             val code = rememberCountry(ip)
             if (code in countryCodes) RuleButtons(countryName(code)) { onRule(draft(it).change("countries" to code)) }
             rememberNetworkOwner(ip)?.let { owner ->
@@ -439,7 +476,7 @@ private fun NewRuleActions(entry: HistoryEntry, match: DomainMatch?, onRule: (Do
                 }
             }
         }
-        if (ip.isNotEmpty() && dns) {
+        if (ip.isNotEmpty() && dns && route != LOCAL_ANSWER && reason.substringBefore(" · ") != "Local DNS name") {
             Disclosure("Rules for the DNS address", ip) {
                 Caption("Blocking this DNS server can stop other sites from loading.")
                 RuleButtons("DNS address") { onRule(draft(it).change("name" to ip, "ips" to ip)) }

@@ -32,32 +32,45 @@ internal fun retainedSelection(
     }
 }
 
+private data class RecordedNames(val packages: Set<String>, val devices: Map<String, String>)
+
 @Composable
-internal fun historyAppNames(rows: List<HistoryEntry>): Map<String, String> {
+internal fun historyLabels(rows: List<HistoryEntry>): Map<String, String> {
     val latest by rememberUpdatedState(rows)
-    val packages by produceState<Set<String>>(emptySet()) {
+    val recorded by produceState(RecordedNames(emptySet(), emptyMap())) {
         var previous: List<HistoryEntry>? = null
-        var names = emptySet<String>()
+        var names = value
         snapshotFlow { latest }.collect { current ->
             value = withContext(Dispatchers.Default) {
                 val closed = (current as? LiveHistoryRows)?.closed ?: current
                 if (closed !== previous) {
-                    names = buildSet {
+                    val devices = mutableMapOf<String, String>()
+                    val packages = buildSet {
                         for ((index, row) in closed.withIndex()) {
                             if (index % 256 == 0) ensureActive()
                             add(row.app)
+                            row.device?.addLabels(devices)
                         }
                     }
+                    names = RecordedNames(packages, devices)
                     previous = closed
                 }
-                if (current !is LiveHistoryRows) names else buildSet {
-                    current.open.mapTo(this) { it.app }
-                    addAll(names)
+                if (current !is LiveHistoryRows || current.open.isEmpty()) names else {
+                    val devices = mutableMapOf<String, String>()
+                    val packages = buildSet {
+                        for (row in current.open) {
+                            add(row.app)
+                            row.device?.addLabels(devices)
+                        }
+                        addAll(names.packages)
+                    }
+                    RecordedNames(packages, if (devices.isEmpty()) names.devices else names.devices + devices)
                 }
             }
         }
     }
-    return rememberAppNames(packages)
+    val apps = rememberAppNames(recorded.packages)
+    return remember(apps, recorded.devices) { if (recorded.devices.isEmpty()) apps else apps + recorded.devices }
 }
 
 @Composable

@@ -35,7 +35,6 @@ func reverseAddress(name string) netip.Addr {
 }
 
 func reverseAnswer(q dnsmessage.Message, status *tailnet.Status, ip netip.Addr) []byte {
-	question := q.Questions[0]
 	for _, peer := range status.Peers {
 		for _, addr := range peer.IPs {
 			if parsed, _ := netip.ParseAddr(addr); parsed != ip {
@@ -45,20 +44,28 @@ func reverseAnswer(q dnsmessage.Message, status *tailnet.Status, ip netip.Addr) 
 			if !validDNSName(name, false) {
 				continue
 			}
-			out := responseFor(q, dnsmessage.RCodeSuccess)
-			if question.Type == dnsmessage.TypePTR {
-				ptr, err := dnsmessage.NewName(name + ".")
-				if err != nil {
-					return nil
-				}
-				out.Answers = []dnsmessage.Resource{{
-					Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 30},
-					Body:   &dnsmessage.PTRResource{PTR: ptr},
-				}}
-			}
-			b, _ := out.Pack()
-			return b
+			return ptrAnswer(q, name)
 		}
 	}
 	return answer(q, nil, dnsmessage.RCodeNameError)
+}
+
+func ptrAnswer(q dnsmessage.Message, name string) []byte {
+	question := q.Questions[0]
+	if q.OpCode != 0 || question.Class != dnsmessage.ClassINET {
+		return answer(q, nil, dnsmessage.RCodeRefused)
+	}
+	out := responseFor(q, dnsmessage.RCodeSuccess)
+	if name != "" && question.Type == dnsmessage.TypePTR {
+		ptr, err := dnsmessage.NewName(name + ".")
+		if err != nil {
+			return nil
+		}
+		out.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 30},
+			Body:   &dnsmessage.PTRResource{PTR: ptr},
+		}}
+	}
+	b, _ := out.Pack()
+	return b
 }

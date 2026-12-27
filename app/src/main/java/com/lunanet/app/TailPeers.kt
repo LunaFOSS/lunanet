@@ -6,8 +6,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 // Personal machines can be both destinations and exits. Only provider exits
 // belong exclusively to the exit picker. The engine keeps the complete map.
@@ -39,8 +41,11 @@ internal fun Doc.exitDescription(status: Doc?): String {
 private enum class PeerPage { DEVICES, EXITS }
 
 @Composable
-internal fun TailPeerSettings(tail: Doc?, selected: String, saved: String, choose: (String) -> Unit) {
-    var page by remember { mutableStateOf<PeerPage?>(null) }
+internal fun TailPeerSettings(
+    app: NetApplication, cfg: Doc, p: Doc, network: String, tail: Doc?, selected: String, saved: String,
+    choose: (String) -> Unit,
+) {
+    var page by rememberMenuState<PeerPage?>(null)
     val running = tail?.text("State") == "Running"
     val peers = remember(tail) { tail?.takeIf { running }?.rows("Peers").orEmpty() }
     val devices = remember(peers) { peers.filterNot { it.isMullvadExit } }
@@ -71,8 +76,8 @@ internal fun TailPeerSettings(tail: Doc?, selected: String, saved: String, choos
     }
     Line("Exit node", detail, Icons.Outlined.Public,
         if (exits.isEmpty() && selected.isBlank()) null else ({ page = PeerPage.EXITS }))
-    current?.text("Endpoint")?.takeIf(String::isNotBlank)?.let {
-        AddressLocations("Exit node endpoint", listOf(it))
+    if (current != null && selected == saved) {
+        Disclosure("Exit node details", current.tailPathLabel()) { TailPeerDetails(current) }
     }
     if (selected != saved) {
         Caption(if (selected.isBlank()) "Saving removes this exit from all profiles."
@@ -81,7 +86,7 @@ internal fun TailPeerSettings(tail: Doc?, selected: String, saved: String, choos
     }
     val close = { page = null }
     when (page) {
-        PeerPage.DEVICES -> DeviceList(devices, running, close)
+        PeerPage.DEVICES -> DeviceList(app, cfg, p, network, devices, running, close)
         PeerPage.EXITS -> ExitPicker(exits, selected, running, close) {
             choose(it)
             close()
@@ -103,8 +108,11 @@ private fun PeerSearch(label: String, query: String, edit: (String) -> Unit) {
 }
 
 @Composable
-private fun DeviceList(devices: List<Doc>, running: Boolean, close: () -> Unit) {
-    var query by remember { mutableStateOf("") }
+private fun DeviceList(
+    app: NetApplication, cfg: Doc, p: Doc, network: String, devices: List<Doc>, running: Boolean, close: () -> Unit,
+) {
+    var query by retain { mutableStateOf("") }
+    var selected by rememberMenuState<String?>(null)
     val term = query.trim()
     val matches = remember(devices, term) { if (term.isEmpty()) devices else devices.filter { it.matchesDevice(term) } }
     SheetFrame("Devices", close) {
@@ -120,22 +128,83 @@ private fun DeviceList(devices: List<Doc>, running: Boolean, close: () -> Unit) 
                         else -> "No matches"
                     })
                 }
-                items(matches, key = { it.text("ID").ifEmpty { it.peerName } }) { peer ->
+                items(matches, key = { it.text("ID") }) { peer ->
                     val detail = buildList {
-                        add(if (peer.optBoolean("Online")) "Online" else "Offline")
+                        add(peer.tailPathLabel())
                         if (peer.optBoolean("Exit")) add("Exit node")
                         addAll(peer.values("IPs"))
                         addAll(peer.values("Routes"))
                     }
-                    Line(peer.peerName, detail.joinToString(" · "), Icons.Outlined.Devices)
-                    peer.text("Endpoint").takeIf(String::isNotBlank)?.let {
-                        AddressLocations("Direct endpoint", listOf(it))
-                    }
+                    Line(peer.peerName, detail.joinToString(" · "), Icons.Outlined.Devices, { selected = peer.text("ID") })
                     HorizontalDivider()
                 }
             }
         }
     }
+    selected?.let { TailDeviceSheet(app, cfg, p, network, it) { selected = null } }
+}
+
+@Composable
+internal fun TailDeviceSheet(
+    app: NetApplication, cfg: Doc, p: Doc, network: String, peerId: String, close: () -> Unit,
+) {
+    val links by app.links.collectAsStateWithLifecycle()
+    val phase by app.phase.collectAsStateWithLifecycle()
+    val tail = if (phase == Phase.ON && network in p.activeIds) links.status(network)?.runningTail() else null
+    val peer = remember(tail, peerId) {
+        val peers = tail?.optJSONArray("Peers") ?: return@remember null
+        for (index in 0 until peers.length()) {
+            val candidate = peers.getJSONObject(index)
+            if (candidate.text("ID") == peerId && !candidate.isMullvadExit) return@remember candidate
+        }
+        null
+    }
+    var savePeer by rememberMenuState<Doc?>(null)
+    var exception by rememberMenuState<Doc?>(null, p.id)
+    var test by rememberMenuState<TraceTarget?>(null, p.id)
+    Sheet("Tailscale device", close) {
+        if (peer == null || tail == null) {
+            Caption(if (tail != null) "This device is no longer listed." else "Reconnect to see this device.")
+            return@Sheet
+        }
+        val saved = remember(cfg, network, peer) { cfg.savedPeer(network, peer) }
+        val targets = peer.tailDestinations(network, tail.text("Suffix"))
+        val device = targets.firstOrNull { !it.subnet }
+        val subnets = targets.filter { it.subnet }
+        Panel {
+            val detail = joinFields(cfg.connection(network)?.name.orEmpty(), if (peer.optBoolean("Exit")) "Offers exit node" else "")
+            Line(peer.peerName, detail, Icons.Outlined.Devices)
+            if (device != null) {
+                DetailField("Tailscale IPs", device.addresses.joinToString("\n"))
+                HorizontalDivider()
+                if (saved == null) Line("Save device", "Add access paths and track activity",
+                    Icons.Outlined.BookmarkBorder, { savePeer = peer })
+                else Line(saved.name, "Activity, services and access paths",
+                    Icons.Outlined.Bookmark, { savePeer = peer })
+            }
+        }
+        if (saved != null) CurrentDeviceActivity(app, saved, p)
+        Panel { TailPeerDetails(peer) }
+        if (device != null) {
+            Section("Device routing")
+            Panel {
+                TailRouteActions(device, { test = it }, { exception = it })
+            }
+        }
+        if (subnets.isNotEmpty()) {
+            Section("Shared subnets")
+            DisclosureGroup {
+                for (target in subnets) key(target.label) {
+                    Disclosure(target.label) {
+                        TailRouteActions(target, { test = it }, { exception = it })
+                    }
+                }
+            }
+        }
+    }
+    savePeer?.let { SavePeerDevice(app, cfg, p, network, it) { savePeer = null } }
+    test?.let { Trace(app, cfg, p, deviceEnvironment(app, cfg), { test = null }, it) }
+    exception?.let { RuleEditor(app, cfg, p, it) { exception = null } }
 }
 
 // Status polls create fresh JSON objects. Compare just the display fields

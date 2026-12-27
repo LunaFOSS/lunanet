@@ -36,15 +36,19 @@ internal fun Doc.withDefault(route: String): Doc = change(
     "fallback" to text("fallback").takeUnless { route == "block" || it == route }.orEmpty(),
 )
 
-internal fun Doc.canRelease(previous: Doc) =
-    previous.isVpn && !previous.matchesConnection(internet) && !refersTo(previous)
+internal fun Doc.hasDeviceOn(route: String) = rows("devices").any { device ->
+    device.devicePaths().any { it.text("route") == route }
+}
+
+internal fun Doc.canRelease(profile: Doc, previous: Doc) =
+    previous.isVpn && !previous.matchesConnection(profile.internet) && !profile.refersTo(previous) && !hasDeviceOn(previous.id)
 
 internal fun Doc.chooseServer(profileId: String, server: String, keepPrevious: Boolean): Doc {
     val c = connection(server) ?: throw InvalidSettings("That connection has been removed.")
     return replace("connections", c.change("recent" to System.currentTimeMillis())).updateProfile(profileId) { old ->
         val previous = connection(old.internet)
         val next = old.toggleLink(server, true).withDefault(server)
-        if (!keepPrevious && previous != null && next.canRelease(previous)) next.toggleLink(previous.id, false)
+        if (!keepPrevious && previous != null && canRelease(next, previous)) next.toggleLink(previous.id, false)
         else next
     }
 }

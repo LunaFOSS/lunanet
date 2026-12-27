@@ -54,6 +54,21 @@ func (pr *profile) needsWebsite(p *packet, at time.Time) bool {
 // Return the first rule that could need a name, or nil when only filters
 // or the interactive firewall require it.
 func (pr *profile) websiteCheck(p *packet, at time.Time) (bool, *rule) {
+	if paths := pr.devices.paths[p.IP]; len(paths) != 0 {
+		probe := *p
+		for _, v := range paths {
+			probe.mapped = v
+			if needed, trigger := pr.websiteForPath(&probe, at); needed {
+				return true, trigger
+			}
+		}
+		return false, nil
+	}
+	p.mapped = pr.devices.virtual[p.IP]
+	return pr.websiteForPath(p, at)
+}
+
+func (pr *profile) websiteForPath(p *packet, at time.Time) (bool, *rule) {
 	if pr.RequireOwner && p.App == "" {
 		return false, nil
 	}

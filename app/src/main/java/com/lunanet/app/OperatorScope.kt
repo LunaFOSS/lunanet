@@ -40,11 +40,11 @@ internal fun Doc.operatorScope(): String {
 @Composable
 internal fun OperatorScopeFields(draft: Doc, onChange: (Doc) -> Unit) {
     Disclosure("Destination network operator", draft.operatorScope().ifBlank { "Name or AS number" }) {
-        Field("Operator names", draft.text("operators"), 4, placeholder = "Cloudflare, Inc.") {
+        Field("Operator names", draft.text("operators"), 4, placeholder = "e.g. Cloudflare, Inc.") {
             onChange(draft.change("operators" to it))
         }
         Caption("One exact name per line. Capitalization doesn’t matter.")
-        Field("AS numbers", draft.text("asns"), 3, placeholder = "AS13335, 15169") {
+        Field("AS numbers", draft.text("asns"), 3, placeholder = "e.g. AS13335, 15169") {
             onChange(draft.change("asns" to it))
         }
         Caption("Use ? for unknown. If both lists have entries, both must match. Applies to public IPs, excluding DNS lookups.")

@@ -155,7 +155,7 @@ internal fun Dashboard(
             StatusControl(title, if (on) "Stop Luna Net" else startLabel, if (on) Icons.Filled.Stop else startIcon, working,
                 if (on) phase != Phase.STOPPING else canStart, if (on) stop else start)
             if (detail != null) Caption(detail)
-            if (phase == Phase.ON && !updating && remember(p) { p.usesLocalNetwork() }) LocalNetworkAccess(app)
+            if (phase == Phase.ON && !updating && remember(cfg, p) { cfg.usesLocalNetwork(p) }) LocalNetworkAccess(app)
             if (importing) Caption("Checking VPN files…")
             if (enrolling.isNotEmpty()) cfg.connection(enrolling)?.let { c ->
                 Line("Tailscale sign-in", if (links.status(c.id)?.needsLogin() == true) "Continue in your browser" else "Contacting Tailscale…",

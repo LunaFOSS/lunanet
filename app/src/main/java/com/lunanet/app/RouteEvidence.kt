@@ -8,7 +8,7 @@ internal enum class DirectState(val title: String) {
 }
 
 internal enum class DirectReason(val title: String) {
-    LOCAL("Local network"), LOCAL_BACKUP("Local network · backup"),
+    LOCAL("Local network"), LOCAL_BACKUP("Local network · backup"), LOCAL_DEVICE("Local network · saved device"),
     RULE("Public IP · routing rule"), DEFAULT("Public IP · profile default"),
     DNS_RULE("Public IP · DNS rule"), DNS_PROFILE("Public IP · profile DNS"),
     BACKUP("Public IP · direct backup"), OTHER("Private or reserved address"),
@@ -18,10 +18,14 @@ internal enum class DirectReason(val title: String) {
 internal enum class DnsAttempt(val title: String) {
     FIRST("First choice"), RETRY("Retried within the primary route"),
     BACKUP("Configured DNS backup"), UNSPECIFIED("Another server or route"),
-    MAGIC("MagicDNS"), LOCAL("No upstream request"), UNKNOWN("No server recorded"),
+    MAGIC("MagicDNS"), ANSWER(LOCAL_ANSWER_LABEL), LOCAL("No upstream request"), UNKNOWN("No server recorded"),
 }
 
+internal const val LOCAL_NAME_BLOCKED = "No DNS rule matched this local name. Luna kept it on this device."
+
 internal fun dnsSourceLabel(source: String) = when (source) {
+    LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
+    "reserved" -> "Local name protected"
     "route" -> "Follow app route"
     "rule" -> "DNS rule"
     "profile" -> "Profile DNS"
@@ -38,6 +42,7 @@ internal fun HistoryEntry.dnsSource(info: Doc): String {
 }
 
 internal fun dnsTransportLabel(transport: String) = when (transport) {
+    LOCAL_ANSWER -> "On device"
     "tls" -> "DNS over TLS"
     "magic" -> "Tailscale MagicDNS"
     "local" -> "Luna Net"
@@ -45,6 +50,7 @@ internal fun dnsTransportLabel(transport: String) = when (transport) {
 }
 
 internal fun Doc.dnsAttempt() = when {
+    text("dnsTransport") == LOCAL_ANSWER -> DnsAttempt.ANSWER
     text("dnsTransport") == "magic" -> DnsAttempt.MAGIC
     text("dnsTransport") == "local" -> DnsAttempt.LOCAL
     text("dnsResolver").isEmpty() -> DnsAttempt.UNKNOWN
@@ -56,10 +62,17 @@ internal fun Doc.dnsAttempt() = when {
 
 private val HistoryEntry.direct get() = route == "direct" || route == "lan"
 
+internal val HistoryEntry.routedByDevice get() =
+    device != null && !dns && reason.substringBefore(" · ") == "Saved device"
+
 // Most records need no JSON parsing to decide whether to include them.
 // A locally generated DNS error can still follow a real resolver attempt.
 private fun HistoryEntry.directState(info: () -> Doc): DirectState? {
-    if (status == "blocked") return null
+    // Approval for a backup can be denied after a real LAN attempt failed.
+    if (status == "blocked" || status == "failed" && device?.attempted == false) {
+        return if ("deviceDirectIP" in details && info().text("deviceDirectIP").isNotEmpty())
+            DirectState.ATTEMPT else null
+    }
     if (direct && (status == "active" || status == "closed")) {
         if (!dns) return DirectState.USED
         if (info().text("dnsResolver").isNotBlank()) {
@@ -74,7 +87,7 @@ private fun HistoryEntry.directState(info: () -> Doc): DirectState? {
 }
 
 private fun HistoryEntry.directIp(info: Doc) = when {
-    !dns -> ip
+    !dns -> info.text("deviceDirectIP").ifBlank { device?.ip ?: ip }
     direct -> info.text("dnsResolver")
     else -> info.rows("dnsPrevious").firstOrNull {
         it.text("route") == "direct" || it.text("route") == "lan"
@@ -87,7 +100,11 @@ internal fun HistoryEntry.directReason(info: Doc): DirectReason {
         else info.optBoolean("directBackupAttempt") || direct && info.optBoolean("backupUsed")
     val dnsOverride = dns && !info.optBoolean("dnsFollowsApp")
     return when {
-        address.localAddress() -> if (backup) DirectReason.LOCAL_BACKUP else DirectReason.LOCAL
+        address.localAddress() -> when {
+            backup -> DirectReason.LOCAL_BACKUP
+            routedByDevice -> DirectReason.LOCAL_DEVICE
+            else -> DirectReason.LOCAL
+        }
         !address.address.publicIP() -> DirectReason.OTHER
         backup -> DirectReason.BACKUP
         dnsOverride && info.text("dnsSource") == "rule" -> DirectReason.DNS_RULE
@@ -126,6 +143,7 @@ internal class RouteEvidence {
                 HistoryField.DNS_RULE -> info().text("dnsRule")
                 HistoryField.DNS_ATTEMPT -> info().dnsAttempt().name
                 HistoryField.DNS_PATH -> when (info().dnsAttempt()) {
+                    DnsAttempt.ANSWER -> LOCAL_ANSWER
                     DnsAttempt.LOCAL -> "local"
                     DnsAttempt.UNKNOWN -> "unknown"
                     DnsAttempt.MAGIC -> "magic:$connection"
@@ -140,6 +158,7 @@ internal class RouteEvidence {
 }
 
 internal fun dnsPathLabel(value: String) = when {
+    value == LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
     value == "local" -> DnsAttempt.LOCAL.title
     value == "unknown" -> DnsAttempt.UNKNOWN.title
     value.startsWith("magic:") -> joinFields("MagicDNS", value.removePrefix("magic:"))
@@ -153,20 +172,27 @@ internal fun dnsPathLabel(value: String) = when {
 
 internal fun HistoryEntry.routeNote(): String {
     val info = detailFields() ?: Doc()
-    val route = activityRouteLabel(connection)
+    val route = device?.takeIf { it.pathCount > 1 && it.route.isNotEmpty() }?.route ?: activityRouteLabel(connection)
+    val missedDirect = !direct && (info.optBoolean("directResolverMiss") || info.has("directFailure"))
     val via = when {
-        !direct && (info.optBoolean("directResolverMiss") || info.has("directFailure")) ->
-            joinFields("Attempt outside the VPN failed", directIp(info), "Final route")
+        missedDirect -> joinFields("Attempt outside the VPN failed", directIp(info), "Final route")
+        info.has("devicePathReason") -> devicePathReason(info)
         info.optBoolean("backupUsed") || info.optBoolean("directBackupAttempt") -> "Backup"
         else -> ""
+    }
+    if (routedByDevice) {
+        val path = if (missedDirect) joinFields(via, route) else joinFields(route, via)
+        return joinFields(path, "Saved device", rule)
     }
     if (!dns) return joinFields(via, route, rule.ifBlank { reason.substringBefore(" · ") })
     val dnsRule = info.text("dnsRule")
     val source = when {
+        info.text("dnsSource") == LOCAL_ANSWER -> dnsRule
         dnsRule.isNotEmpty() && info.text("dnsSource") in listOf("rule", "block") -> "DNS rule · $dnsRule"
         else -> dnsSourceLabel(dnsSource(info))
     }
     val how = when (info.dnsAttempt()) {
+        DnsAttempt.ANSWER -> LOCAL_ANSWER_LABEL
         DnsAttempt.LOCAL -> "Local reply"
         DnsAttempt.MAGIC -> joinFields("MagicDNS", route)
         DnsAttempt.UNKNOWN -> DnsAttempt.UNKNOWN.title

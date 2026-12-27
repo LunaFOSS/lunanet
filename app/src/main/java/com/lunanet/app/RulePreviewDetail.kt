@@ -69,11 +69,11 @@ private fun Doc.routingReason() = when (val cause = text("reason")) {
     "Restricted route" -> "Profile restriction"
     "Global protection" -> "Global protection · ${text("protection")}"
     "Unknown app" -> "Unidentified apps blocked"
-    else -> cause
+    else -> deviceDecisionLabel(cause) ?: cause
 }
 
 private fun Doc.selectedServers(profile: Doc, route: String): String? {
-    if (route.isBlank() || route.directRoute || route == "block") return null
+    if (route.isBlank() || route.directRoute || route == "block" || route == LOCAL_ANSWER) return null
     val enabled = profile.activeIds.toSet()
     val servers = connections.filter { it.id in enabled && it.matchesConnection(route) }
     return when {
@@ -88,6 +88,7 @@ private fun Doc.selectedServers(profile: Doc, route: String): String? {
 internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = null) = buildMap {
     val route = text("route")
     val blocked = route == "block"
+    val local = dns && route == LOCAL_ANSWER
     val outcome = optJSONObject("outcome")
     if (outcome != null) {
         val selected = outcome.text("route")
@@ -97,7 +98,7 @@ internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = n
             else -> cfg.previewRoute(selected)
         })
         if (outcome.values("skipped").isNotEmpty()) put("DNS timeouts", outcome.values("skipped").joinToString(" → "))
-        if (outcome.text("server").isNotEmpty()) put("Selected server", outcome.text("server"))
+        if (!local && outcome.text("server").isNotEmpty()) put("Selected server", outcome.text("server"))
         if (outcome.optBoolean("directEligible") && !selected.directRoute) put("Direct backup", "Eligible")
         if (outcome.values("candidates").size > 1)
             put("Eligible paths", outcome.values("candidates").joinToString { cfg.previewRoute(it) })
@@ -108,25 +109,38 @@ internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = n
     }
     if (text("protectedBackup").isNotEmpty()) put("Backup restricted by", text("protectedBackup"))
     put(if (dns) "DNS route" else "Route", cfg.previewRoute(route))
+    if (has("deviceName")) {
+        put("Saved device", text("deviceName"))
+        if (text("route") in listOf("block", LOCAL_ANSWER)) put("Virtual IP", text("deviceVirtual"))
+        else put("Virtual IP → Device IP", text("deviceVirtual") + " → " + text("deviceIP"))
+    }
     if (profile != null && outcome == null) cfg.selectedServers(profile, route)?.let { put("VPN selection", it) }
-    if (dns && !blocked && outcome == null) put("DNS server", when {
+    if (dns && !blocked && values("answers").isNotEmpty()) put("Addresses", values("answers").joinToString("\n"))
+    if (dns && !blocked && !local && outcome == null) put("DNS server", when {
         optBoolean("magicDNS") -> "MagicDNS"
         text("resolver").isNotEmpty() -> text("resolver")
         else -> "From connection"
     })
-    if (!blocked) put("If unavailable", text("fallback").takeUnless { it.isBlank() || it == "block" }
-        ?.let { cfg.previewRoute(it) } ?: "Block")
-    if (profile != null && !blocked && outcome == null) cfg.selectedServers(profile, text("fallback"))?.let { put("Backup selection", it) }
+    if (!blocked && !local && !optBoolean("magicDNS")) {
+        if (dns && optBoolean("dnsNoFallback")) put("DNS backup", "Disabled by rule")
+        else put("If unavailable", text("fallback").takeUnless { it.isBlank() || it == "block" }
+            ?.let { cfg.previewRoute(it) } ?: "Block")
+        if (profile != null && outcome == null) cfg.selectedServers(profile, text("fallback"))?.let { put("Backup selection", it) }
+    }
     val dnsRule = text("dnsRule")
     val routingRule = text("rule")
     val reason = when (text("dnsDecision")) {
         "block" -> dnsRule.ifBlank { "Profile blocks DNS" }
-        "rule" -> dnsRule
+        "rule", LOCAL_ANSWER -> dnsRule
         "private" -> TAIL_RULE_TITLE
         "profile" -> "Profile DNS settings"
         else -> routingReason()
     }
-    put("Decision", if (text("interactive") == "block") routingReason() else reason)
+    put("Decision", when {
+        text("interactive") == "block" -> routingReason()
+        text("reason") == "Local DNS name" -> LOCAL_NAME_BLOCKED
+        else -> reason
+    })
     when (text("interactive")) {
         "ask" -> put("Firewall", "Ask before forwarding")
         "allow" -> put("Firewall", "Saved approval")

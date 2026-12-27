@@ -74,6 +74,7 @@ internal fun FilterListHelp() {
         Text("Use one entry per line.", Modifier.padding(bottom = 12.dp))
         for ((value, meaning) in RuleList.SITES.examples) Example(value, meaning)
         Example("0.0.0.0 example.org", "A hosts file entry. Luna uses the name and ignores the address before it.")
+        Caption("To return the addresses in a hosts file, use Rules → Add rule → Import a hosts file.")
         Example("||example.org^", "Matches example.org and its subdomains.")
         for ((value, meaning) in RuleList.IPS.examples) Example(value, meaning)
         Caption("Lines beginning with ! and text after # are comments.")

@@ -21,6 +21,7 @@ internal data class AuditedRule(
 internal data class ProtectionAuditResult(
     val groups: Map<AuditGroup, List<AuditedRule>>,
     val subscriptions: List<Doc>,
+    val localDevicePaths: List<String>,
     val directSummary: String,
     val nextExpiry: Long?,
 )
@@ -64,6 +65,10 @@ internal suspend fun auditProtection(cfg: Doc, p: Doc, now: Long): ProtectionAud
             AuditGroup.ALL to active,
         )
         val subscriptions = p.rows("lists").filter { it.updatesAutomatically() }
+        val localPaths = cfg.rows("devices").mapNotNull { device ->
+            val local = device.devicePaths().find { it.text("route") == "lan" } ?: return@mapNotNull null
+            joinFields(device.name, local.deviceWifiLabel())
+        }
         val summary = if (p.optBoolean("noDirect")) "Blocked for apps, local access, DNS and backups" else buildList {
             if (p.internet.directRoute) add(if (p.internet == "lan") "Local only by default" else "Regular internet by default")
             if (p.internet != "block" && p.text("fallback").directRoute) {
@@ -72,9 +77,10 @@ internal suspend fun auditProtection(cfg: Doc, p: Doc, now: Long): ProtectionAud
             if (p.text("dns").directRoute) add(if (p.text("dns") == "lan") "Local DNS" else "DNS without VPN")
             if (p.text("dnsFallback").directRoute) add(if (p.text("dnsFallback") == "lan") "Local DNS backup" else "DNS backup without VPN")
             if (direct.isNotEmpty()) add(if (direct.size == 1) "1 rule" else "${direct.size} rules")
+            if (localPaths.isNotEmpty()) add(if (localPaths.size == 1) "1 local device path" else "${localPaths.size} local device paths")
             if (subscriptions.any { it.text("via") == "direct" }) add("Filter list updates")
         }.joinToString(" · ").ifBlank { "No routes outside the VPN selected" }
-        ProtectionAuditResult(groups, subscriptions, summary, next)
+        ProtectionAuditResult(groups, subscriptions, localPaths, summary, next)
     }
 
 internal fun Doc.auditDns(p: Doc): String {

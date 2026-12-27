@@ -77,7 +77,7 @@ internal fun BehaviorComparison(
                 if (subject.app) {
                     Line(title ?: appDisplayName(subject.value), leading = { AppIcon(subject.value) })
                 } else {
-                    Line(subject.value, subject.field.title)
+                    Line(title ?: subject.value, subject.field.title)
                 }
                 HorizontalDivider()
                 Pick("Compare", mode.name, ComparisonMode.entries.associate { it.name to it.title }) {

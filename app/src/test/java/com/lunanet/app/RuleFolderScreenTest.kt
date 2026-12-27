@@ -94,7 +94,7 @@ internal class RuleFolderScreenTest {
         val rules = listOf(
             newRule().change("name" to "Printer", "ips" to "192.168.1.15", "route" to "lan"),
             newRule().change("name" to "Block trackers", "domains" to "metrics.example"),
-            newRule().change("name" to "Media server", "ips" to "192.168.1.10", "route" to "direct"),
+            newRule().change("name" to "Media server", "ips" to "192.168.1.42", "route" to "direct"),
             newRule().change("name" to "Home storage", "ips" to "192.168.1.11", "route" to "lan", "enabled" to false),
         )
         openRules(rules)

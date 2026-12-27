@@ -51,7 +51,7 @@ func TestLaterLANRestrictionAndProfileChanges(t *testing.T) {
 		{Enabled: true, Name: "LAN only", Route: "lan", Apps: "media"},
 	}}
 	r := testRouter(t, pr)
-	p := packet{owner: owner{App: "media"}, Port: 443, Protocol: "tcp", IP: netip.MustParseAddr("192.168.1.10")}
+	p := packet{owner: owner{App: "media"}, Port: 443, Protocol: "tcp", IP: netip.MustParseAddr("192.168.1.42")}
 	if d := r.choose(p); d.Route != "direct" {
 		t.Fatal(d)
 	}

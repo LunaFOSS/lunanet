@@ -28,6 +28,7 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
     val positions = rememberSaveableStateHolder()
     var editing by rememberMenuState<Doc?>(null, p.id)
     var newRuleGroup by rememberMenuState<String?>(null, p.id)
+    var importingHosts by rememberMenuState(false, p.id)
     var savedRuleId by remember(p.id) { mutableStateOf<String?>(null) }
     val rules = remember(p) { p.rows("rules") }
     BackHandler(path.size > 1) { path = path.dropLast(1) }
@@ -57,12 +58,24 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
     val rule = editing
     val group = newRuleGroup
     if (rule == null && group == null) return
-    val close: () -> Unit = { if (editing == null) newRuleGroup = null else editing = null }
+    val close: () -> Unit = {
+        when {
+            importingHosts -> importingHosts = false
+            editing != null -> editing = null
+            else -> newRuleGroup = null
+        }
+    }
     val recipe = remember(group, p.id) { SheetVisit() }
     // Keep the Android window while switching pages. Each form starts at the
     // top, and Back restores the picker at the chosen rule type.
     SheetWindow(close) {
-        if (rule != null) {
+        if (importingHosts && group != null) {
+            HostsImportPage(app, cfg, p, group, onSaved = { id ->
+                savedRuleId = id
+                importingHosts = false
+                newRuleGroup = null
+            }, close = close)
+        } else if (rule != null) {
             RuleEditorPage(app, cfg, p, rule, onSaved = { folder ->
                 if (group != null || rule.ruleGroup != folder) savedRuleId = rule.id
                 editing = null
@@ -78,6 +91,12 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
                         Icons.AutoMirrored.Outlined.AltRoute, { begin("targets", null) })
                     Line("Change DNS only", "Choose where website names are looked up",
                         Icons.Outlined.Dns, { begin("", "") })
+                    Line(LOCAL_ANSWER_LABEL, "Give a hostname an IP address on selected networks",
+                        Icons.Outlined.Router, {
+                            editing = newRule().withRuleGroup(group).change(
+                                "task" to LOCAL_ANSWER, "route" to "", "dns" to LOCAL_ANSWER)
+                        })
+                    Line("Import a hosts file", icon = Icons.Outlined.FileOpen, onClick = { importingHosts = true })
                 }
             }, second = {
                 Panel {

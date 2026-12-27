@@ -7,8 +7,8 @@ internal fun Doc.ruleStopSummary() = when (text("stop")) {
 }
 
 private fun Doc.ruleAction(rule: Doc) = when (val target = rule.text("route")) {
-    "" -> "Change DNS only"
-    "default" -> "Use the default connection"
+    "" -> if (rule.localAnswer) LOCAL_ANSWER_LABEL else "Change DNS only"
+    "default" -> if (deviceTargets(rule).isEmpty()) "Use the default connection" else DEVICE_ROUTES
     "direct" -> "Use internet without VPN"
     "block" -> "Block"
     "lan" -> "Allow local network only"
@@ -33,12 +33,27 @@ internal fun Doc.dnsSummary(cfg: Doc): String {
     val resolver = text("resolver")
     val route = text("dns")
     if (route.isBlank() && resolver.isBlank()) return ""
+    if (localAnswer) {
+        val addresses = ruleItems(text("answer"))
+        return joinFields(LOCAL_ANSWER_LABEL, addresses.firstOrNull().orEmpty(),
+            if (addresses.size > 1) "+${addresses.size - 1} more" else "")
+    }
     val path = cfg.lookupChoices()[route.ifBlank { "route" }] ?: "Unavailable"
-    return joinFields("DNS", resolver, path)
+    return joinFields("DNS", resolver, path, if (optBoolean("dnsNoFallback")) "No DNS backup" else "")
+}
+
+private fun Doc.siteSummary(): String {
+    if (!localAnswer) return RuleList.SITES.summary(text("domains"))
+    val names = ruleItems(text("domains"))
+    if (names.isEmpty()) return ""
+    val site = names.singleOrNull() ?: return "${names.size} hostnames"
+    if (site.startsWith("*.")) return site
+    val name = if (text("task") == LOCAL_ANSWER) exactAnswerName(site) else site
+    return if (name.startsWith('=')) name.drop(1) else "${name.removePrefix(".")} and its subdomains"
 }
 
 private fun Doc.destinations(profile: Doc): String = listOfNotNull(
-    RuleList.SITES.summary(text("domains")), RuleList.IPS.summary(text("ips")),
+    siteSummary(), RuleList.IPS.summary(text("ips")),
     profile.sharedGroup(SharedGroup.DESTINATIONS, text("destinationGroup"))?.let { groupPhrase(SharedGroup.DESTINATIONS, it.name) },
 ).filter(String::isNotBlank).joinToString(if (optBoolean("matchAnyTarget")) " or " else " and ")
 
@@ -63,6 +78,7 @@ internal fun Doc.rulePreview(rule: Doc, appNames: String, p: Doc): String {
         "direct", "lan" -> {
             val backup = tailBackupName(route, rule.text("fallback"))
             when {
+                deviceTargets(rule).isNotEmpty() -> "Use the saved local path for $traffic."
                 p.optBoolean("noDirect") -> "This profile blocks $traffic because traffic outside the VPN is off."
                 backup != null && route == "lan" -> "Allow only local $traffic, with $backup as backup."
                 backup != null -> "Send $traffic directly when possible, otherwise via $backup."
@@ -70,8 +86,10 @@ internal fun Doc.rulePreview(rule: Doc, appNames: String, p: Doc): String {
                 else -> "Allow $traffic only on the local network."
             }
         }
-        "default" -> "Use the default connection for $traffic."
-        "" -> "Change only DNS lookups for $traffic."
+        "default" -> "${ruleAction(rule)} for $traffic."
+        "" -> if (rule.localAnswer) "Resolve $destination locally for $from" +
+            (if (scope.isEmpty()) "." else ", limited to $scope.")
+            else "Change only DNS lookups for $traffic."
         else -> "Use ${routeName(route)} for $traffic."
     }
 }
@@ -86,6 +104,7 @@ internal fun Doc.ruleName(cfg: Doc, appNames: String, profile: Doc): String {
     val lists = listOf(appTargets(appNames, profile), destinations(profile)).filter(String::isNotBlank)
         .joinToString(if (optBoolean("matchAnyTarget")) " or " else " to ")
     val target = listOf(lists, domainScope(), countryScope(), operatorScope()).filter(String::isNotBlank).joinToString(" · ")
+    if (localAnswer) return joinFields(cfg.ruleAction(this), target, ruleConditions(profile, cfg))
     return if (text("route") == "block" && target.isNotBlank()) "Block $target"
     else "${cfg.ruleAction(this)} · ${target.ifBlank { ruleConditions(profile, cfg).ifBlank { "All apps and destinations" } }}"
 }

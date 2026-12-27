@@ -203,7 +203,7 @@ func TestReplayIndependentTailnetsAndServerSelection(t *testing.T) {
 
 func TestReplayEnablingAutomaticRoutesNeedsHistoricalEvidence(t *testing.T) {
 	row := replaySample()
-	row.IP, row.Reason = "192.168.1.10", "Default"
+	row.IP, row.Reason = "192.168.1.42", "Default"
 	before := profile{Route: "direct", Enabled: []string{"home"}}
 	after := before
 	after.TailRoutes = true

@@ -50,7 +50,7 @@ func (pr *profile) compileGroups() error {
 }
 
 func (g *destinationGroup) matches(p *packet, named bool) bool {
-	return g != nil && (named && g.domains.matches(p.Domain) || !p.Query && g.addresses.matches(p.IP))
+	return g != nil && (named && g.domains.matches(p.Domain) || !p.Query && g.addresses.matchesPacket(p))
 }
 
 func (pr *profile) groupMatch(id string, p packet) bool {

@@ -136,7 +136,7 @@ internal fun ActivityAppPicker(
     // Keep the order stable as checkboxes are toggled.
     val choices = remember(installed, labels, query.individualApps, group) {
         val initial = query.individualApps + group?.members.orEmpty()
-        val recorded = labels.map { (pkg, label) -> AppChoice(label, pkg, false) }
+        val recorded = labels.mapNotNull { (pkg, label) -> if (isDeviceLabel(pkg)) null else AppChoice(label, pkg, false) }
             .sortedWith(compareBy({ it.pkg !in initial }, { it.pkg.isEmpty() }, { it.label.lowercase() }, { it.pkg }))
         val others = installed.orEmpty().filterNot { it.pkg in labels }.sortedBy { it.pkg !in initial }
         val missing = initial - labels.keys - others.map { it.pkg }.toSet()

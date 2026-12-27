@@ -55,6 +55,31 @@ internal class FailureScenarioTest {
         assertSame(profile, cfg.profiles.single())
     }
 
+    @Test fun localDnsTraceTestsEveryReturnedAddressAgainstTheConnectionPort() {
+        val host = "lab.example"
+        val rule = newRule().change("name" to "Lab", "domains" to "=$host", "route" to "",
+            "dns" to "answer", "answer" to "192.168.8.10, fd00::10")
+        val deny = newRule().change("name" to "Block lab port", "ips" to "192.168.8.10", "ports" to "8443")
+        val p = profile.withDefault("direct").replace("rules", rule).replace("rules", deny)
+        val setup = cfg.withProfile(p)
+        val env = doc("network" to "wifi")
+        ui.setContent { LunaTheme { Trace(app, setup, p, env, {}, TraceTarget(dnsName = host)) } }
+        fun tap(label: String) = ui.onNodeWithText(label).performScrollTo().performClick()
+        tap("Connection after DNS")
+        val port = ui.onNodeWithText("Destination port").performScrollTo()
+        port.performTextReplacement("53")
+        ui.onNodeWithText("Run test").assertIsNotEnabled()
+        port.performTextReplacement("8443")
+        tap("Run test")
+        ui.awaitText("After DNS · TCP 8443")
+        ui.onNodeWithText("Local DNS answer").performScrollTo().assertIsDisplayed()
+        ui.onNode(hasText("192.168.8.10", substring = true) and hasText("Blocked", substring = true))
+            .performScrollTo().assertIsDisplayed()
+        ui.onNode(hasText("fd00::10", substring = true) and hasText("Direct internet", substring = true))
+            .performScrollTo().assertIsDisplayed()
+        ui.preview("local-dns-follow-up", dialogWithText("After DNS · TCP 8443"))
+    }
+
     @Test fun simulatedBackupCanBeReviewedAcrossHistoryWithoutChangingTheActiveProfile() {
         ui.waitUntil(10_000) { app.history.state.value.ready && app.settings.value != null }
         app.settings.value = cfg

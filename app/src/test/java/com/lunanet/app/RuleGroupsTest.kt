@@ -172,12 +172,12 @@ internal class RuleGroupsTest {
     }
 
     @Test fun skippingLaterRulesFollowsPriorityAcrossFolders() {
-        val direct = newRule().change("name" to "Office", "ips" to "192.168.1.10", "route" to "direct").withRuleGroup("Work")
-        val block = newRule().change("name" to "Block access", "ips" to "192.168.1.10").withRuleGroup("Blocklist")
+        val direct = newRule().change("name" to "Office", "ips" to "192.168.1.42", "route" to "direct").withRuleGroup("Work")
+        val block = newRule().change("name" to "Block access", "ips" to "192.168.1.42").withRuleGroup("Blocklist")
         openRules(listOf(direct, block))
         fun route(): String {
             val cfg = app.settings.value!!
-            val packet = doc("ip" to "192.168.1.10", "port" to 443, "protocol" to "tcp")
+            val packet = doc("ip" to "192.168.1.42", "port" to 443, "protocol" to "tcp")
             return Native.request("trace", doc("settings" to cfg.payload(cfg.profiles.single(), doc()), "packet" to packet))
                 .getJSONObject("decision").text("Route")
         }

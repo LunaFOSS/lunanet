@@ -36,6 +36,7 @@ internal fun Doc.ruleProblem(allTraffic: Boolean): String? = when {
     }
     RuleList.entries.any { text(it.field).isNotBlank() && text(it.field).all { c -> c.isWhitespace() || c == ',' } } ->
         "Enter an item or clear the empty list."
+    localAnswer -> localAnswerProblem()
     text("route").isEmpty() && text("dns").isEmpty() && text("resolver").isEmpty() -> "Choose how to handle DNS lookups."
     !hasRuleScope() && !allTraffic -> "Choose an app, website or condition, or select all traffic."
     else -> null
@@ -55,9 +56,15 @@ internal fun Doc.preparedRule(autoName: String): Doc {
             hasDomainScope() && it.isNotEmpty()
         },
         "stop" to text("stop").ifEmpty { null },
+        "answer" to if (localAnswer) ruleItems(text("answer")).joinToString() else null,
+        "dnsNoFallback" to true.takeIf { optBoolean("dnsNoFallback") && !localAnswer && text("dns") != "block" &&
+            (text("dns").isNotBlank() || text("resolver").isNotBlank()) },
         "matchAnyTarget" to (targetCount() > 1 && optBoolean("matchAnyTarget")))
     for (kind in RuleList.entries) {
-        if (saved.has(kind.field)) saved.put(kind.field, ruleItems(saved.text(kind.field)).joinToString(", "))
+        if (!saved.has(kind.field)) continue
+        val entries = ruleItems(saved.text(kind.field))
+        val names = kind == RuleList.SITES && text("task") == LOCAL_ANSWER
+        saved.put(kind.field, if (names) entries.map(::exactAnswerName).distinct().joinToString() else entries.joinToString())
     }
     return saved
 }

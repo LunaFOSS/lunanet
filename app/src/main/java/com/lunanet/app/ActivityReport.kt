@@ -6,6 +6,9 @@ import java.time.ZoneId
 
 internal val reportFields = linkedMapOf(
     HistoryField.APP to "Apps",
+    HistoryField.DEVICE to "Saved devices",
+    HistoryField.DEVICE_SERVICE to "Saved services",
+    HistoryField.DEVICE_PATH to "Device paths",
     HistoryField.COMPANY to "Companies",
     HistoryField.OPERATOR to "Network operators",
     HistoryField.ASN to "Autonomous systems",

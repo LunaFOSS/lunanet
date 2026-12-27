@@ -7,6 +7,9 @@ import java.time.ZoneId
 
 internal enum class HistoryField(val title: String, val detailed: Boolean = false, val source: DatabaseSource? = null) {
     ROW("Records"), APP("App"), DESTINATION("Destination", true), IP("IP", true), DOMAIN("Domain", true),
+    DEVICE("Saved device", true), DEVICE_SERVICE("Saved service", true),
+    DEVICE_PATH("Device path", true), DEVICE_IP("Device IP", true), VIRTUAL_IP("Virtual IP", true),
+    DEVICE_RESULT("Device response", true),
     COUNTRY("Country", true), CATEGORY("Category", true), COMPANY("Company", true), SERVICE("Service", true),
     TUNNEL("Route"), PROVIDER("Provider"), NETWORK("Network"), SSID("Wi-Fi name", true),
     PHASE("App activity"), DAY("Day"), RULE("Rule", true), PROTECTION("Global protection", true), LIST("Blocklist", true),
@@ -37,6 +40,12 @@ internal enum class HistoryField(val title: String, val detailed: Boolean = fals
             DESTINATION -> destination
             IP -> ip
             DOMAIN -> domain
+            DEVICE -> device?.id.orEmpty()
+            DEVICE_SERVICE -> device?.serviceKey.orEmpty()
+            DEVICE_PATH -> device?.pathKey.orEmpty()
+            DEVICE_IP -> device?.ip.orEmpty()
+            VIRTUAL_IP -> device?.virtual.orEmpty()
+            DEVICE_RESULT -> deviceObservation?.name.orEmpty()
             COUNTRY -> country
             CATEGORY -> match?.category?.title ?: unmatchedName
             COMPANY -> match?.company ?: unmatchedName
@@ -154,6 +163,6 @@ internal fun InetAddress.localAddress() = isSiteLocalAddress || isLinkLocalAddre
 
 // System DNS reaches Luna at a synthetic IP. Only the recorded upstream
 // resolver can establish whether the lookup went to a public or LAN address.
-internal fun HistoryEntry.destinationAddress(resolver: String? = null) = numericIP(
-    if (dns) resolver ?: detailFields("dnsResolver")?.text("dnsResolver").orEmpty() else ip
+internal fun HistoryEntry.destinationAddress(address: String? = null) = numericIP(
+    address ?: if (dns) detailFields("dnsResolver")?.text("dnsResolver").orEmpty() else device?.ip ?: ip
 )?.let(InetAddresses::parseNumericAddress)

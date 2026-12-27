@@ -13,7 +13,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-internal enum class NetworkSetting { DNS, BACKUP, PRIVATE_DEVICES, PROTECTION }
+internal enum class NetworkSetting { DNS, BACKUP, PRIVATE_DEVICES, DEVICES, PROTECTION }
 
 @Composable
 internal fun NetworkDefaults(
@@ -35,6 +35,10 @@ internal fun NetworkDefaults(
         NetworkRow("DNS", cfg.ruleDnsDescription(p)) { open(NetworkSetting.DNS) }
         if (cfg.hasTailRule(p)) {
             TailRuleRow(app, cfg, p) { open(NetworkSetting.PRIVATE_DEVICES) }
+        }
+        val count = cfg.optJSONArray("devices")?.length() ?: 0
+        NetworkRow("Saved devices", if (count == 0) "Addresses, paths and services" else "$count saved") {
+            open(NetworkSetting.DEVICES)
         }
         NetworkRow("Extra protection", p.protectionSummary()) { open(NetworkSetting.PROTECTION) }
     }
@@ -59,6 +63,7 @@ internal fun NetworkRow(label: String, value: String, modifier: Modifier = Modif
 internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit) {
     when (setting) {
         NetworkSetting.DNS -> DnsSettings(app, cfg, p, close)
+        NetworkSetting.DEVICES -> SavedDevices(app, cfg, p, close)
         NetworkSetting.BACKUP -> {
             // Review the selected backup with the same safeguards and activation options as the default.
             var choice by remember(p.id, p.internet) { mutableStateOf<String?>(null) }
@@ -69,10 +74,7 @@ internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, c
                 AccessSettings(app, cfg, p, initialBackup = choice, close = close)
             }
         }
-        NetworkSetting.PRIVATE_DEVICES -> {
-            val env by app.environment.collectAsStateWithLifecycle()
-            TailRuleSheet(app, cfg, p, close, env)
-        }
+        NetworkSetting.PRIVATE_DEVICES -> TailRuleSheet(app, cfg, p, close)
         NetworkSetting.PROTECTION -> {
             var draft by remember(p.id) { mutableStateOf(p) }
             Sheet("Extra protection", close) {
@@ -140,7 +142,7 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
             "Only Tailscale routes and rule exceptions can connect."
             else "Only apps allowed by a rule can connect.")
         if (activate) Caption("Saving turns on ${cfg.routeName(route)} for this profile.")
-        if (previous != null) KeepPrevious(previous, draft, phase != Phase.OFF, keep) { keep = it }
+        if (previous != null) KeepPrevious(cfg, previous, draft, phase != Phase.OFF, keep) { keep = it }
         if (route != "block" && routeChanged) {
             val preview = if (activate) draft.toggleLink(route, true) else draft
             Line("Website lookups (DNS)", cfg.ruleDnsDescription(preview), Icons.Outlined.Dns)
@@ -155,7 +157,11 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
         }
         InactiveConnections(cfg, p, if (activate) listOf(fallback) else listOf(route, fallback), add) { add = it }
         if (cfg.hasTailRule(draft)) {
-            TailRuleSetting(app, cfg, draft) { draft = draft.change("tailRoutes" to it) }
+            Panel {
+                Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL, draft.optBoolean("tailRoutes")) {
+                    draft = draft.change("tailRoutes" to it)
+                }
+            }
         }
         Disclosure("Extra protection", draft.protectionSummary(),
             initiallyOpen = draft.optBoolean("noDirect") || draft.optBoolean("requireOwner")) {
@@ -169,7 +175,7 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
                 "explicitRoute" to submitted.optBoolean("explicitRoute"), "tailRoutes" to submitted.optBoolean("tailRoutes"))
                 .withProtection(submitted)
             val enabled = next.connectChosen(requested, listOf(route, fallback))
-            if (!keepPrevious && previous != null && enabled.canRelease(previous)) enabled.toggleLink(previous.id, false)
+            if (!keepPrevious && previous != null && cfg.canRelease(enabled, previous)) enabled.toggleLink(previous.id, false)
             else enabled
         }
         CustomModeNotice(cfg, p, applyChanges(p))

@@ -86,7 +86,7 @@ func (env network) directFailure(route string, dst netip.Addr, err error) string
 // credentials, internal paths or details about an unrelated peer.
 func (p packet) dialFailure(c connection, err error) string {
 	if c.ID == "direct" || c.ID == "lan" {
-		if why := p.directFailure(c.ID, p.IP, err); why != "" {
+		if why := p.directFailure(c.ID, p.destination(), err); why != "" {
 			return why
 		}
 		return "The direct connection failed."
@@ -369,6 +369,7 @@ func (b *ledger) recheck(r *router, all bool) {
 			continue
 		}
 		d, _, _ := r.routeDecision(p, now, recheckFlow)
+		d = d.currentPath(t.d)
 		t.country = d.log.country
 		t.operator, t.asn = d.log.operator, d.log.asn
 		// A monitored app may need the same lookup even if no regular
@@ -378,7 +379,7 @@ func (b *ledger) recheck(r *router, all bool) {
 			t.operator, t.asn = p.operator, p.asn
 		}
 		allowed := false
-		if d.Route != "block" && d.Route == t.d.Route && r.stillApproved(t.event, p, d) && (d.Fallback == t.d.Fallback ||
+		if d.Route != "block" && d.Route == t.d.Route && d.sameDevice(t.d) && r.stillApproved(t.event, p, d) && (d.Fallback == t.d.Fallback ||
 			d.tailBackup && t.d.tailBackup && t.tunnel.ID == d.Route) {
 			for _, candidate := range r.attempts(p, d) {
 				if candidate.id == t.tunnel.ID {

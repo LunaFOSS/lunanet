@@ -11,8 +11,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.ViewConfiguration
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -283,13 +281,7 @@ private fun Permissions(app: NetApplication, cfg: Doc, save: (String, Any) -> Un
         revision++
         onPauseOrDispose {}
     }
-    fun allowed(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-    val wifi = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) save("readWifi", true)
-        revision++
-    }
     val usage = remember(revision) { app.usage }
-    val hasWifi = remember(revision) { allowed(Manifest.permission.ACCESS_FINE_LOCATION) }
     Section("Protect this app")
     Panel {
         if (context.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
@@ -305,11 +297,7 @@ private fun Permissions(app: NetApplication, cfg: Doc, save: (String, Any) -> Un
     Section("Optional access")
     Panel {
         if (Build.VERSION.SDK_INT >= 37) LocalNetworkAccess(app, inSettings = true)
-        Toggle("Wi-Fi name access", "Use precise location to show Wi-Fi names and match rules.", cfg.optBoolean("readWifi")) {
-            if (it && !hasWifi) wifi.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-            else save("readWifi", it)
-        }
-        if (cfg.optBoolean("readWifi") && !hasWifi) Caption("Allow precise location in Android settings.")
+        WifiPermissionSettings(app, cfg.optBoolean("readWifi")) { save("readWifi", it) }
         Toggle("App state access", "Uses Android usage access for background rules and logs.", cfg.optBoolean("importance")) {
             save("importance", it)
             if (it && !usage) app.openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS)
@@ -318,7 +306,9 @@ private fun Permissions(app: NetApplication, cfg: Doc, save: (String, Any) -> Un
             app.openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         })
     }
-    TextButton(onClick = {
-        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + app.packageName).toUri()))
-    }) { Text("Open Android app settings") }
+    TextButton(onClick = { context.openAppSettings() }) { Text("Open Android app settings") }
+}
+
+internal fun Context.openAppSettings() {
+    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + packageName).toUri()))
 }

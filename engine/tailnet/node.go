@@ -28,10 +28,12 @@ type Peer struct {
 	ID, Name             string
 	IPs, Routes          []string
 	Online, Exit         bool
-	Endpoint             string `json:",omitempty"`
-	Mullvad              bool   `json:",omitempty"`
-	Country, CountryCode string `json:",omitempty"`
-	City, CityCode       string `json:",omitempty"`
+	Expired              bool      `json:",omitempty"`
+	Endpoint             string    `json:",omitempty"`
+	Path                 *peerPath `json:",omitempty"`
+	Mullvad              bool      `json:",omitempty"`
+	Country, CountryCode string    `json:",omitempty"`
+	City, CityCode       string    `json:",omitempty"`
 }
 
 type Status struct {
@@ -70,13 +72,14 @@ func (s *stateStore) WriteState(id ipn.StateKey, value []byte) error {
 }
 
 type Node struct {
-	server *tsnet.Server
-	exit   string
-	latest atomic.Pointer[snapshot]
-	ctx    context.Context
-	stop   context.CancelFunc
-	done   chan struct{}
-	dials  sync.RWMutex
+	server   *tsnet.Server
+	exit     string
+	latest   atomic.Pointer[snapshot]
+	ctx      context.Context
+	stop     context.CancelFunc
+	done     chan struct{}
+	dials    sync.RWMutex
+	connects peerConnects
 }
 
 const privateBuild = !buildfeatures.HasLogTail && !buildfeatures.HasNetLog &&
@@ -127,6 +130,7 @@ func (n *Node) NetworkChanged() {
 	n.dials.RLock()
 	defer n.dials.RUnlock()
 	if n.ctx.Err() == nil {
+		n.connects.clear()
 		n.server.Sys().NetMon.Get().InjectEvent()
 	}
 }
@@ -172,6 +176,7 @@ func (n *Node) monitor(client *local.Client, protect func(Status) error) {
 		delay := time.Second
 		if err == nil {
 			next := fromStatus(s, n.exit)
+			n.connects.apply(next)
 			if next.State == "Running" && protect != nil && protect(next.Status) != nil {
 				next = &snapshot{Status: Status{State: "Unavailable"}}
 			}
@@ -192,12 +197,12 @@ func (n *Node) monitor(client *local.Client, protect func(Status) error) {
 
 type snapshot struct {
 	Status
-	devices map[netip.Addr]bool
+	devices map[netip.Addr]string
 	subnets []netip.Prefix
 }
 
 func fromStatus(s *ipnstate.Status, exit string) *snapshot {
-	result := &snapshot{Status: Status{State: s.BackendState}, devices: make(map[netip.Addr]bool)}
+	result := &snapshot{Status: Status{State: s.BackendState}, devices: make(map[netip.Addr]string)}
 	if s.BackendState != "Running" {
 		u, err := url.Parse(s.AuthURL)
 		if err == nil && u.Scheme == "https" && u.User == nil && (u.Hostname() == "tailscale.com" || strings.HasSuffix(u.Hostname(), ".tailscale.com")) {
@@ -220,19 +225,13 @@ func fromStatus(s *ipnstate.Status, exit string) *snapshot {
 			continue
 		}
 		peer := Peer{
-			ID:     string(p.ID),
-			Name:   strings.TrimSuffix(p.DNSName, "."),
-			Online: p.Online && !p.Expired,
-			Exit:   p.ExitNodeOption,
+			ID:      string(p.ID),
+			Name:    strings.TrimSuffix(p.DNSName, "."),
+			Online:  p.Online && !p.Expired,
+			Expired: p.Expired,
+			Exit:    p.ExitNodeOption,
 		}
-		// Relay identifies a home DERP region even on a direct path. Only
-		// CurAddr reports a direct endpoint, and it can outlive activity.
-		if peer.Online && p.Active && p.CurAddr != "" && p.PeerRelay == "" {
-			addr, err := netip.ParseAddrPort(p.CurAddr)
-			if err == nil && addr.Port() != 0 && addr.Addr().Zone() == "" && addr.Addr().IsGlobalUnicast() {
-				peer.Endpoint = addr.String()
-			}
-		}
+		peer.readPath(p)
 		if peer.Exit {
 			// Tailscale's status command recognizes Mullvad exits by their
 			// provider DNS suffix. Keep this classification display-only.
@@ -244,7 +243,9 @@ func fromStatus(s *ipnstate.Status, exit string) *snapshot {
 		}
 		for _, ip := range p.TailscaleIPs {
 			peer.IPs = append(peer.IPs, ip.String())
-			result.devices[ip] = !p.Expired
+			if !p.Expired {
+				result.devices[ip] = peer.ID
+			}
 		}
 		if p.PrimaryRoutes != nil {
 			for _, route := range p.PrimaryRoutes.All() {
@@ -271,7 +272,7 @@ func (s *snapshot) permits(ip netip.Addr) bool {
 		return false
 	}
 	if tsaddr.IsTailscaleIP(ip) {
-		return s.devices[ip]
+		return s.devices[ip] != ""
 	}
 	for _, subnet := range s.subnets {
 		if subnet.Contains(ip) {
@@ -308,7 +309,11 @@ func (n *Node) Dial(ctx context.Context, network, address string) (net.Conn, err
 	if network == "udp" {
 		conn, err = d.NetstackDialUDP(ctx, dst)
 	} else {
+		start := time.Now()
 		conn, err = d.NetstackDialTCP(ctx, dst)
+		if id := s.devices[dst.Addr()]; err == nil && id != "" {
+			n.connects.record(id, start)
+		}
 	}
 	if err != nil && n.ctx.Err() != nil {
 		return nil, ErrUnavailable

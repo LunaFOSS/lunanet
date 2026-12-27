@@ -30,6 +30,7 @@ type router struct {
 	lastTunnels   atomic.Pointer[tunnelReadings]
 	conf          settings
 	links         map[string]*link
+	startingWG    []*link
 	stack         *flow.Stack
 	host          func(any, any) error
 	stats         ledger
@@ -187,6 +188,11 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 		if l.cfg.Kind == "tail" && r.claims[id] == nil {
 			r.claims[id] = new(tailClaims)
 		}
+		// Reserve newly selected WireGuard ranges before rechecking sockets.
+		// Replacements cannot dial until the outgoing links have closed.
+		if l.cfg.Kind == "wg" && r.links[id] == nil {
+			r.startingWG = append(r.startingWG, l)
+		}
 	}
 	r.publishTunnels()
 	r.mu.Unlock()
@@ -196,6 +202,7 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 	r.stats.recheck(r, changed)
 	closeLinks(retire)
 	r.mu.Lock()
+	r.startingWG = nil
 	for id, l := range active {
 		if r.links[id] != nil {
 			continue

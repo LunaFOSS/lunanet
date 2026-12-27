@@ -47,12 +47,43 @@ internal class TailPeerScreenTest {
         app.links.value = listOf(link(peers, exit.isNotBlank()))
         app.phase.value = Phase.ON
         ui.onNodeWithText("Network").performClick()
-        ui.onNodeWithText("Personal network").performScrollTo().performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Personal network"))
+        ui.onNodeWithText("Personal network").performClick()
         ui.awaitText("Names and advanced settings")
     }
 
     private fun back() = ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
     private fun openExits() = ui.onNode(hasText("Exit node") and hasClickAction()).performScrollTo().performClick()
+
+    @Test fun savingAnExitKeepsTheProfileRoutingChangeMadeFromTheNetworkEditor() {
+        open(listOf(nas.change("Online" to true), router))
+        val application = app
+        openExits()
+        ui.onNodeWithText("router.home.ts.net").performClick()
+        ui.onNodeWithText("Automatic routing").performScrollTo().performClick()
+        val title = "Automatic Tailscale routing"
+        val overview = hasAnyAncestor(dialogWithText(title))
+        val routing = ui.onNode(hasContentDescription(title) and overview)
+        routing.assertIsOn()
+        ui.onNode(hasText("nas.home.ts.net") and overview).performClick()
+        val device = hasAnyAncestor(dialogWithText("Tailscale device"))
+        for (action in listOf("Save device", "Test DNS", "Create exception")) {
+            ui.onNode(hasText(action) and device).assertHasClickAction()
+        }
+        back()
+        routing.performClick()
+        ui.onNodeWithText("Turn off").performClick()
+        ui.waitUntil(10_000) { !application.settings.value!!.profiles.single().optBoolean("tailRoutes") }
+        routing.assertIsOff()
+        assertEquals("", application.settings.value!!.connection(id)?.text("exit"))
+        back()
+        ui.onNodeWithText("Exit node").assertTextContains("router.home.ts.net")
+        ui.onNodeWithText("Save changes").performScrollTo().performClick()
+        ui.awaitDialogsClosed()
+        val saved = Doc(requireNotNull(application.vault.read("settings")))
+        assertEquals("router", saved.connection(id)?.text("exit"))
+        assertFalse(saved.profiles.single().optBoolean("tailRoutes"))
+    }
 
     @Test fun providerServersStayOutOfDevicesAndAreSearchableByLocationAndAddress() {
         val peers = listOf(nas, router) + List(510, ::server)
@@ -109,6 +140,87 @@ internal class TailPeerScreenTest {
         back()
         ui.awaitDialogsClosed()
         assertEquals("direct", application.settings.value!!.profiles.single().internet)
+    }
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h640dp-night")
+    fun deviceRoutingTestsBothFamiliesAndKeepsSubnetExceptionsSeparate() {
+        val ipv6 = "fd7a:115c:a1e0::5"
+        val subnet = "192.168.3.0/24"
+        open(listOf(router.change("IPs" to JSONArray(listOf("100.64.0.1", ipv6)))), scale = "1.2")
+        ui.onNodeWithText("Devices").performScrollTo().performClick()
+        ui.onNodeWithText("router.home.ts.net").performClick()
+        for ((action, address) in listOf("Test IPv4" to "100.64.0.1", "Test IPv6" to ipv6, "Test DNS" to "router.home.ts.net")) {
+            ui.onNodeWithText(action).performScrollTo().performClick()
+            val field = if (action == "Test DNS") "DNS name" else "IP address"
+            ui.onNodeWithText(field).assertTextContains(address)
+            back()
+        }
+        ui.onNodeWithText(subnet).performScrollTo().performClick()
+        ui.onAllNodesWithText("Create exception").onLast().performScrollTo().performClick()
+        ui.onNodeWithText("IP addresses or ranges").assertTextContains(subnet)
+        ui.onNodeWithText("What should happen?").assertTextContains("Saved Tailscale network · Personal network")
+        back()
+        ui.onNodeWithText("Test route").performScrollTo().assertIsDisplayed()
+        ui.preview("tail-peer-routes-small", dialogWithText("Tailscale device"))
+    }
+
+    @Test fun activePathTracksTheOpenedDeviceAndClearsWhenThePeerGoesOffline() {
+        val path = doc("Active" to true, "Relay" to "lab", "TCPConnectMs" to 24, "RxBytes" to 900, "TxBytes" to 450,
+            "LastHandshake" to 1_700_000_000_000L, "LastWrite" to 1_700_000_000_050L)
+        open(listOf(router.change("Path" to path)))
+        val application = app
+        ui.onNodeWithText("Devices").performScrollTo().performClick()
+        ui.onNodeWithText("router.home.ts.net").performClick()
+        ui.onNodeWithText("Save device").assertHasClickAction()
+        ui.onNodeWithText("DERP relay · lab").assertIsDisplayed()
+        ui.onNodeWithText("24 ms").assertIsDisplayed()
+        ui.onNodeWithText("↓ 900 B  ·  ↑ 450 B").assertExists()
+        ui.preview("tail-peer-path", dialogWithText("Tailscale device"))
+        application.links.value = listOf(link(listOf(router.change("Endpoint" to "192.0.2.4:5000",
+            "Path" to path.change("Relay" to null)))))
+        ui.awaitText("192.0.2.4:5000")
+        ui.onNodeWithText("DERP relay · lab").assertDoesNotExist()
+        application.links.value = listOf(link(listOf(router.change("Online" to false))))
+        ui.awaitText("Offline")
+        ui.onNodeWithText("192.0.2.4:5000").assertDoesNotExist()
+        ui.onNodeWithText("24 ms").assertDoesNotExist()
+        application.links.value = listOf(link(listOf(router.change("ID" to "replacement"))))
+        ui.awaitText("This device is no longer listed.")
+        ui.onNodeWithText("Save device").assertDoesNotExist()
+        back()
+        ui.onNodeWithText("router.home.ts.net").assertIsDisplayed()
+    }
+
+    @Test fun activeLanTransferAndInactiveTailnetLinkAreShownSeparately() {
+        open(listOf(nas.change("Online" to true)))
+        val application = app
+        val device = doc("id" to newId(), "name" to "Storage", "virtual" to "198.18.0.4",
+            "route" to "lan", "ip" to "192.168.3.12", "wifi" to "Home",
+            "paths" to JSONArray(listOf(doc("route" to id, "ip" to "100.64.0.2"))))
+        application.settings.value = application.settings.value!!.saveDevice(device)
+        val info = doc("deviceId" to device.id, "deviceName" to device.name, "deviceIP" to device.text("ip"),
+            "deviceRoute" to "lan", "devicePathCount" to 2, "deviceService" to "SMB",
+            "deviceVirtual" to device.text("virtual"), "devicePathAttempted" to true)
+        val live = HistoryEntry("files", 1000, duration = 5000, down = 1000, route = "lan",
+            protocol = "tcp", destPort = 445, ip = device.text("virtual"), details = info.toString())
+        val history = application.history.testState
+        history.value = HistoryState(events = LiveHistoryRows(listOf(live), emptyList()), ready = true)
+        ui.onNodeWithText("Devices").performScrollTo().performClick()
+        ui.onNodeWithText("nas.home.ts.net").performClick()
+        ui.awaitText("Active now")
+        ui.onNodeWithText("Storage").assertHasClickAction()
+        ui.onNode(hasText("192.168.3.12", substring = true) and hasText("SMB", substring = true))
+            .performScrollTo().assertHasClickAction()
+        ui.onNodeWithText("Online · No active Tailscale link").performScrollTo().assertIsDisplayed()
+        history.value = HistoryState(events = LiveHistoryRows(listOf(
+            live.copy(duration = 6000, down = 2024)), emptyList()), ready = true)
+        ui.awaitText("1.0 KiB/s", substring = true)
+        history.value = HistoryState(events = listOf(live.copy(status = "closed")), ready = true)
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("Active now").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("Storage").performScrollTo().performClick()
+        ui.awaitText("Traffic by path")
+        ui.onNodeWithText("Traffic by path").performScrollTo().performClick()
+        ui.onNodeWithText(joinFields("Local network", "192.168.3.12")).performScrollTo().assertHasClickAction()
     }
 
     @Test fun searchFindsASelectedExitInItsTailnetWithoutAddingServersToTheLibrary() {

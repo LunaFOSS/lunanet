@@ -70,6 +70,20 @@ internal class SnapshotChangesTest {
         }
     }
 
+    @Test fun changedAnswersAndBackupRestrictionsCanBeReviewedBeforeRestoring() {
+        val local = rule.change("domains" to "=printer.home", "route" to "", "dns" to LOCAL_ANSWER, "answer" to "192.168.1.22")
+        fun settings(r: Doc) = cfg.withProfile(profile.replace("rules", r))
+        val previous = settings(local)
+        val changed = settings(local.change("answer" to "192.168.1.23"))
+        val answer = snapshotDifferences(previous, changed).single { it.kind == "Rule" }.fields.single()
+        assertEquals("192.168.1.22", answer.before)
+        assertEquals("192.168.1.23", answer.after)
+        val remote = settings(local.withDnsChoice("direct").change("dnsNoFallback" to true))
+        val fields = snapshotDifferences(previous, remote).single { it.kind == "Rule" }.fields
+        assertTrue(fields.any { it.before == LOCAL_ANSWER_LABEL })
+        assertTrue(fields.any { it.label == "Skip profile DNS backup" && it.after == "On" })
+    }
+
     @Test fun comparisonIgnoresUsageAndAccessPreferencesButIncludesFirewallOverrides() {
         val current = cfg.withProfile(profile.change("learning" to JSONArray().put(doc("app" to "example.mail"))))
             .replace("connections", vpn.change("recent" to 1234)).change("lock" to true)

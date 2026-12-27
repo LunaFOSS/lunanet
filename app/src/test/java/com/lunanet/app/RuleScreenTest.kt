@@ -450,6 +450,29 @@ class RuleScreenTest {
         ui.onNodeWithText("Block connections from all apps to 3 websites.").assertExists()
     }
 
+    @Test fun localAnswerShortcutSavesAnExactNameWithItsNetworkAndRoute() {
+        startRule("Local DNS answer")
+        val app = ui.activity.application as NetApplication
+        app.vault.useTestKey()
+        ui.onNodeWithText("Hostnames").performScrollTo().performTextInput("nas.home")
+        val addresses = ui.onNodeWithText("IP addresses to return")
+        addresses.performScrollTo().performTextInput("10.111.0.2")
+        ui.onNodeWithText("Save rule").assertIsNotEnabled()
+        addresses.performTextReplacement("192.168.1.40, fd00::40")
+        ui.onNodeWithText("Route for connections").performScrollTo().performClick()
+        ui.onNodeWithText("Local network only").performClick()
+        ui.preview("local-dns-rule", isDialog())
+        ui.onNodeWithText("Conditions").performScrollTo().performClick()
+        ui.onNodeWithText("Wi-Fi name").performScrollTo().performTextInput("Home")
+        ui.onNodeWithText("Save rule").performScrollTo().performClick()
+        ui.awaitDialogsClosed()
+        val rule = requireNotNull(app.settings.value).profiles.single().rows("rules").single()
+        assertEquals("=nas.home", rule.text("domains"))
+        assertEquals("192.168.1.40, fd00::40", rule.text("answer"))
+        assertEquals("lan", rule.text("route"))
+        assertEquals("Home", rule.text("ssid"))
+    }
+
     @Test fun dnsShortcutSavesOnlyTheResolverChoiceAndKeepsTheProfileRoute() {
         startRule("Change DNS only")
         val app = ui.activity.application as NetApplication
@@ -461,6 +484,7 @@ class RuleScreenTest {
         ui.onNodeWithText("Regular internet · no VPN").performClick()
         ui.onNodeWithText("Custom DNS server").performScrollTo().performClick()
         ui.onNodeWithText("DNS server IP address").performScrollTo().performTextInput("192.0.2.53")
+        ui.onNodeWithText("Use profile DNS backup").performScrollTo().assertIsOn().performClick()
         ui.onNodeWithText("Save rule").performScrollTo().performClick()
         ui.awaitDialogsClosed()
         val profile = requireNotNull(app.settings.value).profiles.single()
@@ -469,6 +493,7 @@ class RuleScreenTest {
         assertEquals("", rule.getString("route"))
         assertEquals("direct", rule.getString("dns"))
         assertEquals("192.0.2.53", rule.getString("resolver"))
+        assertTrue(rule.getBoolean("dnsNoFallback"))
         assertEquals("example.org", rule.getString("domains"))
     }
 

@@ -23,6 +23,7 @@ internal object Native {
             "activity" -> { app.changes.trySend(Unit); "true" }
             "firewall" -> { app.firewall.wake(); "true" }
             "owner" -> app.owner(message).toString()
+            "bindWifi" -> app.bindDeviceWifi(message).toString()
             "deviceState" -> app.deviceReadings.sample().toString()
             "networkOwner" -> app.ipDatabases.value.policyNetworkOwner(message.getString("ip")).let {
                 doc("operator" to it.name, "asn" to it.number).toString()

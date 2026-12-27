@@ -135,7 +135,7 @@ private fun ProtectionRequirement(cfg: Doc, profile: Doc, selected: String, choo
         when (selected) {
             "vpn" -> Caption("Blocks regular internet and local access outside a tunnel.")
             "lan" -> Caption("Only private or link-local addresses on the direct route, including DNS servers.")
-            "privateDns" -> Caption("Only private or link-local DNS servers and MagicDNS. Applies to lookups handled by Luna.")
+            "privateDns" -> Caption("Only private or link-local DNS servers, local answers and MagicDNS. Applies to lookups handled by Luna.")
             "direct" -> Caption("Blocks VPN and Tailscale routes, including DNS through them.")
             "block" -> Caption("Blocks matching traffic on every route.")
             else -> when {
@@ -177,6 +177,7 @@ private fun ProtectionEditor(
             RuleListField(RuleList.SITES, draft.text("domains")) { update("domains", it) }
             if (!dns || draft.text("ips").isNotBlank()) {
                 RuleListField(RuleList.IPS, draft.text("ips")) { update("ips", it) }
+                DevicePicker(cfg, "Add device") { device, _ -> update("ips", draft.addDeviceAddress(device)) }
             }
             if (!draft.hasProtectionScope()) {
                 Toggle("Apply to all traffic", if (dns) "All DNS lookups handled by Luna" else "Every app and destination", all) { all = it }
