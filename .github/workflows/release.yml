@@ -60,14 +60,17 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" |
             jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY" '
               .event == "push" and .head_sha == $sha and .head_repository.full_name == $repo
-              and .path == ".github/workflows/ci.yml"
+              and (.path | split("@")[0]) == ".github/workflows/ci.yml"
             ' >/dev/null
-          kind=branch
-          if [[ $SOURCE_RUN_ID == "$GITHUB_RUN_ID" ]]; then kind=tag; fi
+          kind=branch-
+          if [[ $SOURCE_RUN_ID == "$GITHUB_RUN_ID" ]]; then kind=tag-; fi
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
-            jq -e --arg sha "$SOURCE_SHA" --arg run "$SOURCE_RUN_ID" --arg kind "$kind" '
-              .expired == false and (.name | test("^verified-release-" + $kind + "-[0-9]+$"))
+            jq -e --arg sha "$SOURCE_SHA" --arg run "$SOURCE_RUN_ID" --arg repo "$GITHUB_REPOSITORY_ID" \
+              --arg kind "$kind" --arg artifact "$ARTIFACT_ID" '
+              (.id | tostring) == $artifact and .expired == false and (.name | test("^verified-release-" + $kind + "[0-9]+$"))
               and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha
+              and (.workflow_run.repository_id | tostring) == $repo
+              and .workflow_run.head_repository_id == .workflow_run.repository_id
             ' >/dev/null
       - name: Check out only the release helpers from the verified commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

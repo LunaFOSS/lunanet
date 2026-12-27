@@ -43,3 +43,10 @@ LunaNet-*.bin
 *.profraw
 __pycache__/
 *.pyc
+
+# Local signing material and generated files
+*.base64
+*.pkcs12
+*.bks
+*.private
+key.properties

@@ -1,0 +1,17 @@
+{
+  "package": "com.lunanet.app",
+  "permissions": {
+    "android.permission.ACCESS_COARSE_LOCATION": null,
+    "android.permission.ACCESS_FINE_LOCATION": null,
+    "android.permission.ACCESS_LOCAL_NETWORK": null,
+    "android.permission.ACCESS_NETWORK_STATE": null,
+    "android.permission.ACCESS_WIFI_STATE": null,
+    "android.permission.FOREGROUND_SERVICE": null,
+    "android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED": null,
+    "android.permission.INTERNET": null,
+    "android.permission.PACKAGE_USAGE_STATS": null,
+    "android.permission.POST_NOTIFICATIONS": null,
+    "android.permission.QUERY_ALL_PACKAGES": null,
+    "com.lunanet.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION": null
+  }
+}

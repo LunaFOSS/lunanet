@@ -16,7 +16,7 @@ fi
 
 # Listing with write access includes drafts. A failed query must stop the release.
 tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
-if grep -Fxq "$GITHUB_REF_NAME" <<< "$tags"; then
+if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
     echo "A release or draft already exists for this tag. Review it manually." >&2
     exit 1
 fi

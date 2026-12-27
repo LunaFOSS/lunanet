@@ -80,3 +80,18 @@ The default is `~/LunaSigning/lunanet/release.jks` with alias `lunanet`. To use 
 3. The [release workflow](.github/workflows/release.yml) checks the source, artifact, tag, metadata, native alignment and mapping, signs the APK and verifies its certificate. It creates a **draft**. If a draft or release already exists, review it manually. An interrupted upload can leave an incomplete draft.
 4. Download all four draft assets. Substitute the version in `sha256sum -c LunaNet-<version>.apk.sha256` and `apksigner verify --verbose --print-certs LunaNet-<version>.apk`. Check the certificate against both the report and your independent fingerprint. Archive the matching R8 mapping with the signed build.
 5. Test the signed APK, review the notes and publish manually. Keep the corresponding [source](LICENSE) available with the binary.
+
+<!-- luna-tools begin -->
+## Shared maintenance
+
+This checkout builds independently. You can propose changes here without a second checkout.
+The LunaFOSS maintainers sync the Gradle and Robolectric CI helpers, their download tests,
+the APK checker and the Dependabot configuration from `luna-tools`. Run
+`bash .github/scripts/test-ci.sh` after editing the scripts.
+
+When updating dependencies, review licenses, notices and the final APK permissions.
+After building the unsigned release with `ANDROID_HOME` set, run
+`python3 .github/scripts/check-apk.py app/build/outputs/apk/release/app-release-unsigned.apk`.
+Explain any permission change in the pull request and update `.github/apk-policy.json`
+only after verifying why the installed app needs it.
+<!-- luna-tools end -->
