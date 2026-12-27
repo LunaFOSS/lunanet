@@ -33,7 +33,7 @@ internal fun SavedDeviceEditor(
             "route" to peerRoute.ifBlank { if (cfg.connections.isEmpty()) "lan" else "" },
         ))
     }
-    var activate by retain { mutableStateOf(emptySet<String>()) }
+    var activate by retain { mutableStateOf(emptyMap<String, Int>()) }
     val paths = remember(draft) { draft.devicePaths() }
     val routes = paths.map { it.text("route") }
     val ip = draft.text("ip")
@@ -106,7 +106,7 @@ internal fun SavedDeviceEditor(
                 current.checkSavedDevice(updated.id, original)
                 current.deviceProblem(updated, app.network(), app.links.value)?.let { throw InvalidSettings(it) }
                 val next = current.saveDevice(updated)
-                if (requested.any { it in routes }) next.updateProfile(p.id) { it.connectChosen(requested, routes) } else next
+                if (requested.keys.any { it in routes }) next.updateProfile(p.id) { it.connectChosen(requested, routes) } else next
             }
             if (original != null) RemoveAction(app, "device",
                 "Remove ${original.name} and its saved services? Luna will keep $oldAlias blocked. Activity and rules stay in place.",

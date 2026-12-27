@@ -327,7 +327,7 @@ class ScreenTest {
         app.appliedProfile.value = p
         app.environment.value = doc("network" to "wifi")
         app.phase.value = Phase.ON
-        app.links.value = listOf(doc("ID" to "a", "State" to "Handshake", "Latency" to 23),
+        app.links.value = listOf(doc("ID" to "a", "State" to "Handshake", "Quality" to doc("LatencyMs" to 23)),
             doc("ID" to "t", "State" to "Running"))
         fun profile() = app.settings.value!!.profiles.single()
         compose.onNode(hasText("Network") and hasClickAction()).performClick()
@@ -338,7 +338,7 @@ class ScreenTest {
         bSwitch.performScrollTo().assertIsOff().performClick()
         compose.waitUntil(5000) { b.id in profile().activeIds }
         assertEquals(a.id, profile().internet)
-        app.links.value += doc("ID" to "b", "State" to "Handshake", "Latency" to 31)
+        app.links.value += doc("ID" to "b", "State" to "Handshake", "Quality" to doc("LatencyMs" to 31))
         compose.onNodeWithText("Connected · 31 ms · 1 rule").assertExists()
         compose.onNodeWithText("Default connection").performScrollTo().assertIsDisplayed()
         compose.preview("multiple-vpns")

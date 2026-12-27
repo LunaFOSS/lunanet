@@ -28,6 +28,8 @@ type ledger struct {
 	drained    chan struct{}
 }
 type event struct {
+	quality        *qualityWindow
+	udpAssignments *serverAssignments
 	flowPreview
 	sentPart, receivedPart streamPart
 	trace                  *packetTrace
@@ -229,10 +231,16 @@ func (t *tracked) Read(p []byte) (int, error) {
 	t.ioMu.RLock()
 	defer t.ioMu.RUnlock()
 	n, err := t.Conn.Read(p)
+	t.quality.transfer(n, false)
 	t.book.mu.Lock()
 	if t.book.active[t] {
 		if n > 0 && t.down == 0 {
 			t.details["firstReceivedMs"] = time.Since(t.since).Milliseconds()
+			if t.udpAssignments != nil {
+				choice, _ := t.details["serverChoice"].(*serverChoice)
+				t.udpAssignments.record(t.p, t.tunnel.ID, choice, time.Now())
+				t.udpAssignments = nil
+			}
 		}
 		t.captureStream(p[:n], false)
 		t.down += int64(n)
@@ -245,6 +253,7 @@ func (t *tracked) Write(p []byte) (int, error) {
 	t.ioMu.RLock()
 	defer t.ioMu.RUnlock()
 	n, err := t.Conn.Write(p)
+	t.quality.transfer(n, true)
 	t.book.mu.Lock()
 	if t.book.active[t] {
 		if n > 0 && t.up == 0 {
@@ -381,7 +390,7 @@ func (b *ledger) recheck(r *router, all bool) {
 		allowed := false
 		if d.Route != "block" && d.Route == t.d.Route && d.sameDevice(t.d) && r.stillApproved(t.event, p, d) && (d.Fallback == t.d.Fallback ||
 			d.tailBackup && t.d.tailBackup && t.tunnel.ID == d.Route) {
-			for _, candidate := range r.attempts(p, d) {
+			for _, candidate := range r.routeAttempts(p, d, false) {
 				if candidate.id == t.tunnel.ID {
 					allowed = true
 					break

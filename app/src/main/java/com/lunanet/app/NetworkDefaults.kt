@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-internal enum class NetworkSetting { DEFAULT, DNS, BACKUP, PRIVATE_DEVICES, DEVICES, PROTECTION }
+internal enum class NetworkSetting { DEFAULT, DNS, BACKUP, SELECTION, PRIVATE_DEVICES, DEVICES, PROTECTION }
 
 @Composable
 internal fun NetworkDefaults(
@@ -32,6 +32,9 @@ internal fun NetworkDefaults(
         }
         val exit = LocalExitLabels.current[p.internet]
         DefaultConnectionLine(if (exit == null) connection else "$connection · $exit", defaults, switchVpn)
+        remember(cfg, p) { cfg.serverSelectionLabel(p) }?.let { label ->
+            NetworkRow("Server selection", label, icon = Icons.Outlined.Speed) { open(NetworkSetting.SELECTION) }
+        }
         HorizontalDivider()
         val backup = cfg.defaultFailure(p)
         val dns = cfg.ruleDnsDescription(p)
@@ -89,6 +92,7 @@ internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, c
     when (setting) {
         NetworkSetting.DEFAULT -> AccessSettings(app, cfg, p, close = close)
         NetworkSetting.DNS -> DnsSettings(app, cfg, p, close)
+        NetworkSetting.SELECTION -> ServerSelectionSheet(app, cfg, p, close)
         NetworkSetting.DEVICES -> SavedDevices(app, cfg, p, close)
         NetworkSetting.BACKUP -> {
             // Review the selected backup with the same safeguards and activation options as the default.
@@ -144,9 +148,17 @@ private fun ProtectionOptions(draft: Doc, update: (Doc) -> Unit) {
 }
 
 @Composable
-internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup: String? = null, close: () -> Unit) {
-    var draft by remember { mutableStateOf(if (initialBackup == null) p else p.change("fallback" to initialBackup)) }
-    var add by remember { mutableStateOf(emptySet<String>()) }
+internal fun AccessSettings(
+    app: NetApplication, cfg: Doc, p: Doc, initialBackup: String? = null, initialRoute: String? = null, close: () -> Unit,
+) {
+    var draft by remember {
+        mutableStateOf(when {
+            initialRoute != null -> p.withDefault(initialRoute)
+            initialBackup != null -> p.change("fallback" to initialBackup)
+            else -> p
+        })
+    }
+    var add by remember { mutableStateOf(emptyMap<String, Int>()) }
     val route = draft.text("route")
     val fallback = draft.text("fallback")
     val routeChanged = route != p.text("route")
@@ -156,7 +168,11 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
     val phase by app.phase.collectAsStateWithLifecycle()
     Sheet("Internet access", close) {
         val control = app.automationControls(p)["default"]
-        if (control == null) Caption("Apps use the default connection when no rule matches.")
+        if (control == null) Caption(when {
+            route.isServerPool -> "Luna automatically chooses a server for traffic without its own route."
+            cfg.connection(route)?.isVpn == true -> FIXED_SERVER_DETAIL
+            else -> "Apps use the default connection when no rule matches."
+        })
         else Line("Default set by $control", "You’re editing the saved default for ${p.name}. It takes effect when the automation ends.", Icons.Outlined.Bolt)
         Panel {
             RoutePick(cfg, "Default connection", route, cfg.accessChoices()) {
@@ -183,7 +199,7 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
             RouteAdvice(cfg, draft, route)
             if (fallback != "direct" || draft.optBoolean("noDirect")) RouteAdvice(cfg, draft, fallback)
         }
-        InactiveConnections(cfg, p, if (activate) listOf(fallback) else listOf(route, fallback), add) { add = it }
+        InactiveConnections(cfg, draft, if (activate) listOf(fallback) else listOf(route, fallback), add) { add = it }
         if (cfg.hasTailRule(draft)) {
             Panel {
                 Toggle(TAIL_RULE_TITLE, TAIL_RULE_DETAIL, draft.optBoolean("tailRoutes")) {
@@ -196,7 +212,7 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
             ProtectionOptions(draft) { draft = it }
         }
         val submitted = draft
-        val requested = if (activate) add + route else add
+        val requested = if (activate) add + (route to 0) else add
         val keepPrevious = keep
         val applyChanges: (Doc) -> Doc = { cur ->
             val next = cur.change("route" to route, "fallback" to fallback,

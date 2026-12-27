@@ -246,7 +246,7 @@ internal class HistoryLookupTest {
             assertEquals("lookupOptions", op)
             doc("Routes" to JSONArray(), "Registration" to "")
         }
-        ui.awaitText("No active route with DNS", substring = true)
+        ui.awaitText("No available route with DNS", substring = true)
         ui.onNodeWithText("Reload routes and DNS servers").assertIsEnabled()
         ui.onNodeWithText("Run DNS lookup").assertDoesNotExist()
         ui.onNodeWithText("WHOIS").performClick()

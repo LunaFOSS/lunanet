@@ -183,7 +183,9 @@ private fun LookupForm(
     chosenRoute: MutableState<String?>?,
     reloadOptions: () -> Unit,
 ) {
-    val cfg = (LocalContext.current.applicationContext as? NetApplication)?.settings?.collectAsStateWithLifecycle()?.value
+    val app = LocalContext.current.applicationContext as? NetApplication
+    val cfg = app?.settings?.collectAsStateWithLifecycle()?.value
+    val profile = app?.automation?.result?.collectAsStateWithLifecycle()?.value?.effective
     val registered = menu.text("Registration")
     val routes = menu.rows("Routes").filter {
         if (registration) it.optBoolean("Registration") else it.values("Servers").isNotEmpty()
@@ -207,7 +209,7 @@ private fun LookupForm(
     Panel {
         when {
             menu.optBoolean("unavailable") -> RuleWarning("Couldn’t read the active routes.")
-            routes.isEmpty() -> Caption("No active route with DNS.")
+            routes.isEmpty() -> Caption("No available route with DNS.")
             else -> RoutePick(cfg, "Route", id, mapOf("" to "Choose a route") + names) {
                 if (!busy) {
                     id = it
@@ -216,6 +218,7 @@ private fun LookupForm(
             }
         }
         if (route != null) {
+            if (profile != null && profile.onDemandMinutes(id) > 0) Caption("Running a lookup starts this VPN if needed.")
             when {
                 registration -> DetailField("Registry DNS", servers.filter { it != MAGIC }.joinToString("\n", transform = ::displayResolver))
                 servers.size > 1 -> Pick("DNS server", server, servers.associateWith(::displayResolver)) {

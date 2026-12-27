@@ -181,7 +181,7 @@ func TestTrustedDeviceRequiresFreshVerifiedSocketBinding(t *testing.T) {
 		*result.(*bool) = false
 		return nil
 	}
-	conn, err := r.openSocket(t.Context(), r.epoch, "direct", "udp", netip.MustParseAddrPort("127.0.0.1:8096"), r.conf.Profile.devices.virtual[v.Virtual])
+	conn, err := r.openSocket(t.Context(), r.epoch, "direct", "udp", netip.MustParseAddrPort("127.0.0.1:8096"), r.conf.Profile.devices.virtual[v.Virtual], socketOrigin{})
 	if conn != nil {
 		conn.Close()
 	}

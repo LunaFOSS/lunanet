@@ -102,6 +102,8 @@ private fun Doc.beforeChange(next: Doc): String? {
                     "Before changing filter lists"
                 }
                 p.internet != q.internet || p.activeIds != q.activeIds -> "Before changing routes"
+                p.serverSelection != q.serverSelection -> "Before changing server selection"
+                !sameContent(p.opt(ON_DEMAND), q.opt(ON_DEMAND)) -> "Before changing on-demand VPNs"
                 p.text("dns") != q.text("dns") || p.text("resolver") != q.text("resolver") -> "Before changing DNS"
                 else -> "Before editing profile"
             }

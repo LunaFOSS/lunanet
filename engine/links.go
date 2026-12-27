@@ -22,6 +22,11 @@ type wirePath interface {
 	Close()
 }
 
+func wireAllows(w wirePath, ip netip.Addr) bool {
+	filter, ok := w.(interface{ Allows(netip.Addr) bool })
+	return !ok || filter.Allows(ip)
+}
+
 type tailPath interface {
 	Dial(context.Context, string, string) (net.Conn, error)
 	NetworkChanged()
@@ -38,20 +43,24 @@ type link struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	mu           sync.RWMutex
+	life         *wireLifecycle
 	wire         wirePath
 	node         tailPath
 	failed       bool
 	latency      atomic.Int64
+	quality      qualityWindow
 	confirmed    atomic.Bool
 	mapped       atomic.Bool
 	since        time.Time
 }
 
 type health struct {
-	Remembered         int `json:",omitempty"`
+	Demand             *demandStatus `json:",omitempty"`
+	Remembered         int           `json:",omitempty"`
 	ID, State          string
 	Handshake, Latency int64
-	Endpoints          []string `json:",omitempty"`
+	Quality            *tunnelQuality `json:",omitempty"`
+	Endpoints          []string       `json:",omitempty"`
 	Tail               *tailnet.Status
 }
 
@@ -113,6 +122,9 @@ func (l *link) status() health {
 	if l.failed {
 		h.State = "Retrying"
 	}
+	if l.wire != nil || l.life != nil {
+		h.Quality = l.quality.snapshot(time.Now())
+	}
 	if l.node != nil {
 		t := l.node.Status()
 		h.Tail = &t
@@ -134,30 +146,26 @@ func (l *link) status() health {
 			h.State = "Unconfirmed"
 		}
 	}
+	if l.life != nil {
+		l.life.status(&h, l.wire != nil)
+	}
 	return h
 }
 
-func (l *link) run(dir string, host func(any, any) error, claims *tailClaims) {
+func (l *link) runTail(dir string, host func(any, any) error, claims *tailClaims) {
 	defer close(l.done)
 	for l.ctx.Err() == nil {
-		var wire *wg.Tunnel
-		var node *tailnet.Node
-		var err error
 		ctx, cancel := context.WithTimeout(l.ctx, 30*time.Second)
-		if l.cfg.Kind == "wg" {
-			wire, err = wg.New(ctx, l.conf)
-		} else {
-			read := func(key string) ([]byte, error) {
-				var b []byte
-				err := host(map[string]any{"op": "read", "id": l.cfg.ID, "key": key}, &b)
-				return b, err
-			}
-			write := func(key string, b []byte) error {
-				return host(map[string]any{"op": "write", "id": l.cfg.ID, "key": key, "data": b}, nil)
-			}
-			protect := func(status tailnet.Status) error { return claims.protect(status, write) }
-			node, err = tailnet.New(ctx, l.cfg.Host, l.cfg.Exit, read, write, filepath.Join(dir, l.cfg.ID), protect)
+		read := func(key string) ([]byte, error) {
+			var b []byte
+			err := host(map[string]any{"op": "read", "id": l.cfg.ID, "key": key}, &b)
+			return b, err
 		}
+		write := func(key string, b []byte) error {
+			return host(map[string]any{"op": "write", "id": l.cfg.ID, "key": key, "data": b}, nil)
+		}
+		protect := func(status tailnet.Status) error { return claims.protect(status, write) }
+		node, err := tailnet.New(ctx, l.cfg.Host, l.cfg.Exit, read, write, filepath.Join(dir, l.cfg.ID), protect)
 		cancel()
 		l.mu.Lock()
 		l.failed = err != nil
@@ -166,15 +174,9 @@ func (l *link) run(dir string, host func(any, any) error, claims *tailClaims) {
 			if node != nil {
 				node.Close()
 			}
-			if wire != nil {
-				wire.Close()
-			}
 			return
 		}
 		if err == nil {
-			if wire != nil {
-				l.wire = wire
-			}
 			if node != nil {
 				l.node = node
 			}
@@ -215,22 +217,55 @@ func closeLinks(links []*link) {
 	closing.Wait()
 }
 
-func (l *link) dial(ctx context.Context, proto, addr string) (net.Conn, error) {
-	l.mu.RLock()
-	w, n := l.wire, l.node
-	l.mu.RUnlock()
-	start := time.Now()
-	var c net.Conn
-	var err error
-	if n != nil {
-		c, err = n.Dial(ctx, proto, addr)
-	} else if w != nil {
-		c, err = w.Dial(ctx, proto, addr)
+func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, origin socketOrigin) (net.Conn, error) {
+	var lease *wireLease
+	var w wirePath
+	if l.life != nil {
+		var demand bool
+		w, lease, demand = l.reserve(ctx, dst.Addr(), origin)
+		if w == nil {
+			return nil, errOffline
+		}
+		if demand && proto == "udp" {
+			if err := waitForPeer(ctx, w, dst.Addr()); err != nil {
+				lease.Close()
+				return nil, err
+			}
+		}
 	} else {
-		return nil, errOffline
+		l.mu.RLock()
+		w, n := l.wire, l.node
+		l.mu.RUnlock()
+		if n != nil {
+			start := time.Now()
+			c, err := n.Dial(ctx, proto, dst.String())
+			if err == nil && proto == "tcp" {
+				l.latency.Store(max(1, time.Since(start).Milliseconds()))
+			}
+			return c, err
+		}
+		if w == nil {
+			return nil, errOffline
+		}
+		return l.dialWire(ctx, w, proto, dst.String())
 	}
-	if err == nil && proto == "tcp" {
-		l.latency.Store(max(1, time.Since(start).Milliseconds()))
+	c, err := l.dialWire(ctx, w, proto, dst.String())
+	if err != nil {
+		lease.Close()
+		return nil, err
+	}
+	lease.Conn = c
+	return lease, nil
+}
+
+func (l *link) dialWire(ctx context.Context, w wirePath, proto, addr string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	c, err := w.Dial(ctx, proto, addr)
+	if proto == "tcp" && ctx.Err() != context.Canceled && (err == nil || countWireFailure(w, addr, err)) {
+		l.quality.record(time.Now(), start, err == nil)
 	}
 	return c, err
 }

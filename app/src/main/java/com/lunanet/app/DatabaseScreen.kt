@@ -80,12 +80,14 @@ internal fun DatabaseScreen(
                     TextButton(home) { Text("Go to Home") }
                 }
                 routes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                choices.isEmpty() -> Line("No active connection with DNS")
+                choices.isEmpty() -> Line("No available connection with DNS")
                 busy -> Line("Download through", progress?.route ?: choices[id] ?: "Unavailable")
                 else -> RoutePick(cfg, "Download through", id, mapOf("" to "Choose a connection") + choices) {
                     visit.route = it
                 }
             }
+            if (!busy && route != null && profile.onDemandMinutes(id) > 0)
+                Caption("Downloading starts this VPN if needed.")
         }
         @Composable
         fun sourcePanel(tracker: Boolean) {

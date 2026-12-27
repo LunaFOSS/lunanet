@@ -132,15 +132,15 @@ internal fun RoutePickerSheet(
                 if (providers.isNotEmpty()) {
                     val open = term.isNotEmpty() || folders.expanded("providers")
                     if (term.isEmpty()) item("providers") {
-                        VpnFolder("Choose by provider", providers[current].orEmpty(), open) { folders.toggle("providers") }
+                        VpnFolder("Choose by provider", providers[current] ?: "Automatic server selection", open) { folders.toggle("providers") }
                     }
                     if (open) items(providers.keys.toList(), key = { it }) { id ->
-                        Box(Modifier.padding(start = 14.dp)) { option(id, providers.getValue(id), "Use an active VPN from this provider") }
+                        Box(Modifier.padding(start = 14.dp)) { option(id, providers.getValue(id), "Automatically choose an active VPN from this provider") }
                     }
                 }
                 vpnRows(servers, folders, term.isNotEmpty(), setOfNotNull(current), aggregate = groups, chooseGroup = { name ->
                     Box(Modifier.padding(start = 14.dp)) {
-                        option("group:$name", "Any VPN in $name", "Choose among active WireGuard VPNs")
+                        option("group:$name", "Any VPN in $name", "Automatically choose an active WireGuard VPN")
                     }
                 }) { server ->
                     option(server.id, server.name, when {

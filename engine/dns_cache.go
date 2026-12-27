@@ -59,10 +59,7 @@ func (a *associations) save(e *event, msg *dnsmessage.Message, q dnsmessage.Ques
 		return dnsRecords{}
 	}
 	p := e.p
-	app := p.App
-	if app == "android" || app == "com.android.resolv" {
-		app = ""
-	}
+	app := p.attributedApp()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.table == nil || len(a.table) >= 8192 {

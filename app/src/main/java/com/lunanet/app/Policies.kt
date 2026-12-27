@@ -231,7 +231,7 @@ internal fun ListEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Doc, clo
             }
         }
         Disclosure("Download from a website", "Automatic updates", initiallyOpen = draft.text("url").isNotBlank()) {
-            DownloadOptions(cfg, p, phase == Phase.ON, draft) { draft = it }
+            DownloadOptions(cfg, app.liveProfile(cfg, p), phase == Phase.ON, draft) { draft = it }
         }
         val submitted = draft
         SavePolicy(app, p, close, submitted.name.isNotBlank() && submitted.text("text").isNotBlank(), "Save list") { cur ->

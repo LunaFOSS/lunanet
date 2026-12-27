@@ -402,7 +402,7 @@ func TestDevicePathsRefuseUnboundWifiSocket(t *testing.T) {
 			*result.(*bool) = false
 			return nil
 		}
-		conn, err := r.openSocket(t.Context(), r.epoch, "direct", "udp", netip.MustParseAddrPort("127.0.0.1:8096"), &tc.device)
+		conn, err := r.openSocket(t.Context(), r.epoch, "direct", "udp", netip.MustParseAddrPort("127.0.0.1:8096"), &tc.device, socketOrigin{})
 		if conn != nil {
 			conn.Close()
 		}

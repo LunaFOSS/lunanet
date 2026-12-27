@@ -19,6 +19,7 @@ internal class NetworkPageTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as NetApplication
     private val network get() = ui.onNode(hasText("Network") and hasClickAction())
+    private val fixedServer get() = ui.onNode(hasText("Fixed server") and hasAnyAncestor(dialogWithText("Server selection")))
 
     @Before fun setup() {
         ui.awaitText("Activity")
@@ -94,6 +95,86 @@ internal class NetworkPageTest {
         ui.onNodeWithText("Saving switches Home to Custom mode.").performScrollTo().assertIsDisplayed()
         assertEquals(NetMode.VPN, cfg.modeOf(app.settings.value!!.profile(Doc())))
         assertEquals(NetMode.CUSTOM, cfg.modeOf(save()))
+    }
+
+    @Test fun choosingAProviderRequiresReviewAndKeepsOtherRoutesAndServerPreferencesIndependent() {
+        val first = exampleServer().change("id" to newId(), "provider" to "Example")
+        val second = first.change("id" to newId(), "name" to "Lyon")
+        val off = first.change("id" to newId(), "provider" to "Other")
+        val cfg = initial().change("connections" to JSONArray(listOf(first, second, off)))
+        val profile = cfg.profiles.single().withDefault(first.id).toggleLink(first.id, true)
+            .toggleLink(second.id, true).change("dns" to first.id)
+        app.settings.value = cfg.withProfile(profile)
+        app.appliedProfile.value = profile
+        app.phase.value = Phase.ON
+        app.links.value = listOf(
+            doc("ID" to first.id, "State" to "Handshake", "Quality" to doc("LatencyMs" to 26,
+                "Attempts" to 11, "Successes" to 11, "DownBps" to 2621440)),
+            doc("ID" to second.id, "State" to "Handshake", "Quality" to doc("LatencyMs" to 38,
+                "Attempts" to 24, "Successes" to 23, "DownBps" to 4456448)),
+        )
+        ui.onNodeWithText("Default connection").assertTextContains("Fixed server", substring = true)
+        ui.onNodeWithText("Example · Lyon").assertTextContains("No traffic assigned", substring = true)
+        ui.preview("home-fixed-server")
+        network.performClick()
+        ui.onNodeWithText("Server selection").assertTextContains("Fixed server").performScrollTo().performClick()
+        fixedServer.assertIsSelected().assertTextContains("Example · Zürich")
+        ui.onNodeWithText("Prefer").assertDoesNotExist()
+        ui.preview("fixed-server", dialogWithText("Server selection"))
+        ui.onNodeWithText("Automatic").assertIsNotSelected().performClick()
+        ui.onNodeWithText("Provider · Other", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Provider · Example", substring = true).performClick()
+        val review = dialogWithText("Internet access")
+        ui.onNode(hasText("Default connection") and hasAnyAncestor(review)).assertTextContains("Provider · Example")
+        assertEquals(first.id, app.settings.value!!.profile(Doc()).internet)
+        ui.onNode(hasText("Save changes") and hasAnyAncestor(review)).performScrollTo().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodes(review).fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("Prefer").performScrollTo().performClick()
+        ui.onNodeWithText("High transfer speeds").performClick()
+        ui.onNodeWithText("Choose a server").performClick()
+        ui.onNodeWithText("Per app and destination").performClick()
+        ui.preview("server-selection", dialogWithText("Server selection"))
+        ui.onNodeWithText("For up to").performClick()
+        ui.onNodeWithText("Custom").performClick()
+        val minutes = ui.onNode(hasSetTextAction() and hasText("Minutes", substring = true))
+        minutes.performScrollTo().performTextReplacement("1441")
+        ui.onNodeWithText("Save changes").assertIsNotEnabled()
+        minutes.performTextReplacement("42")
+        val saved = save()
+        assertEquals(ServerSelection("speed", "appDestination", 42), saved.serverSelection)
+        assertEquals("provider:Example", saved.internet)
+        assertEquals(first.id, saved.text("dns"))
+        assertEquals(profile.activeIds, saved.activeIds)
+        ui.onNodeWithText("Server selection").assertTextContains("Automatic · High transfer speeds")
+    }
+
+    @Test fun returningToOneServerKeepsAutomaticRuleExceptionsAndOtherSelectedVpns() {
+        val first = exampleServer().change("id" to newId(), "provider" to "Example")
+        val second = first.change("id" to newId(), "name" to "Lyon")
+        val cfg = initial().change("connections" to JSONArray(listOf(first, second)))
+        val options = ServerSelection("latency", "app", 15)
+        val rule = newRule().change("apps" to "example.reader", "route" to "provider:Example")
+        val profile = options.applyTo(cfg.profiles.single().withDefault("provider:Example")
+            .toggleLink(first.id, true).toggleLink(second.id, true).replace("rules", rule))
+        app.settings.value = cfg.withProfile(profile)
+        network.performClick()
+        ui.onNodeWithText("Server selection").performClick()
+        fixedServer.assertIsNotSelected().performClick()
+        ui.onNode(hasText("Lyon") and hasAnyAncestor(dialogWithText("Choose a fixed server"))).performClick()
+        assertEquals("provider:Example", app.settings.value!!.profile(Doc()).internet)
+        val review = dialogWithText("Internet access")
+        ui.onNode(hasText("Save changes") and hasAnyAncestor(review)).performScrollTo().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodes(review).fetchSemanticsNodes().isEmpty() }
+        fixedServer.assertIsSelected().assertTextContains("Example · Lyon")
+        ui.onNodeWithText("Applies to 1 rule only").assertIsDisplayed()
+        ui.onNodeWithText("Prefer").assertTextContains("Fast connections")
+        ui.preview("fixed-server-rule", dialogWithText("Server selection"))
+        val saved = Doc(requireNotNull(app.vault.read("settings"))).profile(Doc())
+        assertEquals(second.id, saved.internet)
+        assertEquals(profile.activeIds, saved.activeIds)
+        assertEquals("provider:Example", saved.rows("rules").single().text("route"))
+        assertEquals(options, saved.serverSelection)
+        assertTrue(saved.text("fallback").isEmpty())
     }
 
     @Test fun directBackupRequiresReviewAndLeavesDnsAndTheDefaultVpnAlone() {

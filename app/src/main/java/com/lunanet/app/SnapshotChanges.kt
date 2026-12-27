@@ -309,6 +309,21 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
     }
     if (both) value("Profile name", "name")
     routing(rule = false)
+    if (before?.opt(ON_DEMAND) !== after?.opt(ON_DEMAND)) {
+        fun Int.idleLabel() = if (this == 0) "Off" else timeoutLabel(this * 60)
+        val ids = before?.onDemandIds().orEmpty() + after?.onDemandIds().orEmpty()
+        for (vpn in ids.distinct()) {
+            val a = before?.savedIdleMinutes(vpn) ?: 0
+            val b = after?.savedIdleMinutes(vpn) ?: 0
+            val name = if (b == 0) from.route(vpn) else to.route(vpn)
+            if (a != b) fields += SnapshotField("On demand · $name", a.idleLabel(), b.idleLabel())
+        }
+    }
+    if (before?.has("serverSelection") == true || after?.has("serverSelection") == true) {
+        val a = before?.serverSelection?.summary.orEmpty()
+        val b = after?.serverSelection?.summary.orEmpty()
+        if (a != b) fields += SnapshotField("Server selection", a, b)
+    }
     toggle("Block traffic outside the VPN", "noDirect")
     toggle("Require a known app", "requireOwner")
     toggle("Default connection chosen", "explicitRoute")

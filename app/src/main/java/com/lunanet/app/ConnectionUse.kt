@@ -2,6 +2,8 @@ package com.lunanet.app
 
 import org.json.JSONArray
 
+internal val String.isServerPool get() = startsWith("provider:") || startsWith("group:")
+
 // Only WireGuard connections participate in provider and group selection.
 internal fun Doc.matchesConnection(route: String): Boolean = when {
     route.isBlank() -> false
@@ -136,7 +138,7 @@ internal fun Doc.removeConnection(c: Doc): Doc {
         }
         if (p.text("lastVpn") == c.id) next = next.change("lastVpn" to null)
         if (c.id in p.values("lastTails")) next = next.change("lastTails" to JSONArray(p.values("lastTails") - c.id))
-        next
+        next.withIdleMinutes(c.id, 0)
     }
     return without("connections", c.id).change("profiles" to JSONArray(updated))
 }

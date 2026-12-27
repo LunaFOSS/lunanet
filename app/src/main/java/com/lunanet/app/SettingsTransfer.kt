@@ -22,6 +22,7 @@ internal fun Doc.linkedIds(): Set<String> = buildSet {
         for (key in targetFields) if (item.has(key)) add(item.text(key))
     }
     targets(this@linkedIds)
+    addAll(onDemandIds())
     optJSONObject("customPlan")?.let(::targets)
     rows("rules").forEach(::targets)
     rows("lists").forEach(::targets)
@@ -225,6 +226,7 @@ internal fun Doc.checkStructure() {
     activityViews().forEach { checkId(it.id) }
     checkTrustedNetworks()
     checkAutomations()
+    checkOnDemand()
     rows(TRUSTED).forEach { checkId(it.id) }
     rows(AUTOMATIONS).forEach { checkId(it.id) }
     if (has(DEVICES)) require(optJSONArray(DEVICES) != null)
@@ -247,11 +249,14 @@ internal fun Doc.checkStructure() {
     for (profile in profiles) {
         // The native JSON decoder also recognizes case variants.
         require(profile.keys().asSequence().none { key ->
-            key.equals(TRUSTED, true) || key.equals(PROTECTIONS, true) || key.equals(DEVICES, true) || key.equals(RETIRED, true)
+            key.equals(TRUSTED, true) || key.equals(PROTECTIONS, true) || key.equals(DEVICES, true) || key.equals(RETIRED, true) ||
+                key.equals("serverSelection", true) && key != "serverSelection" ||
+                key.equals(ON_DEMAND, true) && key != ON_DEMAND
         })
         checkId(profile.id)
         require(profile.text("hours").validHours())
         profile.checkSharedGroups()
+        profile.checkServerSelection()
         val groups = profile.checkedFolders("ruleFolders")
         val rules = profile.rows("rules")
         require(rules.all { it.ruleGroup.isEmpty() || it.ruleGroup in groups })
@@ -339,6 +344,9 @@ internal fun Doc.remapProfileTargets(
         return result
     }
     return mapTargets(this).change(
+        ON_DEMAND to optJSONObject(ON_DEMAND)?.let { timers ->
+            Doc().apply { for (id in timers.keys()) put(ids[id] ?: id, timers.get(id)) }
+        },
         "lastTails" to optJSONArray("lastTails")?.let { JSONArray(values("lastTails").mapNotNull(enabled::get)) },
         "customPlan" to optJSONObject("customPlan")?.let(::mapTargets),
         "rules" to optJSONArray("rules")?.let { JSONArray(rows("rules").map(::mapTargets)) },

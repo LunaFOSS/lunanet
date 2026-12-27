@@ -107,14 +107,19 @@ internal fun Dashboard(
     val working = phase == Phase.STOPPING || phase == Phase.STARTING || updating
     val live = app.liveProfile(cfg, p)
     val mode = cfg.modeOf(live)
-    val active = cfg.connections.filter { it.id in live.activeIds }
+    val active = remember(cfg, live) {
+        val ids = live.activeIds.toSet()
+        cfg.connections.filter { it.id in ids }
+    }
+    val statuses = remember(links) { links.associateBy { it.text("ID") } }
     val vpn = cfg.connection(live.internet)
-    val primary = links.status(live.internet)
-    val needsLogin = active.firstOrNull { links.status(it.id)?.needsLogin() == true }
+    val primary = statuses[live.internet]
+    val needsLogin = active.firstOrNull { statuses[it.id]?.needsLogin() == true }
     val offline = phase == Phase.ON && env.text("network") == "offline"
     val missingExit = vpn?.isTail == true && primary?.optJSONObject("Tail")?.optBoolean("ExitReady") != true
-    val noReply = links.any { it.text("State") in listOf("Retrying","Unconfirmed","NeedsMachineAuth","Stopped") }
-    val ready = active.all { links.status(it.id)?.isReady() == true }
+    val health = live.linkHealth(links)
+    val noReply = health == LinkHealth.ATTENTION
+    val ready = health == LinkHealth.NORMAL
     val warning = cfg.planWarning(live)
     val title = when {
         phase == Phase.OFF -> "Luna Net is off"
@@ -178,9 +183,14 @@ internal fun Dashboard(
                     Disclosure("Connection status", initiallyOpen = showLinks) {
                         Panel {
                             active.forEach { c ->
-                                val state = links.status(c.id)
+                                val state = statuses[c.id]
                                 val summary = if (state?.needsLogin() == true) "Tap to sign in" else state?.linkState() ?: "Connecting…"
-                                Line(if (c.isVpn) c.displayServer() else c.name, summary,
+                                val role = remember(cfg, live, c) {
+                                    if (mode == NetMode.CUSTOM && active.size > 1)
+                                        cfg.connectionUse(live, c).ifEmpty { "No traffic assigned" }
+                                    else ""
+                                }
+                                Line(if (c.isVpn) c.displayServer() else c.name, joinFields(summary, role),
                                     if (c.isTail) Icons.Outlined.Hub else Icons.Outlined.VpnKey, { edit(c) })
                             }
                         }

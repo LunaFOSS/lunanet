@@ -78,7 +78,7 @@ func (r *router) downloadRoute(id string) (downloadRoute, error) {
 	if r.session == nil || r.session.Err() != nil || r.interrupted() {
 		return downloadRoute{}, errOffline
 	}
-	f := downloadRoute{dnsSession: dnsSession{r, r.session, r.epoch, r.openAt}, id: id}
+	f := downloadRoute{dnsSession: dnsSession{r, r.session, r.epoch, r.opener(socketOrigin{reason: "download"})}, id: id}
 	pr := &r.conf.Profile
 	if id == "direct" && !pr.NoDirect {
 		f.servers = r.conf.Env.Servers
@@ -91,7 +91,7 @@ func (r *router) downloadRoute(id string) (downloadRoute, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	switch {
-	case l.cfg.Kind == "wg" && l.wire != nil:
+	case l.cfg.Kind == "wg" && (l.wire != nil || l.onDemand()):
 		f.servers = l.conf.DNS
 	case l.cfg.Kind == "tail" && l.node != nil && l.node.Status().ExitReady:
 		f.servers = pr.exitResolvers(id)

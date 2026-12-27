@@ -79,8 +79,9 @@ internal class ProtectionAuditTest {
     }
 
     @Test fun fixedDnsStaysIndependentOfADirectDefaultAndCustomResolversKeepTheirRoute() {
-        val pinned = vpn.change("route" to "direct", "dns" to "vpn")
+        val pinned = vpn.change("route" to "direct", "dns" to "vpn").withIdleMinutes("vpn", 10)
         assertTrue(cfg.auditDns(pinned).contains("Zürich"))
+        assertTrue(cfg.auditDns(pinned).contains("On demand"))
         assertFalse(cfg.auditDns(pinned).contains("outside"))
         val custom = pinned.change("resolver" to "192.0.2.1#dns.example")
         val label = cfg.auditDns(custom)
@@ -88,6 +89,8 @@ internal class ProtectionAuditTest {
         assertTrue(label.contains("192.0.2.1"))
         assertTrue(label.contains("TLS"))
         assertTrue(cfg.auditDns(custom.change("dns" to "route")).contains("outside"))
-        assertTrue(cfg.auditDns(custom.toggleLink("vpn", false)).contains("off"))
+        val disabled = cfg.auditDns(custom.toggleLink("vpn", false))
+        assertTrue(disabled.contains("off"))
+        assertFalse(disabled.contains("On demand"))
     }
 }

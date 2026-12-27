@@ -29,6 +29,7 @@ type router struct {
 	lastDevice    atomic.Pointer[deviceState]
 	lastTunnels   atomic.Pointer[tunnelReadings]
 	conf          settings
+	assignments   *serverAssignments
 	links         map[string]*link
 	startingWG    []*link
 	stack         *flow.Stack
@@ -160,6 +161,11 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 	r.renewWithApprovalsLocked(fd < 0 && r.conf.keepTemporary(s))
 	changed := s.Env.Handle != r.conf.Env.Handle
 	r.stats.setPreview(preview)
+	if s.Profile.ServerSelection.Stick == "" {
+		r.assignments = nil
+	} else if fd >= 0 || r.assignments == nil || !s.sameSelection(r.conf) {
+		r.assignments = new(serverAssignments)
+	}
 	r.conf = s
 	r.cache.clear()
 	var retire []*link
@@ -170,6 +176,8 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 		if !l.reusable(active[id], changed) {
 			delete(r.links, id)
 			retire = append(retire, l)
+		} else if l.life != nil {
+			l.updateWire(active[id].cfg.Name, s.Profile.idleFor(id))
 		} else if changed {
 			l.mu.RLock()
 			n := l.node
@@ -210,7 +218,12 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 		l.ctx, l.cancel = context.WithCancel(context.Background())
 		l.since, l.done = time.Now(), make(chan struct{})
 		r.links[id] = l
-		go l.run(s.Dir, r.host, r.claims[id])
+		if l.cfg.Kind == "wg" {
+			l.life = newWireLifecycle(s.Profile.idleFor(id))
+			go l.runWire(startWire)
+		} else {
+			go l.runTail(s.Dir, r.host, r.claims[id])
+		}
 	}
 	r.mu.Unlock()
 	return nil
@@ -223,6 +236,7 @@ func (r *router) stop() []map[string]any {
 	links := r.links
 	r.links = map[string]*link{}
 	r.conf = settings{}
+	r.assignments = nil
 	r.lastDevice.Store(nil)
 	r.lastTunnels.Store(nil)
 	r.claims = nil

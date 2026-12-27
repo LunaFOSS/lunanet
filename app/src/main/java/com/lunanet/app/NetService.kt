@@ -309,8 +309,11 @@ internal class NetService : VpnService() {
 
     private fun connectionStatus(cfg: Doc, profile: Doc, env: Doc, links: List<Doc>): String {
         if (env.text("network") == "offline") return "Offline"
-        if (links.any { !it.isReady() && !it.isConnecting() }) return "A connection needs attention"
-        if (links.any { it.isConnecting() }) return "Connecting…"
+        when (profile.linkHealth(links)) {
+            LinkHealth.ATTENTION -> return "A connection needs attention"
+            LinkHealth.CONNECTING -> return "Connecting…"
+            LinkHealth.NORMAL -> Unit
+        }
         return when (val mode = cfg.modeOf(profile)) {
             NetMode.TAILSCALE -> if (profile.internet == "block") "Tailscale · Other traffic blocked" else "Tailscale connected"
             NetMode.FIREWALL -> "Firewall on · Regular internet"

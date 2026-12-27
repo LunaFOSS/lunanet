@@ -58,6 +58,9 @@ internal fun Doc.hasSelectedServer(p: Doc, route: String): Boolean {
     return connections.any { it.id in ids && it.matchesConnection(route) }
 }
 
+internal fun Doc.routeWithStartup(profile: Doc, id: String): String =
+    if (profile.onDemandMinutes(id) > 0) "${routeName(id)} · On demand" else routeName(id)
+
 internal fun Doc.defaultFailure(p: Doc): String = when (val backup = p.text("fallback")) {
     "", "block" -> "Block affected traffic"
     "direct", "lan" -> when {
@@ -65,7 +68,7 @@ internal fun Doc.defaultFailure(p: Doc): String = when (val backup = p.text("fal
         backup == "direct" -> "Use regular internet without a VPN"
         else -> "Allow local traffic only"
     }
-    else -> if (hasSelectedServer(p, backup)) "Try ${routeName(backup)}" else "Block affected traffic · Backup off"
+    else -> if (hasSelectedServer(p, backup)) "Try ${routeWithStartup(p, backup)}" else "Block affected traffic · Backup off"
 }
 
 internal fun Doc.defaultDescription(p: Doc, includeFailure: Boolean = true): String {
@@ -143,6 +146,8 @@ internal fun Doc.planWarning(p: Doc): String? {
 
 internal fun Doc.linkState(): String = when (text("State")) {
     "Handshake", "Running" -> "Connected"
+    "Sleeping" -> "Waiting for traffic"
+    "StartFailed" -> "Couldn’t start"
     "Starting", "Waiting" -> "Connecting…"
     "NeedsLogin", "NoState" -> "Sign in required"
     "NeedsMachineAuth" -> "Waiting for device approval"
@@ -152,5 +157,24 @@ internal fun Doc.linkState(): String = when (text("State")) {
     else -> if (optJSONObject("Tail")?.text("URL").isNullOrEmpty()) "Check connection" else "Sign in required"
 }
 internal fun Doc.needsLogin() = !optJSONObject("Tail")?.text("URL").isNullOrEmpty()
+internal val Doc.sleeping get() = text("State") == "Sleeping"
 internal fun Doc.isReady() = text("State") == "Handshake" || text("State") == "Running"
 internal fun Doc.isConnecting() = text("State") == "Starting" || text("State") == "Waiting"
+
+internal enum class LinkHealth { NORMAL, CONNECTING, ATTENTION }
+
+// An on-demand VPN can be idle while Luna is fully operational. A status
+// from the previous profile may still be visible while a change takes effect.
+internal fun Doc.linkHealth(links: List<Doc>): LinkHealth {
+    val pending = activeIds.toMutableSet()
+    for (link in links) {
+        val id = link.text("ID")
+        if (id !in pending) continue
+        when {
+            link.isReady() -> pending.remove(id)
+            link.sleeping -> if (id != internet && savedIdleMinutes(id) > 0) pending.remove(id)
+            !link.isConnecting() -> return LinkHealth.ATTENTION
+        }
+    }
+    return if (pending.isEmpty()) LinkHealth.NORMAL else LinkHealth.CONNECTING
+}

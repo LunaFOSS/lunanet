@@ -325,7 +325,7 @@ func (pr *replayPolicy) evaluate(row *replayRow, p packet, f replayFacts) (repla
 		if unresolvedDNS(d, pr.profile, id, m) {
 			return replayDecision{}, "The network’s DNS server list is unknown."
 		}
-		d.Route, magic, dnsDecision, targets = pr.router.protectedDNS(&d, tail)
+		d.Route, magic, dnsDecision, targets = pr.router.protectedDNS(p, &d, tail)
 		d.Fallback = d.dnsBackup(pr.profile)
 		if d.ProtectedBackup != "" && !slices.ContainsFunc(targets, func(t resolver) bool { return t.backupRoute }) {
 			d.Fallback = ""

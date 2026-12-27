@@ -64,6 +64,7 @@ func (r *router) diagnosticRoute(id string) (downloadRoute, error) {
 	if f.epoch != r.epoch || f.ctx.Err() != nil {
 		return downloadRoute{}, errOffline
 	}
+	f.open = r.opener(socketOrigin{reason: "check"})
 	f.servers = r.conf.Profile.diagnosticServers(id, f.servers)
 	return f, nil
 }
@@ -115,7 +116,7 @@ func (r *router) lookupOptions(value string) lookupMenu {
 		}
 		l.mu.RLock()
 		switch {
-		case c.Kind == "wg" && l.wire != nil:
+		case c.Kind == "wg" && (l.wire != nil || l.onDemand()):
 			add(c.ID, c.Name, pr.diagnosticServers(c.ID, l.conf.DNS), false)
 		case c.Kind == "tail" && l.node != nil:
 			status := l.node.Status()

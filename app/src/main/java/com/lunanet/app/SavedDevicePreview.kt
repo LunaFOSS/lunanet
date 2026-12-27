@@ -73,9 +73,10 @@ private fun Doc.pathDecision(): String {
 }
 
 @Composable
-internal fun DeviceTracePaths(cfg: Doc, trace: Doc) {
+internal fun DeviceTracePaths(cfg: Doc, profile: Doc, trace: Doc) {
     for (path in trace.rows("devicePaths")) {
-        Line(joinFields(cfg.deviceRouteLabel(path), path.text("ip")), path.pathDecision())
+        val startup = if (profile.onDemandMinutes(path.text("route")) > 0) "On demand" else ""
+        Line(joinFields(cfg.deviceRouteLabel(path), path.text("ip")), joinFields(path.pathDecision(), startup))
     }
 }
 
@@ -122,7 +123,7 @@ internal fun SavedDevicePreview(
             Caption(joinFields(profile.name, "Route preview · No traffic sent"))
             if (trace != null) {
                 trace.getJSONObject("outcome").text("issue").takeIf { it.isNotEmpty() }?.let { Caption(it) }
-                DeviceTracePaths(cfg, trace)
+                DeviceTracePaths(cfg, profile, trace)
                 if (trace.optBoolean("websiteCheck")) Caption("A visible website name can change this decision.")
             }
             HorizontalDivider()

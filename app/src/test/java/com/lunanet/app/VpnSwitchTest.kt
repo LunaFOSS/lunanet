@@ -39,7 +39,7 @@ internal class VpnSwitchTest {
         app.appliedProfile.value = profile
         app.environment.value = doc("network" to "wifi")
         app.phase.value = Phase.ON
-        app.links.value = listOf(doc("ID" to current.id, "State" to "Handshake", "Latency" to 23),
+        app.links.value = listOf(doc("ID" to current.id, "State" to "Handshake", "Quality" to doc("LatencyMs" to 23)),
             doc("ID" to tail.id, "State" to "Running"))
         ui.waitUntil(5_000) { ui.onAllNodes(switchButton).fetchSemanticsNodes().isNotEmpty() }
     }

@@ -143,7 +143,11 @@ internal fun Doc.applyActions(items: List<Doc>): Doc {
             enabled.add(item.targetId)
             profile = profile.withDefault(item.targetId)
         }
-        "connect" -> enabled.add(item.targetId)
+        "connect" -> {
+            enabled.add(item.targetId)
+            // Keep it connected only while this action applies. The saved profile keeps its timer.
+            profile = profile.withIdleMinutes(item.targetId, 0)
+        }
         "disconnect" -> enabled.remove(item.targetId)
         "enable", "disable" -> toggles[item.targetId] = item.operation == "enable"
     }

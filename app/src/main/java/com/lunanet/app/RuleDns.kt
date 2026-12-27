@@ -62,7 +62,7 @@ internal fun Doc.lookupExplanation(p: Doc): String {
             val target = if (provider.isBlank() || provider == server.name) "its own DNS server" else "$provider’s DNS server"
             "${usual}lookups go through ${server.name} to $target.".replaceFirstChar { it.uppercase() }
         }
-        path.startsWith("provider:") || path.startsWith("group:") -> "Each VPN uses the DNS in its file."
+        path.isServerPool -> "Each VPN uses the DNS in its file."
         else -> "Connection missing. Choose another."
     }
 }
@@ -89,7 +89,7 @@ private fun DnsHelp() {
 @Composable
 internal fun DnsSettings(app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit) {
     var draft by remember(p.id) { mutableStateOf(p) }
-    var add by remember(p.id) { mutableStateOf(emptySet<String>()) }
+    var add by remember(p.id) { mutableStateOf(emptyMap<String, Int>()) }
     val dns = draft.text("dns", "route")
     val fallback = draft.text("dnsFallback")
     val resolver = draft.text("resolver")
@@ -112,7 +112,7 @@ internal fun DnsSettings(app: NetApplication, cfg: Doc, p: Doc, close: () -> Uni
                 }
                 Spacer(Modifier.height(6.dp))
             }
-            if (path.startsWith("provider:") || path.startsWith("group:")) RouteAdvice(cfg, draft, path, dns = true)
+            if (path.isServerPool) RouteAdvice(cfg, draft, path, dns = true)
             InactiveConnections(cfg, p, listOf(path), add) { add = it }
         }, second = {
             val summary = buildList {

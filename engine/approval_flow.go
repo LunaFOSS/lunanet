@@ -14,7 +14,7 @@ import (
 func (r *router) promptRoute(ev *event, requested string) connection {
 	selected := requested
 	if ev.p.Query {
-		if _, _, _, targets := r.protectedDNS(&ev.d, ev.d.automatic); len(targets) != 0 {
+		if _, _, _, targets := r.protectedDNS(ev.p, &ev.d, ev.d.automatic); len(targets) != 0 {
 			selected = targets[0].c.ID
 		}
 	} else if routes := r.attempts(ev.p, ev.d); len(routes) != 0 {

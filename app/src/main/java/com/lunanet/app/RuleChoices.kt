@@ -113,14 +113,15 @@ internal fun RouteAdvice(cfg: Doc, p: Doc, route: String, dns: Boolean = false) 
         route == "direct" -> Caption(if (dns) "Your network may see the names you look up."
             else "Your network may see which sites you visit.")
         route == "lan" -> Caption("Local traffic goes outside the VPN.")
-        route.startsWith("provider:") || route.startsWith("group:") -> {
+        route.isServerPool -> {
             val enabled = p.activeIds.toSet()
             val count = cfg.connections.count { it.id in enabled && it.matchesConnection(route) }
             if (count == 0) RuleWarning("Select a server in this group under Network.")
-            else Caption(if (count == 1) "1 server selected" else "$count servers · Responsive servers first")
+            else Caption(if (count == 1) "Automatic · 1 server selected" else "Automatic · $count servers · ${p.serverSelection.summary}")
         }
         else -> {
             val c = cfg.connection(route) ?: return
+            if (p.onDemandMinutes(route) > 0) Caption("${c.name} connects on demand.")
             if (c.isTail) {
                 if (dns) Caption("MagicDNS covers Tailscale devices. Public sites need custom DNS and an exit node.")
                 else if (c.text("exit").isBlank()) Caption("Private devices and shared networks only. Internet access needs an exit node.")
@@ -130,15 +131,40 @@ internal fun RouteAdvice(cfg: Doc, p: Doc, route: String, dns: Boolean = false) 
 }
 
 @Composable
-internal fun InactiveConnections(cfg: Doc, p: Doc, routes: List<String>, add: Set<String>, update: (Set<String>) -> Unit) {
-    cfg.connections.filter { it.id in routes && it.id !in p.activeIds }.forEach { c ->
-        Toggle("Connect ${c.name} with this profile", if (c.id in add) "" else "Currently off",
-            c.id in add) { update(if (it) add + c.id else add - c.id) }
+internal fun InactiveConnections(
+    cfg: Doc, p: Doc, routes: List<String>, add: Map<String, Int>, update: (Map<String, Int>) -> Unit,
+) {
+    val enabled = p.activeIds
+    for (c in cfg.connections) {
+        if (c.id !in routes || c.id in enabled) continue
+        key(c.id) {
+            if (c.isVpn && c.id != p.internet) {
+                val minutes = p.savedIdleMinutes(c.id).takeIf { it > 0 } ?: DEFAULT_IDLE_MINUTES
+                Pick("Connect ${c.name}", add[c.id]?.toString().orEmpty(), mapOf(
+                    "" to "Keep off",
+                    "0" to "Always connected",
+                    minutes.toString() to "On demand · Disconnect after ${timeoutLabel(minutes * 60)} idle",
+                ), hint = "Applies to this VPN throughout the profile. Change the idle time in Network → When to connect.") {
+                    update(if (it.isEmpty()) add - c.id else add + (c.id to it.toInt()))
+                }
+            } else {
+                Toggle("Connect ${c.name} with this profile", if (c.id in add) "" else "Currently off",
+                    c.id in add) { update(if (it) add + (c.id to 0) else add - c.id) }
+            }
+        }
     }
 }
 
-internal fun Doc.connectChosen(requested: Set<String>, targets: List<String>) =
-    requested.filter { it in targets }.fold(this) { current, id -> current.toggleLink(id, true) }
+// Ignore choices for routes the user subsequently removed from the draft.
+internal fun Doc.connectChosen(requested: Map<String, Int>, targets: List<String>): Doc {
+    var result = this
+    for ((id, minutes) in requested) {
+        if (id !in targets) continue
+        result = result.toggleLink(id, true)
+        if (id != internet) result = result.withIdleMinutes(id, minutes)
+    }
+    return result
+}
 
 @Composable
 internal fun ResolverFields(value: String, edit: (String) -> Unit) {

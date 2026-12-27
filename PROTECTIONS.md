@@ -23,9 +23,25 @@ In **Activity**, open a blocked record to see whether Luna Net was starting, res
 Suppose WireGuard handles public sites and Tailscale handles your home server. If WireGuard goes down and you chose **Block until available**, public connections using that tunnel fail. The home server can still work over Tailscale. An established session never moves silently to another connection.
 
 - **Backups apply to the selected route.** Check the profile’s **If it fails** setting and each route rule’s **If that fails** setting. A provider or folder can try other selected WireGuard servers in that group. A tunnel must support the destination’s IP version and include it in its allowed routes.
-- **A direct backup permits real traffic outside the tunnel.** For UDP, Luna Net can prefer a backup when WireGuard has no recent handshake with the relevant peer. An unanswered UDP packet is never replayed on another route.
+- **A direct backup permits real traffic outside the tunnel.** For UDP, Luna Net can prefer a backup when an always-connected WireGuard server has no recent handshake with the relevant peer. An unanswered UDP packet is never replayed on another route.
 - **Block traffic outside the VPN** overrides direct and local routes, including direct backups and direct DNS. It still permits private addresses reached inside a tunnel. A rule whose primary route is direct gets blocked outright, even if it has a Tailscale backup.
 - **Block unidentified apps** rejects requests when Android can’t identify the sender. This can also interrupt system DNS lookups.
+
+### On-demand WireGuard
+
+A [sleeping VPN](GUIDE.md#when-to-connect-a-vpn) reserves its address ranges for conflict checks. Viewing status, testing a rule or replaying history leaves it asleep. An authorized connection, DNS lookup, backup attempt, manual tool request or configured download using that server can start it. Tailscale clients stay available for private names, routes and device discovery.
+
+- Startup shares the request’s existing time limit. Simultaneous requests share one startup. Starting WireGuard can resolve the configured endpoint through Android and send WireGuard keepalives. A start in the session history records client setup. **Connected** requires a recent handshake.
+- TCP waits for the upstream connection. Before an app datagram or UDP DNS request goes through an on-demand VPN, Luna waits for a recent handshake with the appropriate peer. If setup or the attempt fails, the existing route and DNS policies control any retry. A sleeping primary alone never authorizes a direct fallback.
+- The idle timer counts from the last socket closing, including connections used for DNS and downloads. WireGuard’s own keepalives do not reset it. Choosing **Off**, removing a route or changing networks can still interrupt existing connections. A VPN status condition that requires a confirmed connection cannot itself wake a sleeping VPN.
+
+### Automatic WireGuard choices
+
+[Server selection](GUIDE.md#wireguard-server-selection) ranks only enabled WireGuard servers within the chosen provider or folder. It cannot enable another tunnel, bypass a protection or add a direct fallback. A second attempt within that group still uses the same route. DNS follows its own route and backup settings. It can share an assignment with app traffic when both use the same group and Luna can match the same app or destination.
+
+Luna uses recent peer handshakes and five minutes of traffic measurements without sending probes. The measurements reflect the destinations and loads each server actually handled. After two consecutive TCP failures Luna favors alternatives. A canceled connection, a refusal by the destination or an address outside a tunnel’s allowed routes does not count toward those failures. For UDP an always-connected server needs a recent handshake with the appropriate peer to keep its assignment ahead of confirmed alternatives. An eligible on-demand server can wake to honor an existing assignment. Without an assignment, Luna prefers a healthy running server. If recent connections repeatedly failed, it can start another eligible VPN instead.
+
+Assignments are temporary preferences. The index holds up to 4,096 entries in memory, dropping the oldest first. Stopping Luna, changing profiles, changing server preferences or switching underlying networks clears it. Concurrent requests can start before the first one succeeds. A name discovered later in Activity cannot change an earlier choice. When you save Activity, each affected record can include the reason and performance figures at the time of selection. Backups and configuration snapshots save the preferences only.
 
 ## Firewall rules
 

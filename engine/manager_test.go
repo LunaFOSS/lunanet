@@ -550,3 +550,11 @@ func TestStopShutsDownIndependentAccountsConcurrently(t *testing.T) {
 		t.Fatal("stop did not finish")
 	}
 }
+
+func (r *router) openAt(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
+	return r.openSocket(ctx, epoch, id, proto, dst, nil, socketOrigin{})
+}
+
+func (l *link) dial(ctx context.Context, proto, addr string) (net.Conn, error) {
+	return l.dialFor(ctx, proto, netip.MustParseAddrPort(addr), socketOrigin{})
+}

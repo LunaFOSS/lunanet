@@ -199,7 +199,9 @@ func (r *router) poll() map[string]any {
 	r.mu.RLock()
 	changed := false
 	device := r.conf.Profile.usesDevice
-	minute := time.Now().Unix() / 60
+	now := time.Now()
+	r.assignments.expire(now)
+	minute := now.Unix() / 60
 	recheck := r.conf.Profile.usesSchedule && r.lastMinute.Swap(minute) != minute
 	tunnelsChanged := false
 	var hs []health
@@ -302,6 +304,9 @@ func (r *router) trace(s settings, p packet, scenario failureScenario, links ...
 	if scenario.Network != "" || p.Network != s.Env.Network || p.SSID != s.Env.SSID {
 		sim.conf.Env.LANRoutes = nil
 		sim.conf.Env.Servers = []string{unknownResolver}
+		modeled = true
+	} else if s.sameSelection(r.conf) {
+		sim.assignments = r.assignments
 	}
 	sim.conf.Env.Network, sim.conf.Env.SSID, sim.conf.Env.Trusted = p.Network, p.SSID, p.Trusted
 	now := time.Now()
@@ -352,7 +357,7 @@ func (sim *router) tracePacket(p packet, now time.Time, scenario failureScenario
 	if p.Query {
 		id, m := sim.dnsRoute(d, tail)
 		missing = slices.Contains(sim.conf.Env.Servers, unknownResolver) && unresolvedDNS(d, &sim.conf.Profile, id, m)
-		dnsID, magic, _, targets = sim.protectedDNS(&d, tail)
+		dnsID, magic, _, targets = sim.protectedDNS(p, &d, tail)
 		access = d
 		access.Route = dnsID
 	}
@@ -374,6 +379,9 @@ func (sim *router) tracePacket(p packet, now time.Time, scenario failureScenario
 		outcome = scenario.connectionOutcome(sim, p, d, !modeled)
 	}
 	outcome.check(scenario.Expected, interactive)
+	if outcome.choice != nil {
+		result["serverChoice"] = outcome.choice
+	}
 	result["outcome"], result["decision"], result["available"], result["interactive"] = outcome, d, outcome.Candidates, interactive
 	if d.deniedRoute != "" {
 		result["deniedRoute"] = d.deniedRoute

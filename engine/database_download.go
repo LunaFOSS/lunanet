@@ -68,6 +68,7 @@ func (r *router) downloadDatabase(id, kind, token, installed string, epoch uint6
 	if err != nil || f.epoch != epoch || len(f.servers) == 0 {
 		return nil, errDatabaseRoute
 	}
+	f.open = r.opener(socketOrigin{reason: "download"})
 	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Minute)
 	defer cancel()
 	if _, exists := databaseTransfers.LoadOrStore(token, cancel); exists {

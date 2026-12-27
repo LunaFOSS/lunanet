@@ -20,6 +20,7 @@ internal fun featureLinks(cfg: Doc, profile: Doc, edit: (Doc) -> Unit, switchVpn
     if (profile.internet != "block") {
         network(NetworkSetting.BACKUP, "If the default connection fails", "backup failover fallback vpn")
     }
+    network(NetworkSetting.SELECTION, "Server selection", "fixed automatic wireguard vpn provider group folder performance latency speed reliability stable sticky assignment")
     network(NetworkSetting.DNS, "Website lookups (DNS)", "resolver server fallback encrypted tls custom")
     network(NetworkSetting.DEVICES, "Saved devices", "tailscale private home lan local ip service virtual address hostname paths")
     network(NetworkSetting.PROTECTION, "Extra protection", "block traffic outside vpn unknown unidentified apps")

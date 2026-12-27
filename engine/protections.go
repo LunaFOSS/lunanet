@@ -201,7 +201,7 @@ func (r *router) protectRoutes(d *decision) {
 	}
 }
 
-func (r *router) protectedDNS(d *decision, private string) (string, bool, string, []resolver) {
+func (r *router) protectedDNS(p packet, d *decision, private string) (string, bool, string, []resolver) {
 	id, magic, source := r.dnsChoice(*d, private)
 	// A local answer never opens a socket. Block protections were applied
 	// to the question above, and route constraints apply to the next flow.
@@ -217,7 +217,7 @@ func (r *router) protectedDNS(d *decision, private string) (string, bool, string
 	}
 	targets := r.dnsTargets(id, *d)
 	if len(d.limits) == 0 {
-		return id, false, source, targets
+		return id, false, source, r.rankResolvers(p, id, d.dnsBackup(&r.conf.Profile), targets)
 	}
 	if g := r.routeRestriction(d, d.dnsBackup(&r.conf.Profile)); g.name != "" {
 		d.ProtectedBackup = g.name
@@ -248,7 +248,7 @@ func (r *router) protectedDNS(d *decision, private string) (string, bool, string
 		d.deny(refused, refusedRoute)
 		return "block", false, "protection", nil
 	}
-	return id, false, source, allowed
+	return id, false, source, r.rankResolvers(p, id, d.dnsBackup(&r.conf.Profile), allowed)
 }
 
 func (pr *profile) allowsTool(p packet, id, server string) bool {

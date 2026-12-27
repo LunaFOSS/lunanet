@@ -51,9 +51,11 @@ class RuleEditorTest {
     @Test fun onlyRequestedAndStillSelectedConnectionsAreActivated() {
         val p = initial().profiles.single().toggleLink("current", true)
         val targets = listOf("selected", "backup")
-        assertEquals(listOf("current"), p.connectChosen(emptySet(), targets).activeIds)
-        val updated = p.connectChosen(setOf("earlier", "selected"), targets)
+        assertEquals(listOf("current"), p.connectChosen(emptyMap(), targets).activeIds)
+        val updated = p.connectChosen(mapOf("earlier" to 5, "selected" to 12), targets)
         assertEquals(listOf("current", "selected"), updated.activeIds)
+        assertEquals(12, updated.onDemandMinutes("selected"))
+        assertEquals(0, updated.savedIdleMinutes("earlier"))
         assertEquals("block", updated.internet)
     }
 

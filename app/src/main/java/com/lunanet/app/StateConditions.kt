@@ -75,8 +75,11 @@ internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, S
             val vpn = cfg.connection(id)
             if (vpn == null) RuleWarning("This VPN is missing. Choose another VPN or clear this condition.")
             else {
-                Caption(if (vpn.isTail) "Confirmed when Tailscale reports it’s running and the phone is online."
-                    else "Confirmed when the phone is online and WireGuard has had a handshake in the last 3 minutes. An idle VPN can be unconfirmed.")
+                Caption(when {
+                    vpn.isTail -> "Confirmed when Tailscale reports it’s running and the phone is online."
+                    profile.onDemandMinutes(id) > 0 -> "Confirmed while online with a WireGuard handshake in the last 3 minutes. Waiting for traffic counts as unconfirmed. Checking status won’t start this VPN."
+                    else -> "Confirmed when the phone is online and WireGuard has had a handshake in the last 3 minutes. An idle VPN can be unconfirmed."
+                })
                 if (id !in profile.activeIds) Caption("This VPN is off in ${profile.name}.")
             }
         }

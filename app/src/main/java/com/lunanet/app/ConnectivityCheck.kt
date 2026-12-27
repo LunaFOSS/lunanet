@@ -59,7 +59,7 @@ internal fun CheckConnectivity(
             return@Sheet
         }
         if (id.isBlank() || id !in routes) {
-            Caption("Choose an active VPN or regular internet.")
+            Caption("Choose a VPN or regular internet.")
             return@Sheet
         }
         val current = key(profile, network, id) {
@@ -81,6 +81,7 @@ internal fun CheckConnectivity(
             current.epoch == 0L -> RuleWarning(if (cfg.connection(id)?.isTail == true)
                 "Connect to a Tailscale exit node to check this route." else "This connection is unavailable.")
             else -> key(id, current) {
+                if (profile.onDemandMinutes(id) > 0) Caption("Running checks starts this VPN if needed.")
                 CheckForm(id, url, current, routes, reports, request, active) { result ->
                     reports = reports.filterValues { it.plan.epoch == current.epoch } + (id to result)
                 }

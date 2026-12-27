@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -192,13 +193,20 @@ internal fun SearchField(title: String, query: String, edit: (String) -> Unit) {
 }
 
 @Composable
+internal fun NumberField(label: String, text: String, set: (String) -> Unit) {
+    OutlinedTextField(text, { if (it.length <= 19 && it.all { c -> c in '0'..'9' }) set(it) },
+        label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+}
+
+@Composable
 internal fun Field(title: String, value: String, lines: Int = 1, secret: Boolean = false, placeholder: String? = null,
     trailingIcon: @Composable (() -> Unit)? = null, edit: (String) -> Unit) {
     OutlinedTextField(value, edit, Modifier.fillMaxWidth(), label = { Text(title) }, maxLines = lines,
         trailingIcon = trailingIcon,
         placeholder = if (placeholder == null) null else ({ Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) }),
         singleLine = lines == 1, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (secret)
-            androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text),
+            KeyboardType.Password else KeyboardType.Text),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None)
 }
 
@@ -238,14 +246,22 @@ internal fun Pick(title: String, selected: String, options: Map<String, String>,
     Line(title, placeholder ?: options[selected] ?: "Unavailable", onClick = { show = true }) {
         Icon(Icons.Outlined.ExpandMore, title)
     }
-    if (!show) return
+    if (show) PickOptions(title, selected.takeIf { placeholder == null }, options, hint, searchable,
+        close = { show = false }, choose = choose)
+}
+
+@Composable
+internal fun PickOptions(
+    title: String, selected: String?, options: Map<String, String>, hint: String = "",
+    searchable: Boolean = options.size > 8, close: () -> Unit, choose: (String) -> Unit,
+) {
     val option: @Composable (Map.Entry<String, String>) -> Unit = { (id, name) ->
-        Line(name, onClick = { show = false; choose(id) }) {
-            RadioButton(placeholder == null && selected == id, onClick = null)
+        Line(name, onClick = { close(); choose(id) }) {
+            RadioButton(selected == id, onClick = null)
         }
     }
     if (searchable) {
-        SheetFrame(title, { show = false }) {
+        SheetFrame(title, close) {
             var query by remember { mutableStateOf("") }
             val matches = remember(query, options) { options.entries.filter { it.value.contains(query.trim(), true) } }
             Column(Modifier.padding(horizontal = 18.dp)) {
@@ -259,8 +275,8 @@ internal fun Pick(title: String, selected: String, options: Map<String, String>,
         }
         return
     }
-    DialogBack { show = false }
-    Dialog(onDismissRequest = { show = false },
+    DialogBack(close)
+    Dialog(onDismissRequest = close,
         properties = DialogProperties(securePolicy = LocalScreenshotPolicy.current)) {
         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {

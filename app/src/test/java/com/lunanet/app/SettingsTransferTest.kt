@@ -52,6 +52,28 @@ internal class SettingsTransferTest {
         assertThrows(IllegalArgumentException::class.java) { initial().restore(backup) }
     }
 
+    @Test fun restoringAPreferenceOnlyChangePreservesItsScopeAndMakesItVisibleInHistory() {
+        val base = initial()
+        val selection = ServerSelection("reliability", "destination", 42)
+        val source = base.withProfile(selection.applyTo(base.profiles.single()))
+        val restored = base.restore(TransferCatalog(source).exportSettings(password))
+        assertEquals(selection, restored.profiles.single().serverSelection)
+        val edit = snapshotDifferences(base.snapshotNetwork(), restored.snapshotNetwork()).single()
+        assertEquals(RestoreTarget(RestoreKind.PROFILE, base.profiles.single().id), edit.target)
+        val field = edit.fields.single()
+        assertTrue(field.after.contains("Per destination") && field.after.contains("42 min"))
+        assertEquals(ServerSelection().summary, field.before)
+    }
+
+    @Test fun restoredServerChoicesCannotHideInvalidOrAmbiguousPreferences() {
+        val base = initial()
+        val profile = base.profiles.single()
+        for (invalid in listOf(doc("stick" to "unknown"), doc("Strategy" to "latency"), doc("minutes" to 4_294_967_326L))) {
+            val cfg = base.withProfile(profile.change("serverSelection" to invalid))
+            assertThrows(IllegalArgumentException::class.java) { cfg.checkStructure() }
+        }
+    }
+
     @Test fun anActiveRuleMustHaveAVisiblePlaceInItsProfile() {
         val source = initial()
         val rule = newRule().withRuleGroup("Unknown").change("ips" to "192.0.2.1")

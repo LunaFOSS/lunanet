@@ -118,7 +118,7 @@ type dnsSession struct {
 	r     *router
 	ctx   context.Context
 	epoch uint64
-	open  func(context.Context, uint64, string, string, netip.AddrPort) (net.Conn, error)
+	open  socketOpener
 }
 
 type pendingDNSConn struct {
@@ -131,7 +131,7 @@ func (c pendingDNSConn) IdleTimeout() time.Duration { return c.wait }
 // The router lock ties a DNS socket to the policy in effect when it was opened.
 func (r *router) dnsSocket(p packet, src uint16, journal *packetJournal) net.Conn {
 	ctx, epoch := r.sessionLocked()
-	s := dnsSession{r, ctx, epoch, r.openAt}
+	s := dnsSession{r: r, ctx: ctx, epoch: epoch}
 	a, b := net.Pipe()
 	go func() {
 		defer b.Close()
@@ -205,6 +205,7 @@ func (s dnsSession) exchange(ctx context.Context, id, proto, server string, quer
 }
 
 type resolver struct {
+	choice      *serverChoice
 	c           connection
 	server      string
 	fallback    bool
@@ -263,7 +264,11 @@ func (r *router) dnsTargets(id string, d decision) []resolver {
 		if route == "" || route == "block" {
 			continue
 		}
-		for _, target := range r.candidates(route) {
+		for _, candidate := range r.candidates(route) {
+			target := candidate.ID
+			if !pooled(route) {
+				candidate = r.metadata(target)
+			}
 			var servers []string
 			switch {
 			case i == 0 && d.Resolver != "":
@@ -276,8 +281,14 @@ func (r *router) dnsTargets(id string, d decision) []resolver {
 				}
 			}
 			for _, server := range servers {
+				if l := r.links[target]; l != nil && l.life != nil && !pooled(route) {
+					raw, _, _ := strings.Cut(server, "#")
+					if ip, err := netip.ParseAddr(raw); err != nil || !l.covers(ip) {
+						continue
+					}
+				}
 				targets = append(targets, resolver{
-					c: r.metadata(target), server: server,
+					c: candidate, server: server,
 					fallback: i != 0 || len(targets) > 0, backupRoute: i != 0,
 				})
 			}
@@ -379,7 +390,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	p.Domain = hostname(q.Questions[0].Name.String())
 	at := time.Now()
 	d, private, _ := r.routeDecision(p, at, newFlow)
-	id, magic, source, targets := r.protectedDNS(&d, private)
+	id, magic, source, targets := r.protectedDNS(p, &d, private)
 	// A map can change without replacing the router session. Reapply rules
 	// only if this name's automatic match changed, preserving named choices.
 	// Call under r.mu after checking the session.
@@ -422,6 +433,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 		ev.reason += " · DNS rule " + d.DNSRule
 	}
 	var response []byte
+	var winner resolver
 	status := "failed"
 	if id != "block" && !r.approveLocked(s.ctx, ev, id, association{}, nil) {
 		id, magic = "block", false
@@ -447,6 +459,13 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	reply := dnsReply{result: "OTHER_ERROR"}
 	changed := false
 	if len(targets) > 0 {
+		if s.open == nil {
+			reason := "dns"
+			if app := p.attributedApp(); app != "" {
+				reason += ":" + app
+			}
+			s.open = r.opener(socketOrigin{reason, ev})
+		}
 		var allowed func() bool
 		if checkMaps || checkState || ev.details["interactive"] != nil {
 			allowed = func() bool {
@@ -502,7 +521,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 			// matching responses, including SERVFAIL, unchanged. Reject
 			// mismatched replies locally without querying a second server.
 			if validReply(q, b) {
-				response = b
+				response, winner = b, t
 			}
 			break
 		}
@@ -526,6 +545,9 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	if response != nil && status != "blocked" {
 		status = "closed"
 		reply.inspect(ev, response, q.Questions[0], &r.cache)
+		if reply.code == "NOERROR" && reply.result != "TRUNCATED" && reply.result != "UNKNOWN" {
+			r.assignments.record(p, winner.c.ID, winner.choice, time.Now())
+		}
 	} else if response == nil {
 		reply.code = "SERVFAIL"
 		response = answer(q, nil, dnsmessage.RCodeServerFailure)

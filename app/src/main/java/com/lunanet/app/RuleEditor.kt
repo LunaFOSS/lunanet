@@ -252,7 +252,7 @@ internal fun RuleEditorPage(
     var allTraffic by retain(initial) { mutableStateOf(existing && !initial.hasRuleScope()) }
     var chooseApp by retain { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
-    var add by retain { mutableStateOf(emptySet<String>()) }
+    var add by retain { mutableStateOf(emptyMap<String, Int>()) }
     val targets = listOf(action, backup, draft.text("dns"))
     val groupId = draft.text("destinationGroup")
     val problem = draft.sharedReferenceProblem(p, cfg) ?: draft.stateConditionProblem() ?: draft.ruleProblem(allTraffic)

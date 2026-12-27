@@ -17,6 +17,23 @@ class PlanTest {
     private val other = server.change("id" to "b", "provider" to "B")
     private val tail = doc("id" to "t", "kind" to "tail")
 
+    @Test fun sleepingBackupIsHealthyButDoesNotCountAsAConnectedDefault() {
+        val profile = p.toggleLink(server.id, true).withDefault(server.id)
+            .toggleLink(other.id, true).withIdleMinutes(other.id, 15)
+        val primary = doc("ID" to server.id, "State" to "Handshake")
+        val standby = doc("ID" to other.id, "State" to "Sleeping")
+        val links = listOf(primary, standby)
+        assertEquals(LinkHealth.NORMAL, profile.linkHealth(links))
+        assertFalse(standby.isReady())
+        assertEquals(LinkHealth.CONNECTING, profile.linkHealth(listOf(standby)))
+        // A profile switch can arrive before the next native status update.
+        assertEquals(LinkHealth.CONNECTING, profile.withDefault(other.id).linkHealth(links))
+        val failed = standby.change("State" to "StartFailed")
+        assertEquals(LinkHealth.ATTENTION, profile.linkHealth(listOf(primary, failed)))
+        assertEquals(LinkHealth.ATTENTION, profile.linkHealth(listOf(primary.change("State" to "Unconfirmed"), standby)))
+        assertEquals(LinkHealth.NORMAL, profile.toggleLink(other.id, false).linkHealth(listOf(primary, failed)))
+    }
+
     @Test fun firstStandardFilePreparesProviderRoutingAndDns() {
         val next = cfg.afterImport(p, listOf(server), true)
         val profile = next.profiles.single()

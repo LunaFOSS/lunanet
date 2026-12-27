@@ -101,6 +101,7 @@ internal fun Doc.auditDns(p: Doc): String {
             dns != "route" && resolver.isEmpty() && server?.isVpn == true && server.hasProviderDns() -> "VPN DNS via ${server.name}"
             else -> ruleDnsDescription(p)
         })
+        if (p.onDemandMinutes(path) > 0) add("On demand")
         if (resolver.isNotEmpty() && path != "block") {
             val ip = resolver.substringBefore('#')
             add(if ('#' in resolver) "$ip over TLS" else ip)
@@ -118,5 +119,5 @@ internal fun Doc.auditDnsBackup(p: Doc): String = when (val backup = p.text("dns
         backup == "lan" -> "Local DNS only"
         else -> "Network DNS outside the VPN"
     }
-    else -> if (hasSelectedServer(p, backup)) routeName(backup) else "${routeName(backup)} is off"
+    else -> if (hasSelectedServer(p, backup)) routeWithStartup(p, backup) else "${routeName(backup)} is off"
 }

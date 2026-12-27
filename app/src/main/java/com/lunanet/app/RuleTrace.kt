@@ -255,6 +255,10 @@ private fun TraceResult(
     }
     val expectation = if (scenario.checksOutcome) outcome.text("expectation").expectationLabel() else ""
     @Composable fun Details() {
+        val idleMinutes = profile.onDemandMinutes(selected)
+        if (issue.isEmpty() && idleMinutes > 0) {
+            Line("VPN startup", "On demand · Disconnect after ${timeoutLabel(idleMinutes * 60)} idle")
+        }
         res.recordedDevice()?.let { device ->
             Line("Saved device", joinFields(device.name, device.service))
             if (dnsTest || route == "block") Line("Virtual IP", device.virtual)
@@ -262,10 +266,10 @@ private fun TraceResult(
                 Line("Virtual IP → Device IP", "${device.virtual} → ${device.ip}")
                 Line("Device path", cfg.routeName(res.text("deviceRoute")))
                 if (res.text("devicePathReason").isNotEmpty()) Line("Path selection", res.text("devicePathReason"))
-                if (attempts.size > 1) Line("If unavailable", attempts.drop(1).joinToString(" → ") { cfg.routeName(it) })
+                if (attempts.size > 1) Line("If unavailable", attempts.drop(1).joinToString(" → ") { cfg.routeWithStartup(profile, it) })
             }
             if (!dnsTest && res.rows("devicePaths").isNotEmpty()) Disclosure("Access paths") {
-                DeviceTracePaths(cfg, res)
+                DeviceTracePaths(cfg, profile, res)
             }
         }
         if (scenario.checksOutcome) {
@@ -306,6 +310,7 @@ private fun TraceResult(
             Caption(if (scenario.network == "offline") "No network available."
                 else if (dnsTest) "No eligible DNS server would reply." else "No eligible path remains.")
         }
+        res.optJSONObject("serverChoice")?.let { ServerChoiceDetails(it) }
         Disclosure("Decision details", res.ruleMatchSummary()) {
             if (!local) Line(if (dnsTest) "Requested DNS route" else "Requested connection", cfg.routeName(requested))
             res.stateDetails(cfg).forEach { (label, value) -> Line(label, value) }
@@ -319,7 +324,7 @@ private fun TraceResult(
             if (d.optBoolean("Bypass")) Line("Filter lists", "Skipped by rule")
             if (d.text("List").isNotBlank()) Line("Filter list", d.text("List"))
             if (d.text("DNSRule").isNotBlank()) Line("DNS rule", d.text("DNSRule"))
-            if (!dnsTest) Line("Connections to try", attempts.joinToString(" → ") { cfg.routeName(it) }.ifEmpty { "None" })
+            if (!dnsTest) Line("Connections to try", attempts.joinToString(" → ") { cfg.routeWithStartup(profile, it) }.ifEmpty { "None" })
         }
     }
     if (address.isEmpty()) Panel {

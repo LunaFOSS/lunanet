@@ -303,3 +303,13 @@ func (e *event) noteTailnet(c *tailClaims) {
 		e.details["peer"] = eventLabel(name)
 	}
 }
+
+func (e *event) noteWake(name string) {
+	// DNS polls can read the pending lookup during startup.
+	e.book.mu.Lock()
+	defer e.book.mu.Unlock()
+	if previous, ok := e.details["onDemandStart"].(string); ok {
+		name = previous + " · " + name
+	}
+	e.details["onDemandStart"] = eventLabel(name)
+}

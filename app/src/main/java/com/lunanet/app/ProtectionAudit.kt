@@ -147,15 +147,16 @@ private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: Protection
             }
         }
         if (result.subscriptions.isNotEmpty()) {
+            val live = app.liveProfile(cfg, p)
             Section("Automatic list updates")
             Panel {
                 for (list in result.subscriptions) {
                     val route = list.text("via")
                     val detail = when {
-                        route == "direct" && p.optBoolean("noDirect") -> "Downloads outside the VPN blocked"
+                        route == "direct" && live.optBoolean("noDirect") -> "Downloads outside the VPN blocked"
                         route == "direct" -> "Outside the VPN"
-                        route !in p.activeIds -> "Connection off"
-                        else -> cfg.routeName(route)
+                        route !in live.activeIds -> "Connection off"
+                        else -> cfg.routeWithStartup(live, route)
                     }
                     NetworkRow(list.name, detail) { subscription = list }
                 }

@@ -17,7 +17,7 @@ private fun download(id: String, url: String): String =
     Native.request("fetch", doc("id" to id, "url" to url)).getString("text")
 
 private fun InvalidSettings.explain() = when (message) {
-    "Connection unavailable" -> "Check that the selected connection is online."
+    "Connection unavailable" -> "Check that the selected connection is available in this profile."
     "Invalid filter list" -> "Use a text file of website names or IP addresses."
     "Public HTTPS address required" -> "Use a public web address starting with https://."
     else -> "Couldn’t download. Check the connection and use a direct link to the text file."
@@ -28,6 +28,8 @@ private fun DownloadAdvice(cfg: Doc, p: Doc, url: String, id: String, routes: Ma
     if (!running) Caption("Start Luna Net first.")
     if (url.isNotEmpty() && !url.startsWith("https://")) RuleWarning("The address must start with https://.")
     val server = cfg.connection(id)
+    if (running && p.onDemandMinutes(id) > 0)
+        Caption("Downloads and automatic updates start this VPN if needed.")
     when {
         id !in routes -> RuleWarning("Connection unavailable. Enable it or choose another.")
         id == "direct" -> RuleWarning("Uses network DNS and exposes your regular IP to the site.")

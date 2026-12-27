@@ -10,11 +10,20 @@ import (
 	"lunanet/flow"
 )
 
-func (r *router) openAt(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
-	return r.openSocket(ctx, epoch, id, proto, dst, nil)
+type socketOrigin struct {
+	reason string
+	event  *event
 }
 
-func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort, device *savedDevice) (net.Conn, error) {
+type socketOpener func(context.Context, uint64, string, string, netip.AddrPort) (net.Conn, error)
+
+func (r *router) opener(origin socketOrigin) socketOpener {
+	return func(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort) (net.Conn, error) {
+		return r.openSocket(ctx, epoch, id, proto, dst, nil, origin)
+	}
+}
+
+func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string, dst netip.AddrPort, device *savedDevice, origin socketOrigin) (net.Conn, error) {
 	r.mu.RLock()
 	session, version := r.sessionLocked()
 	l := r.links[id]
@@ -33,7 +42,7 @@ func (r *router) openSocket(ctx context.Context, epoch uint64, id, proto string,
 	defer cancel()
 	defer context.AfterFunc(session, cancel)()
 	if l != nil {
-		return l.dial(wait, proto, dst.String())
+		return l.dialFor(wait, proto, dst, origin)
 	}
 	if allow && (id == "direct" || id == "lan" && local(dst.Addr())) {
 		dialer := net.Dialer{}
@@ -83,6 +92,41 @@ func (r *router) owner(p packet, src netip.AddrPort) owner {
 		}
 	}
 	return o
+}
+
+// In a large folder, dividing the entire budget equally can give the
+// preferred tunnel less than a handshake. Reserve time for the first
+// server on each route without increasing the overall 18 second budget.
+func allocateTimeouts(routes []attempt) {
+	const total = 18 * time.Second
+	if len(routes) == 0 {
+		return
+	}
+	if len(routes) <= 9 {
+		share := min(8*time.Second, total/time.Duration(len(routes)))
+		for i := range routes {
+			routes[i].timeout = share
+		}
+		return
+	}
+	// UDP can put unconfirmed candidates from either route at the end.
+	// Reserve once per route, regardless of how often their order changes.
+	const first = 2 * time.Second
+	routes[0].timeout = first
+	reserved := 1
+	for i := range routes {
+		if routes[i].alternate != routes[0].alternate {
+			routes[i].timeout = first
+			reserved++
+			break
+		}
+	}
+	share := (total - first*time.Duration(reserved)) / time.Duration(len(routes)-reserved)
+	for i := range routes {
+		if routes[i].timeout == 0 {
+			routes[i].timeout = share
+		}
+	}
 }
 
 func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.AddrPort, journal *packetJournal, client *flow.Client) (net.Conn, error) {
@@ -167,6 +211,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 	plan := d.plan
 	device := pr.usesDevice
 	r.mu.RUnlock()
+	allocateTimeouts(routes)
 	var failure error
 	var last attempt
 	var change string
@@ -174,7 +219,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		if session.Err() != nil || ctx.Err() != nil {
 			break
 		}
-		timeout := min(8*time.Second, 18*time.Second/time.Duration(len(routes)))
+		timeout := a.timeout
 		if i > 0 || a.alternate {
 			state := p.deviceState
 			if device {
@@ -207,6 +252,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 			timeout = min(timeout, 2*time.Second)
 		}
 		ev.details["attempts"] = i + 1
+		ev.noteServerChoice(a.choice)
 		if plan != nil {
 			ev.details["devicePathAttempted"] = true
 		}
@@ -219,7 +265,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		if d.device != nil {
 			target = netip.AddrPortFrom(d.device.IP, dst.Port())
 		}
-		c, err := r.openSocket(wait, epoch, a.id, proto, target, d.device)
+		c, err := r.openSocket(wait, epoch, a.id, proto, target, d.device, socketOrigin{p.attributedApp(), ev})
 		if err != nil && wait.Err() == context.DeadlineExceeded {
 			err = context.DeadlineExceeded
 		}
@@ -246,6 +292,15 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		ev.routed(r.metadata(a.id), a.alternate)
 		r.noteEndpoint(ev, a.id)
 		ev.noteTailnet(r.claims[a.id])
+		if l := r.links[a.id]; l != nil && l.cfg.Kind == "wg" {
+			ev.quality = &l.quality
+			if a.choice != nil && proto == "udp" {
+				// Opening a UDP socket says nothing about the remote peer.
+				ev.udpAssignments = r.assignments
+			} else {
+				r.assignments.record(p, a.id, a.choice, time.Now())
+			}
+		}
 		conn := ev.track(c)
 		r.mu.RUnlock()
 		return conn, nil

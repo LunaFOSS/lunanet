@@ -3,16 +3,12 @@ package com.lunanet.app
 import android.app.NotificationManager
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -22,13 +18,6 @@ import kotlinx.coroutines.withContext
 private val byteUnits = linkedMapOf("B" to 1L, "KiB" to 1024L, "MiB" to 1_048_576L, "GiB" to 1_073_741_824L)
 private val intervals = linkedMapOf("0" to "Every time", "5" to "5 minutes", "15" to "15 minutes",
     "60" to "1 hour", "360" to "6 hours", "1440" to "1 day", "" to "Custom")
-
-@Composable
-private fun NumberField(label: String, text: String, set: (String) -> Unit) {
-    OutlinedTextField(text, { if (it.length <= 19 && it.all { c -> c in '0'..'9' }) set(it) },
-        label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-}
 
 @Composable
 private fun AlertPermission(app: NetApplication) {

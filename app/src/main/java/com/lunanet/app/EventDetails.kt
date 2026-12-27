@@ -163,6 +163,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         "Disallowed route" to info.routeDescription("denied"),
         "Backup restricted by" to info.text("protectedBackup"),
         "Route chosen by" to routeChoice,
+        "On-demand start requested" to info.text("onDemandStart"),
         "App route at lookup" to info.routeDescription("app"),
         "DNS choice" to joinFields(dnsSourceLabel(dnsSource(info)),
             if (info.optBoolean("dnsFollowsApp")) "Via the app route" else ""),
@@ -185,7 +186,8 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         "DNS rule" to info.text("dnsRule"),
         "Filter lists" to if (info.optBoolean("bypassFilters")) "Skipped by rule" else "",
     ).filter { it.second.isNotBlank() }
-    if (fields.isEmpty()) return@with
+    val choice = info.optJSONObject("serverChoice")
+    if (fields.isEmpty() && choice == null) return@with
     val summary = when {
         pathReason.isNotEmpty() && !routedByDevice -> pathReason
         skipped -> "No local route"
@@ -196,6 +198,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     }
     Disclosure("Routing and firewall", summary) {
         fields.forEach { (name, value) -> DetailField(name, value) }
+        if (choice != null) ServerChoiceDetails(choice)
         val paths = recordedDevicePaths(info)
         if (paths.isNotEmpty()) Disclosure("Access paths", "${paths.size} in order") {
             paths.forEach { (label, detail) -> DetailField(label, detail) }

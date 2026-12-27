@@ -11,9 +11,11 @@ import (
 type connection struct{ ID, Name, Kind, Host, Config, Exit, Provider, Group string }
 
 type profile struct {
-	TrustedNetworks                                   []trustedNetwork `json:"trustedNetworks,omitempty"`
-	Devices                                           []savedDevice    `json:"devices,omitempty"`
-	RetiredVirtual                                    []netip.Addr     `json:"retiredVirtual,omitempty"`
+	OnDemand                                          map[string]int       `json:"onDemand,omitempty"`
+	ServerSelection                                   selectionPreferences `json:"serverSelection,omitzero"`
+	TrustedNetworks                                   []trustedNetwork     `json:"trustedNetworks,omitempty"`
+	Devices                                           []savedDevice        `json:"devices,omitempty"`
+	RetiredVirtual                                    []netip.Addr         `json:"retiredVirtual,omitempty"`
 	devices                                           deviceIndex
 	localNames                                        localNames
 	usesSchedule                                      bool
@@ -297,6 +299,11 @@ func (l *filterList) matches(p packet) bool {
 }
 
 func (pr *profile) compile() error {
+	for id, minutes := range pr.OnDemand {
+		if !validID.MatchString(id) || minutes < 1 || minutes > 1440 {
+			return errors.New("Invalid on-demand VPN settings")
+		}
+	}
 	for i := range pr.Lists {
 		if err := pr.Lists[i].compile(); err != nil {
 			return err
@@ -306,6 +313,9 @@ func (pr *profile) compile() error {
 }
 
 func (pr *profile) compileRules() error {
+	if err := pr.ServerSelection.validate(); err != nil {
+		return err
+	}
 	if err := pr.shared.compile(pr); err != nil {
 		return err
 	}

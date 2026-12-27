@@ -184,11 +184,17 @@ internal fun ModePanel(
                 }
             }
             if (plan != null) {
-                DefaultConnectionLine(cfg.defaultDescription(plan), if (pending) null else customize, quickSwitch)
+                val selection = when {
+                    plan.internet.isServerPool -> "Automatic"
+                    cfg.connection(plan.internet)?.isVpn == true -> "Fixed server"
+                    else -> ""
+                }
+                DefaultConnectionLine(joinFields(cfg.defaultDescription(plan), selection), if (pending) null else customize, quickSwitch)
                 val others = plan.activeIds.filter { it != plan.internet }
                 if (others.isNotEmpty()) {
                     HorizontalDivider()
-                    Line("Other VPNs and Tailscale networks", others.joinToString { cfg.routeName(it) }, Icons.Outlined.Hub,
+                    val label = if (plan.internet.isServerPool) "Enabled VPNs and Tailscale networks" else "Other VPNs and Tailscale networks"
+                    Line(label, others.joinToString { cfg.routeName(it) }, Icons.Outlined.Hub,
                         if (pending) null else connections)
                 }
                 if (pending) Line("Website lookups (DNS)", cfg.dnsDescription(plan))

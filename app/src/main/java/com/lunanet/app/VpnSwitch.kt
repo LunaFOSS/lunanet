@@ -81,8 +81,8 @@ internal fun VpnSwitchPicker(
         if (filter == ServerFilter.RECENT) found.sortedByDescending { it.optLong("recent") } else found
     }
     val keepChoice: @Composable () -> Unit = {
-        if (required) Caption("${previous.name} stays on for your existing settings.")
-        else KeepPreviousChoice(previous, running, keep) { keep = it }
+        if (required) PreviousNeeded(profile, previous)
+        else KeepPreviousChoice(profile, previous, running, keep) { keep = it }
     }
     val filterChoice: @Composable () -> Unit = {
         if (options.size > 6 && filters.size > 1) VpnFilterBar(filter, filters) { filter = it }
@@ -143,15 +143,22 @@ internal data class ServerChoice(val server: Doc, val connect: Boolean, val keep
 
 @Composable
 internal fun KeepPrevious(cfg: Doc, previous: Doc, next: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
-    if (!cfg.canRelease(next, previous)) Caption("${previous.name} stays on for your existing settings.")
-    else KeepPreviousChoice(previous, running, keep, set)
+    if (!cfg.canRelease(next, previous)) PreviousNeeded(next, previous)
+    else KeepPreviousChoice(next, previous, running, keep, set)
 }
 
 @Composable
-private fun KeepPreviousChoice(previous: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
+private fun PreviousNeeded(profile: Doc, previous: Doc) {
+    if (profile.savedIdleMinutes(previous.id) > 0) Caption("${previous.name} returns to on demand for your existing settings.")
+    else Caption("${previous.name} stays on for your existing settings.")
+}
+
+@Composable
+private fun KeepPreviousChoice(profile: Doc, previous: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
     Toggle("Keep ${previous.name} on", when {
         !keep && running -> "${previous.name} will disconnect."
         !keep -> "${previous.name} won’t connect on start."
+        profile.savedIdleMinutes(previous.id) > 0 -> "Connect on demand"
         running -> "Available for rules"
         else -> "Connect on start"
     }, keep, set)
@@ -165,7 +172,7 @@ internal fun SwitchServer(cfg: Doc, p: Doc, running: Boolean, choice: ServerChoi
     val next = cfg.chooseServer(p.id, dest.id, keep).profiles.first { it.id == p.id }
     val warning = cfg.planWarning(next)
     Sheet("Use ${dest.name} as default?", close) {
-        Caption("Apps use this connection when no rule matches.")
+        Caption(if (dest.isVpn) FIXED_SERVER_DETAIL else "Apps use this connection when no rule matches.")
         Panel {
             if (!p.awaitingMode()) Line("Current default", cfg.defaultDescription(p), Icons.Outlined.Language)
             val exit = LocalExitLabels.current[dest.id]

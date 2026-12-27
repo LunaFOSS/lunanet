@@ -270,3 +270,20 @@ func (t *Tunnel) LastHandshake() time.Time {
 	_ = t.device.IpcGetOperation(&h)
 	return h.latest
 }
+
+// A tunnel can outlive its peer's session when persistent keepalives are
+// disabled. Nudge only the peer selected for the pending datagram.
+func (t *Tunnel) RequestHandshake(addr netip.Addr) {
+	t.dials.RLock()
+	defer t.dials.RUnlock()
+	if t.ctx.Err() != nil {
+		return
+	}
+	key, err := hex.DecodeString(t.peerFor(addr))
+	if err != nil || len(key) != 32 {
+		return
+	}
+	if peer := t.device.LookupPeer([32]byte(key)); peer != nil {
+		peer.SendKeepalive()
+	}
+}

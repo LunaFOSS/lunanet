@@ -142,6 +142,7 @@ internal class NetApplication : Application() {
         check(next.opt("version") == SETTINGS_VERSION)
         next.checkTrustedNetworks()
         next.checkAutomations()
+        next.checkOnDemand()
         next.profile(Doc())
         val viewsChanged = next.activityViewsChanged(current)
         if (viewsChanged) next.activityViews()

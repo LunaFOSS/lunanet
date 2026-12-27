@@ -33,6 +33,7 @@ func (e *event) beginLookup(kind string, attempt int, target resolver, previous 
 	}
 	b.lookups[e] = kind
 	e.details["attempts"] = attempt
+	e.noteServerChoice(target.choice)
 	if attempt > 1 {
 		// Keep the final resolver separately. Bound earlier labels for large
 		// folders, and never overwrite entries published by a pending poll.

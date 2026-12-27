@@ -80,7 +80,7 @@ internal fun NetworkTools(
     if (capture) LivePacketCapture(app, running, home) { capture = false }
     navigation.captures?.let { CaptureFilesSheet(it, navigation::closeCaptures) }
     navigation.databases?.let { visit ->
-        DatabaseScreen(app, cfg, p, running, visit, home) { navigation.databases = null }
+        DatabaseScreen(app, cfg, app.liveProfile(cfg, p), running, visit, home) { navigation.databases = null }
     }
     navigation.lookup?.let { visit ->
         if (visit.profileId != p.id) LaunchedEffect(visit) { navigation.lookup = null }
@@ -91,7 +91,7 @@ internal fun NetworkTools(
     val close = { tool = null }
     when (tool) {
         NetworkTool.RULE -> Trace(app, cfg, p, env, close)
-        NetworkTool.ADDRESS -> CheckConnectivity(cfg, p, env.text("handle"), running, close, home)
+        NetworkTool.ADDRESS -> CheckConnectivity(cfg, app.liveProfile(cfg, p), env.text("handle"), running, close, home)
         NetworkTool.PROTECTION -> ProtectionAudit(app, cfg, p, close = close)
         else -> Unit
     }

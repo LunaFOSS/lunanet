@@ -105,6 +105,7 @@ func (s failureScenario) unavailableTail(p packet, tail string) bool {
 }
 
 type simulatedOutcome struct {
+	choice         *serverChoice
 	directAttempt  bool
 	DirectEligible bool     `json:"directEligible,omitempty"`
 	Route          string   `json:"route"`
@@ -160,10 +161,7 @@ func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live
 	// History doesn't retain per-peer handshake times or latency. Compare
 	// eligible paths rather than inventing the fastest server in a pool.
 	udp := p.Protocol == "udp"
-	if !live {
-		p.Protocol = "tcp"
-	}
-	attempts := r.attempts(p, d)
+	attempts := r.routeAttempts(p, d, live)
 	var out simulatedOutcome
 	for _, a := range attempts {
 		target := p
@@ -173,6 +171,12 @@ func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live
 		if slices.Contains(s.Private, a.id) && privateTarget(target, a.id == d.automatic) {
 			continue
 		}
+		if len(out.Candidates) == 0 {
+			out.Backup = a.alternate
+			if live {
+				out.choice = a.choice
+			}
+		}
 		out.Candidates = append(out.Candidates, a.id)
 		out.DirectEligible = out.DirectEligible || isDirect(a.id)
 	}
@@ -180,7 +184,6 @@ func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live
 		return out
 	}
 	out.Route = out.Candidates[0]
-	out.Backup = out.Route != d.Route && (!pooled(d.Route) || !slices.Contains(r.candidates(d.Route), out.Route))
 	if !live && len(out.Candidates) > 1 {
 		if udp && !out.Backup && pooledOrWG(r, d.Route) && d.Fallback != "" &&
 			(isDirect(d.Fallback) || r.metadata(d.Fallback).Kind == "tail") && slices.Contains(out.Candidates, d.Fallback) {
@@ -192,8 +195,8 @@ func (s failureScenario) connectionOutcome(r *router, p packet, d decision, live
 		}
 		if pooled(route) {
 			matches := 0
-			for _, id := range r.candidates(route) {
-				if d.denied(id, "").name == "" {
+			for _, candidate := range r.candidates(route) {
+				if d.denied(candidate.ID, "").name == "" {
 					matches++
 				}
 			}
@@ -262,6 +265,9 @@ func (s failureScenario) dnsOutcome(r *router, p packet, id string, magic bool, 
 			continue
 		}
 		out.Route, out.Backup, out.Server = t.c.ID, t.backupRoute, t.server
+		if live {
+			out.choice = t.choice
+		}
 		if !live {
 			requested := id
 			if t.backupRoute {

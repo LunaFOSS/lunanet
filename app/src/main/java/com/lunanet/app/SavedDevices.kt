@@ -218,6 +218,7 @@ private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc,
             phase == Phase.STOPPING -> "Stopping…"
             phase == Phase.ERROR -> "Connection error"
             route == "lan" && env.optBoolean("localAccessDenied") -> "Nearby devices permission needed"
+            link?.sleeping == true -> check?.issue ?: joinFields("On demand", link.linkState())
             route != "lan" && link?.isReady() != true -> link?.linkState() ?: "Connecting…"
             check == null -> "Checking route…"
             check.issue != null -> check.issue

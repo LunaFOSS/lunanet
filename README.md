@@ -26,13 +26,13 @@ Luna Net supports **Android 10 or later** on arm64 and x86_64. It uses Androidâ€
 | VPN + Tailscale | Uses WireGuard for the internet and Tailscale for private devices. |
 | Custom | Keeps your own combination of default route, DNS and backups. |
 
-To use several servers at once, turn them on in **Network** and add [rules](GUIDE.md#rules) for the traffic each one should handle. You can also [choose a Tailscale exit node](GUIDE.md#tailscale-exit-nodes). Luna Net does not provide VPN service or commercial VPN accounts.
+To use several servers at once, turn them on in **Network** and add [rules](GUIDE.md#rules) for the traffic each one should handle. Extra WireGuard servers can [connect on demand](GUIDE.md#when-to-connect-a-vpn). You can also [choose a Tailscale exit node](GUIDE.md#tailscale-exit-nodes). Luna Net does not provide VPN service or commercial VPN accounts.
 
 **Switching from a differently signed build?** Android requires the same signing certificate for an in-place update. Before uninstalling, [export your settings](GUIDE.md#privacy-and-storage) and keep any activity you need separately. Uninstalling erases local data. Restored Tailscale accounts require a new sign-in.
 
 ## Control and inspect traffic
 
-- **Network** sets the default route, DNS, private networks and what happens if a connection fails. Give a [private device](GUIDE.md#saved-devices-and-services) one address for local access at home and Tailscale or WireGuard away. Separate devices can share the same private IP on different networks. Switch between [profiles](GUIDE.md#profiles) manually or by network and schedule.
+- **Network** sets the default route, DNS, private networks and what happens if a connection fails. [Choose a WireGuard server](GUIDE.md#wireguard-server-selection) by recent performance and keep it for an app or destination. Give a [private device](GUIDE.md#saved-devices-and-services) one address for local access at home and Tailscale or WireGuard away. Separate devices can share the same private IP on different networks. Switch between [profiles](GUIDE.md#profiles) manually or by network and schedule.
 - **[Trusted networks](GUIDE.md#trusted-networks)** in Settings let rules, profiles and devices recognize the same Wi-Fi names, access points, gateways and subnets. Enable [background Wi-Fi name access](GUIDE.md#android-permissions) to keep matching while using other apps.
 - **[Automations](GUIDE.md#automations)** temporarily switch profiles, change VPNs, toggle rules or mute Activity notifications based on app, device and network conditions. Check priority and timers in Settings.
 - **Rules** can combine apps, websites, IP ranges, network operators, ports, protocols and device conditions. Give a service [different addresses at home and away](GUIDE.md#local-dns-answers), [import a hosts file](GUIDE.md#import-a-hosts-file) or set [global protections](GUIDE.md#global-protections) across profiles. [Preview a change](GUIDE.md#preview-a-rule-change) against recorded activity or have the [interactive firewall](GUIDE.md#interactive-firewall) ask about unfamiliar traffic.

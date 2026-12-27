@@ -60,13 +60,48 @@ Open **Tools → Protection audit** or **Settings → Stay protected → Protect
 
 To find a server, combine words from its name, provider, location or folder. Searches and filters show matches inside closed folders. Clear them to restore your folder layout.
 
-Each saved VPN or Tailscale switch controls one client. When Luna Net is off, these switches determine which clients start together. Provider account and device limits still apply.
+The switch beside each VPN or Tailscale network makes it available to the current profile. Enabled clients start with Luna Net unless you choose [On demand](#when-to-connect-a-vpn). Provider account and device limits still apply.
 
 To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the default, turn on Mullvad, then choose **⋮ → Route apps through** on the Mullvad card. Select Firefox and save.
 
 - **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. With more than six alternatives you can also filter by **Selected**, **Favorites** or **Recent** when available. The previous server stays on if a saved device, rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
 - **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
+
+### When to connect a VPN
+
+Open **Network → ⋮** on a WireGuard server and choose **When to connect**. You can also tap the server name.
+
+| Choice | What happens while Luna Net is running |
+| --- | --- |
+| **Always connected** | Start with Luna Net and stay connected. This is the default for enabled servers. |
+| **On demand** | Wait for traffic that needs this server. Disconnect after 5 idle minutes, or pick a preset or custom time from 1 to 1,440 minutes. |
+| **Off** | Leave the server unavailable. The switch on its card turns it back on with its saved startup preference. |
+
+For example, keep your usual server as the fixed default and set a second VPN to **On demand** for a browser rule. The browser’s first DNS lookup can start the second VPN if its DNS follows the rule. Open streams, including paused transfers, keep it running. The timer begins after the last connection or lookup ends. A new request resets it.
+
+When a rule, backup, DNS setting or saved device points to a VPN that’s off, you can choose how to enable it in that editor. The choice applies to the whole profile. A server selected by name as the default stays connected whenever enabled. If you later switch defaults and keep the old VPN enabled, its saved timer resumes. An automation that explicitly connects a VPN keeps it on while that action applies.
+
+**Waiting for traffic** means the VPN is available to start. Open the server to see who’s using it, when it will disconnect if it stays idle, and **Recent starts and stops**. The last 12 changes stay in memory until the client is removed or restarted. For an individual connection or lookup, **Routing and firewall** shows which VPN it asked to start. See [what can start a VPN](PROTECTIONS.md#on-demand-wireguard).
+
+### WireGuard server selection
+
+**Keep one default server.** Choose a server by name on Home or use **Network → Use as default** on its card. With several VPNs saved, **Network → Server selection** shows **Fixed server**. Turning on more servers doesn’t split traffic between them. Rules can send specific traffic elsewhere without changing the default. Leave **If it fails** set to **Block until available** to stop affected traffic while the server is down. A backup or an automation can change the path if you set one up.
+
+**Let Luna choose automatically.** Use a provider or folder as a route. Each route draws only from the enabled WireGuard servers in that provider or folder.
+
+1. Turn on the servers you want Luna to consider in **Network**.
+2. For the default, open **Server selection → Automatic**, pick a provider or folder, then review and save under **Internet access**. To return to one server, select **Fixed server** and pick it by name. For just a rule, backup or DNS route, use **Choose by provider** or **Any VPN in** a folder in that route’s picker.
+3. **Server selection → Automatic selection** shows where the profile uses these preferences. Under **Prefer**, **Balanced** weighs connection time, consistency, successful connections and transfer speeds. **Fast connections** favors shorter TCP setup times. **High transfer speeds** favors faster downloads or uploads. **Reliable connections** favors successful, consistent connections.
+4. Under **Choose a server**, leave **Per connection** selected or choose **Per app**, **Per destination** or **Per app and destination**. For reuse, choose a duration from one minute to one day. Tap **Save changes**.
+
+For example, to keep a browser on one server across websites, choose **Per app**. To let the same browser use different servers for different sites, choose **Per app and destination**. Luna uses the hostname available at routing time, otherwise the destination IP. Unidentified apps and shared Android DNS requests skip app-specific reuse.
+
+The timer starts with a successful TCP connection, a UDP reply or a successful DNS response. Reuse does not extend it. At expiry Luna compares servers again and may choose the same one. Open connections stay on their server. Unavailable servers, repeated failures and network or profile changes can end reuse early.
+
+Compare servers in **Network → Server selection → Performance · Last 5 minutes** or open **Recent performance** on a WireGuard server. These measurements come from actual app traffic. An idle server may have no samples. TCP setup time includes the destination’s response time. Transfer speeds average busy seconds with at least 32 KiB transferred, with at least two such seconds per direction.
+
+To see why a request used a particular server, open **Activity → the connection or lookup → Routing and firewall → Server selection**. **Tools → Test a rule** can also show the current choice without creating an assignment.
 
 ### Trusted networks
 
@@ -332,8 +367,6 @@ If two accounts claim the same destination, choose **Create exception** on the i
 If the server has separate local and Tailscale IPs, use [saved device paths](#saved-devices-and-services). If a Tailscale subnet router advertises the same IP you use at home, choose **Regular internet · no VPN** or **Local network only**, then a Tailscale backup under **If that fails**. Pick a named network or **Auto-match a Tailscale network**. Automatic matching requires exactly one connected tailnet advertising the device or subnet. These backups work independently of **Automatic Tailscale routing**.
 
 When only Tailscale has a route to that private address, Luna Net skips the direct attempt. With a matching local route or unknown route information, Luna Net tries direct first. A failed TCP connection or a two-second timeout can trigger the backup. Unanswered UDP packets are never replayed. To reduce the risk of reaching a different device at the same address, restrict the direct rule to a [trusted network](#trusted-networks) with access point checks.
-
-For WireGuard provider and group routes, recent handshakes and observed TCP connection times guide selection. TCP can try another candidate if dialing fails. Established sessions do not migrate. Luna Net sends no background latency probes.
 
 ## DNS and filters
 

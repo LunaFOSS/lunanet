@@ -193,8 +193,12 @@ func TestWireGuardRouterIsolation(t *testing.T) {
 			}})
 		}
 		for _, id := range enabled {
+			l := r.links[id]
+			l.mu.RLock()
+			ready := l.life.ready
+			l.mu.RUnlock()
 			select {
-			case <-r.links[id].done:
+			case <-ready:
 			case <-time.After(5 * time.Second):
 				t.Fatal("WireGuard client did not start")
 			}

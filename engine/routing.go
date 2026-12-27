@@ -1,7 +1,6 @@
 package main
 
 import (
-	"sort"
 	"strings"
 	"time"
 )
@@ -21,46 +20,31 @@ func (r *router) metadata(id string) connection {
 	return connection{ID: id, Name: id}
 }
 
-func (r *router) candidates(route string) []string {
+func (c connection) inPool(route string) bool {
+	kind, name, _ := strings.Cut(route, ":")
+	return c.Kind == "wg" && name != "" && (kind == "group" && c.Group == name || kind == "provider" && c.Provider == name)
+}
+
+func (r *router) candidates(route string) []connection {
 	if route == "direct" || route == "lan" {
 		if r.conf.Profile.NoDirect {
 			return nil
 		}
-		return []string{route}
+		return []connection{{ID: route, Name: route}}
 	}
 	if r.links[route] != nil {
-		return []string{route}
+		return []connection{{ID: route, Name: route}}
 	}
-	kind, name, _ := strings.Cut(route, ":")
-	if name == "" || kind != "group" && kind != "provider" {
+	if !pooled(route) {
 		return nil
 	}
-	var ids []string
-	scores := map[string]int64{}
+	var members []connection
 	for _, c := range r.conf.Connections {
-		if c.Kind != "wg" || kind == "group" && c.Group != name || kind == "provider" && c.Provider != name {
-			continue
+		if c.inPool(route) && r.links[c.ID] != nil {
+			members = append(members, c)
 		}
-		l := r.links[c.ID]
-		if l == nil {
-			continue
-		}
-		h := l.status()
-		score := h.Latency
-		if score == 0 {
-			score = 10000
-		}
-		if h.State != "Handshake" {
-			score += 100000
-		}
-		if h.State == "Unconfirmed" || h.State == "Retrying" {
-			score += 1000000
-		}
-		scores[c.ID] = score
-		ids = append(ids, c.ID)
 	}
-	sort.SliceStable(ids, func(i, j int) bool { return scores[ids[i]] < scores[ids[j]] })
-	return ids
+	return members
 }
 
 const matchingTail = "tail:auto"
@@ -147,11 +131,19 @@ func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d de
 }
 
 type attempt struct {
+	timeout   time.Duration
+	choice    *serverChoice
 	id        string
 	alternate bool
 }
 
 func (r *router) attempts(p packet, d decision) []attempt {
+	return r.routeAttempts(p, d, true)
+}
+
+// Rechecking an established flow and replaying history require membership
+// only. Neither should sample handshakes or choose today's preferred server.
+func (r *router) routeAttempts(p packet, d decision, rank bool) []attempt {
 	if d.Route == "block" || d.Route == "" {
 		return nil
 	}
@@ -168,21 +160,38 @@ func (r *router) attempts(p packet, d decision) []attempt {
 	}
 	seen := map[string]bool{}
 	hasBackup := d.Fallback != "" && d.Fallback != "block"
-	checkHealth := p.Protocol == "udp" && (hasBackup || pooled(d.Route))
+	checkHealth := rank && p.Protocol == "udp" && (hasBackup || pooled(d.Route))
 	for i, route := range []string{d.Route, d.Fallback} {
 		if (i == 0 && d.directSkipped) || (i == 1 && d.backupIssue != "") {
 			continue
 		}
-		for _, id := range r.candidates(route) {
+		var members []poolMember
+		for _, c := range r.candidates(route) {
+			id := c.ID
 			if seen[id] || id == "lan" && !local(p.IP) || d.denied(id, "").name != "" {
 				continue
 			}
-			a := attempt{id: id, alternate: i > 0 || len(seen) > 0}
+			if !pooled(route) && !r.links[id].covers(p.IP) {
+				continue
+			}
+			if pooled(route) {
+				m, ok := r.member(id, p.IP, rank)
+				if !ok {
+					continue
+				}
+				if rank {
+					members = append(members, m)
+					seen[id] = true
+					continue
+				}
+			}
+			a := attempt{id: id, alternate: i > 0}
 			seen[id] = true
 			// An outbound UDP socket alone cannot establish that its WireGuard peer is up.
 			if l := r.links[id]; checkHealth && l != nil && l.cfg.Kind == "wg" {
 				l.mu.RLock()
-				ready := l.wire != nil && l.wire.HasRecentHandshake(p.IP)
+				// A sleeping primary waits for its peer before admitting a datagram.
+				ready := l.onDemand() || l.wire != nil && l.wire.HasRecentHandshake(p.IP)
 				l.mu.RUnlock()
 				if !ready {
 					unconfirmed = append(unconfirmed, a)
@@ -190,6 +199,17 @@ func (r *router) attempts(p packet, d decision) []attempt {
 				}
 			}
 			out = append(out, a)
+		}
+		if len(members) > 0 {
+			r.rankPool(route, p, members, time.Now())
+			for _, m := range members {
+				a := attempt{id: m.id, alternate: i > 0, choice: m.choice}
+				if checkHealth && !m.ready && !m.onDemand {
+					unconfirmed = append(unconfirmed, a)
+				} else {
+					out = append(out, a)
+				}
+			}
 		}
 	}
 	return append(out, unconfirmed...)

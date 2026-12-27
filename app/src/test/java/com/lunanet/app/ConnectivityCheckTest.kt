@@ -23,7 +23,7 @@ internal class ConnectivityCheckTest {
 
     private fun show(default: String) {
         val cfg = initial().replace("connections", doc("id" to "test", "kind" to "wg", "name" to "Test VPN"))
-        val profile = cfg.profiles.single().toggleLink("test", true).change("route" to default)
+        val profile = cfg.profiles.single().toggleLink("test", true).withIdleMinutes("test", 5).change("route" to default)
         ui.setContent {
             LunaTheme(mapOf("accent" to "TEAL")) {
                 CheckConnectivity(cfg, profile, network.value, true, {}, {}) { op, args ->
@@ -55,6 +55,7 @@ internal class ConnectivityCheckTest {
         ui.onNodeWithText("Connection").performScrollTo().performClick()
         ui.onNodeWithText("Test VPN").performClick()
         ui.awaitText("Run checks")
+        ui.onNodeWithText("starts this VPN", substring = true).assertExists()
         ui.onNodeWithText("Results").assertDoesNotExist()
         assertEquals(listOf("direct"), sent.map { it.id })
         ui.preview("connectivity-form", dialogWithText("Check public IP"))
@@ -77,6 +78,7 @@ internal class ConnectivityCheckTest {
     fun customSiteReplacesDefaultProbesAndExpectedAddressStaysLocal() {
         show("test")
         ui.awaitText("Run checks")
+        ui.onNodeWithText("starts this VPN", substring = true).assertDoesNotExist()
         ui.onNodeWithText("Custom IP website (optional)").performTextInput("https://ip.example/")
         ui.onNodeWithText("Identify DNS resolver").assertDoesNotExist()
         ui.onNodeWithText("Expected addresses").performScrollTo().performClick()

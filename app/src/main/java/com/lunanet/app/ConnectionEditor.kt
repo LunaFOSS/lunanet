@@ -167,10 +167,17 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
         } else {
             PageColumns(first = {
                 Panel {
-                    val state = status?.linkState() ?: if (active) "Starts with Luna Net" else "Saved on this phone"
+                    val state = status?.linkState() ?: when {
+                        !active -> "Saved on this phone"
+                        profile.onDemandMinutes(initial.id) > 0 -> if (connected) "Waiting for traffic" else "Luna Net is off"
+                        else -> "Starts with Luna Net"
+                    }
                     Line(initial.name, joinFields(state, cfg.connectionUse(profile, initial)), Icons.Outlined.VpnKey)
+                    if (existing != null) VpnStartupRow(app, cfg, p, profile, existing, phase)
                     Line("DNS in this file", initial.values("dns").joinToString().ifBlank { "None" }, Icons.Outlined.Dns)
                 }
+                status?.optJSONObject("Demand")?.let { VpnDemandDetails(it) }
+                if (status != null) VpnPerformance(status)
                 Disclosure("WireGuard details") {
                     Line("Endpoint", draft.text("endpoint"))
                     val endpoints = status?.values("Endpoints").orEmpty().ifEmpty { listOf(draft.text("endpoint")) }

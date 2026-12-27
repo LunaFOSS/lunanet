@@ -28,6 +28,20 @@ internal class AutomationSessionTest {
 
     private fun Doc.actions(vararg items: Doc) = change(AUTOMATIONS to JSONArray(items.toList()))
 
+    @Test fun temporaryVpnActionsNeverOverwriteTheSavedIdlePreference() {
+        val saved = base.toggleLink(vpn.id, true).withIdleMinutes(vpn.id, 12)
+        val cfg = setup.replace("connections", vpn).withProfile(saved)
+        for (kind in listOf("connect", "default", "disconnect")) {
+            val automated = cfg.actions(action(kind, vpn))
+            val session = AutomationSession()
+            val active = session.evaluate(automated, wifi, 0)
+            assertSame(saved, active.base)
+            assertEquals(kind != "disconnect", vpn.id in active.effective.activeIds)
+            assertEquals(0, active.effective.onDemandMinutes(vpn.id))
+            assertEquals(12, session.evaluate(automated, mobile, 1000).effective.onDemandMinutes(vpn.id))
+        }
+    }
+
     @Test fun delayedStartRequiresAnObservedMatchAndClosingDelayIsCancellable() {
         val item = action("connect", tail).change("foreground" to "example.video", "delay" to 5, "hold" to 300)
         val cfg = setup.actions(item)
