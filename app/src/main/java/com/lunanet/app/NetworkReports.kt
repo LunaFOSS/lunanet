@@ -237,17 +237,25 @@ internal fun ReportGroups(
                             }
                             if (attempts) Caption("Pending or failed attempts outside the VPN. A backup route may have worked.")
                         }
-                        Pick(if (index) "Show reports for" else "Group by", field.name,
-                            choices.mapKeys { it.key.name }) {
-                            field = HistoryField.valueOf(it)
-                            search = ""
+                        Panel {
+                            val group: @Composable () -> Unit = {
+                                Pick(if (index) "Show reports for" else "Group by", field.name,
+                                    choices.mapKeys { it.key.name }) {
+                                    field = HistoryField.valueOf(it)
+                                    search = ""
+                                }
+                            }
+                            if (attempts) group() else ActivityPickers(first = group, second = {
+                                Pick("Sort by", order.name, HistoryOrder.entries.associate { it.name to it.title },
+                                    searchable = false) { order = HistoryOrder.valueOf(it) }
+                            })
+                            if (change != null) {
+                                HorizontalDivider()
+                                FilterPeriod(period, context.periods(period.period), valid, comparisons = false, change = change)
+                            }
                         }
-                        if (change != null) FilterPeriod(period, context.periods(period.period), valid,
-                            comparisons = false, change = change)
-                        if (!attempts) Pick("Sort by", order.name, HistoryOrder.entries.associate { it.name to it.title },
-                            searchable = false) { order = HistoryOrder.valueOf(it) }
                         if (routePage == null || search.isNotEmpty() || (groups?.size ?: 0) > 6)
-                            Field("Search ${choices[field]?.lowercase()}", search) { search = it }
+                            SearchField("Search ${choices[field]?.lowercase()}", search) { search = it }
                         val total = result?.total
                         if (routePage != null && total != null && total.count > 0 && term.isEmpty()) {
                             val title = if (attempts) "Attempts outside the VPN" else routePage.title

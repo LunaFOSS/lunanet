@@ -96,13 +96,9 @@ private fun RecordingStatus(files: CaptureFiles, recording: Recording) {
 }
 
 @Composable
-internal fun LivePacketCapture(app: NetApplication, running: Boolean, home: () -> Unit) {
-    var open by rememberMenuState(false)
+internal fun LivePacketCapture(app: NetApplication, running: Boolean, home: () -> Unit, close: () -> Unit) {
     val state by app.captureFiles.live.collectAsStateWithLifecycle()
-    val title = "Record live packets"
-    Line(title, state?.title ?: "Save traffic from all apps to a PCAP file", Icons.Outlined.FiberManualRecord,
-        { open = true })
-    if (open) Sheet(title, { open = false }) {
+    Sheet(NetworkTool.RECORD.title, close) {
         state?.let {
             RecordingStatus(app.captureFiles, it)
             if (!it.done) return@Sheet
@@ -110,7 +106,7 @@ internal fun LivePacketCapture(app: NetApplication, running: Boolean, home: () -
         if (!running) {
             Caption("Start Luna Net to record a PCAP file.")
             MainButton("Go to Home") {
-                open = false
+                close()
                 home()
             }
             return@Sheet

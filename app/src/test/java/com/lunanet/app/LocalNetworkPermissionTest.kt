@@ -71,7 +71,6 @@ internal class LocalNetworkPermissionTest {
     }
 
     @Test fun onlyAsksWhenRunningAndRecoversFromSettings() = simulateApi37 {
-        ui.onNodeWithContentDescription("Choose mode").performClick()
         ui.onNodeWithText("Firewall only").performClick()
         ui.onNodeWithText("allow Nearby devices", substring = true).assertIsDisplayed()
         assertNull(shadowOf(ui.activity).lastRequestedPermission)

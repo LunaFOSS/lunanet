@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -72,69 +73,72 @@ internal fun Doc.tailTraceDetail(response: Doc): String {
 @Composable
 internal fun Trace(app: NetApplication, cfg: Doc, configured: Doc, env: Doc, close: () -> Unit, target: TraceTarget = TraceTarget()) {
     val p = app.liveProfile(cfg, configured)
-    var dnsTest by remember { mutableStateOf(target.dnsName.isNotEmpty()) }
-    var packet by remember { mutableStateOf(doc("protocol" to target.protocol, "port" to target.port.toString(),
+    var dnsTest by retain { mutableStateOf(target.dnsName.isNotEmpty()) }
+    var packet by retain { mutableStateOf(doc("protocol" to target.protocol, "port" to target.port.toString(),
         "app" to target.app, "background" to target.background,
         "followProtocol" to "tcp", "followPort" to "443",
         "ip" to target.ip, "domain" to target.dnsName)) }
-    var scenario by remember(cfg, p) { mutableStateOf(FailureScenario.empty) }
-    var history by remember(cfg, p, scenario) { mutableStateOf(false) }
+    var scenario by retain(cfg, p) { mutableStateOf(FailureScenario.empty) }
+    var history by retain(cfg, p, scenario) { mutableStateOf(false) }
     val network = scenario.network.ifEmpty { env.text("network") }
     val ssid = if (scenario.network.isEmpty()) env.text("ssid") else scenario.ssid
     val phase by app.phase.collectAsStateWithLifecycle()
-    var choose by remember { mutableStateOf(false) }
+    var choose by rememberMenuState(false)
     Sheet("Test a rule", close) {
         fun field(key: String, value: Any) { packet = packet.change(key to value) }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            for ((i, name) in listOf("Connection", "DNS lookup").withIndex()) {
-                SegmentedButton(dnsTest == (i == 1), { dnsTest = i == 1 },
-                    shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(name) }
-            }
-        }
-        val pkg = packet.text("app")
-        Panel {
-            if (pkg.isBlank()) Line("Choose an app", "Unidentified app", Icons.Outlined.Widgets, { choose = true })
-            else Line("App", appDisplayName(pkg), onClick = { choose = true }, leading = { AppIcon(pkg) })
-        }
-        Field(if (dnsTest) "DNS name" else "Website name", packet.text("domain")) { field("domain", it.trim()) }
-        if (!dnsTest) Field("IP address", packet.text("ip")) { field("ip", it.trim()) }
-        DevicePicker(cfg, "Test a saved device", services = true, namedOnly = dnsTest) { device, service ->
-            field("domain", if (dnsTest) device.text("hostname") else "")
-            if (!dnsTest) field("ip", device.text("virtual"))
-            if (service != null) {
-                field(if (dnsTest) "followProtocol" else "protocol", service.text("protocol"))
-                field(if (dnsTest) "followPort" else "port", service.getInt("port").toString())
-            }
-        }
-        Caption("Local simulation · No traffic sent")
         val proto = if (dnsTest) packet.text("dnsProtocol", "udp") else packet.text("protocol")
         val port = if (dnsTest) "53" else packet.text("port")
         val followPort = packet.text("followPort").toIntOrNull() ?: -1
-        Disclosure("Test conditions", "${ruleNetworks[network] ?: "Offline"} · ${proto.uppercase()} · Port $port") {
-            Field("App package name", packet.text("app")) { field("app", it.trim()) }
-            if (!dnsTest) Field("Port", packet.text("port")) { field("port", it) }
-            Pick("Protocol", proto, ruleProtocols - "") { field(if (dnsTest) "dnsProtocol" else "protocol", it) }
-            Pick("App state", packet.text("background"),
-                mapOf("" to "Unknown", "false" to "Foreground", "true" to "Background")) {
-                packet = packet.change("background" to it.toBooleanStrictOrNull())
+        PageColumns(first = {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                for ((i, name) in listOf("Connection", "DNS lookup").withIndex()) {
+                    SegmentedButton(dnsTest == (i == 1), { dnsTest = i == 1 },
+                        shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(name) }
+                }
             }
-            StateTestFields(cfg, p, packet, scenario.down, network == "offline", scenario.network.isNotEmpty(), ::field)
-        }
-        if (dnsTest) {
-            val followProtocol = packet.text("followProtocol")
-            Disclosure("Connection after DNS", "${followProtocol.uppercase()} · Port ${packet.text("followPort")}") {
-                Caption("For local answers and known MagicDNS addresses, test a connection to each IP.")
-                Field("Destination port", packet.text("followPort")) { field("followPort", it.trim()) }
-                Pick("Connection protocol", followProtocol, ruleProtocols - "") { field("followProtocol", it) }
+            val pkg = packet.text("app")
+            Panel {
+                if (pkg.isBlank()) Line("Choose an app", "Unidentified app", Icons.Outlined.Widgets, { choose = true })
+                else Line("App", appDisplayName(pkg), onClick = { choose = true }, leading = { AppIcon(pkg) })
             }
-        }
-        Panel {
-            ScenarioChooser(cfg, p, scenario, env) { scenario = it }
-            if (scenario.active) {
-                HorizontalDivider()
-                Line("Compare with History", "Test these conditions across ${p.name} traffic", onClick = { history = true })
+            Field(if (dnsTest) "DNS name" else "Website name", packet.text("domain")) { field("domain", it.trim()) }
+            if (!dnsTest) Field("IP address", packet.text("ip")) { field("ip", it.trim()) }
+            DevicePicker(cfg, "Test a saved device", services = true, namedOnly = dnsTest) { device, service ->
+                field("domain", if (dnsTest) device.text("hostname") else "")
+                if (!dnsTest) field("ip", device.text("virtual"))
+                if (service != null) {
+                    field(if (dnsTest) "followProtocol" else "protocol", service.text("protocol"))
+                    field(if (dnsTest) "followPort" else "port", service.getInt("port").toString())
+                }
             }
-        }
+            Caption("Local simulation · No traffic sent")
+        }, second = {
+            Disclosure("Test conditions", "${ruleNetworks[network] ?: "Offline"} · ${proto.uppercase()} · Port $port") {
+                Field("App package name", packet.text("app")) { field("app", it.trim()) }
+                if (!dnsTest) Field("Port", packet.text("port")) { field("port", it) }
+                Pick("Protocol", proto, ruleProtocols - "") { field(if (dnsTest) "dnsProtocol" else "protocol", it) }
+                Pick("App state", packet.text("background"),
+                    mapOf("" to "Unknown", "false" to "Foreground", "true" to "Background")) {
+                    packet = packet.change("background" to it.toBooleanStrictOrNull())
+                }
+                StateTestFields(cfg, p, packet, scenario.down, network == "offline", scenario.network.isNotEmpty(), ::field)
+            }
+            if (dnsTest) {
+                val followProtocol = packet.text("followProtocol")
+                Disclosure("Connection after DNS", "${followProtocol.uppercase()} · Port ${packet.text("followPort")}") {
+                    Caption("For local answers and known MagicDNS addresses, test a connection to each IP.")
+                    Field("Destination port", packet.text("followPort")) { field("followPort", it.trim()) }
+                    Pick("Connection protocol", followProtocol, ruleProtocols - "") { field("followProtocol", it) }
+                }
+            }
+            Panel {
+                ScenarioChooser(cfg, p, scenario, env) { scenario = it }
+                if (scenario.active) {
+                    HorizontalDivider()
+                    Line("Compare with History", "Test these conditions across ${p.name} traffic", onClick = { history = true })
+                }
+            }
+        })
         if (history) FailureHistory(app, cfg, p, scenario) { history = false }
         // Changing the sample or active network cancels this run and drops stale results and errors.
         key(packet, dnsTest, scenario, cfg, p, phase, env.optJSONArray("servers")?.toString(), env.text("handle"), env.text("network"), env.text("ssid"),

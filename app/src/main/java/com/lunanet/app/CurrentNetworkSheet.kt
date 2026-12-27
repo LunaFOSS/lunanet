@@ -19,7 +19,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Unit) {
     val readWifi = cfg.optBoolean("readWifi")
     var trusted by rememberMenuState(false)
-    var permissions by remember { mutableStateOf(false) }
+    var permissions by rememberMenuState(false)
     var revision by remember { mutableIntStateOf(0) }
     val updates = remember(app, readWifi, revision) { app.networkDetails(readWifi) }
     val current by updates.collectAsStateWithLifecycle(null, minActiveState = Lifecycle.State.RESUMED)
@@ -49,41 +49,45 @@ private fun NetworkSummary(info: CurrentNetwork, permissions: () -> Unit, locati
         LinkType.OFFLINE, LinkType.UNAVAILABLE -> Icons.Outlined.SignalWifiOff
         else -> Icons.Outlined.SettingsEthernet
     }
-    Panel {
-        Line(info.type.title, info.status, icon)
-        info.wifiAccess?.let { access ->
-            HorizontalDivider()
-            Line("Wi-Fi name", access.hint, onClick = if (access == WifiAccess.LOCATION) location else permissions)
-        }
-        if (info.radio.isNotEmpty()) {
-            HorizontalDivider()
-            Details(info.radio)
-        }
-    }
-    if (info.addresses.isNotEmpty()) {
-        Section("Local addresses")
-        Panel { Details(info.addresses) }
-    }
-    if (info.dns.isNotEmpty()) {
-        Section("Android network DNS")
+    PageColumns(first = {
         Panel {
-            Details(info.dns)
-            AddressLocations("DNS server locations", info.dns.firstOrNull { it.first == "Servers" }?.second?.lines().orEmpty())
-        }
-    }
-    DisclosureGroup {
-        if (info.interfaceName.isNotEmpty() || info.interfaceDetails.isNotEmpty()) Disclosure("Interface", info.interfaceName) {
-            if (info.interfaceName.isNotEmpty()) NetworkField("Name", info.interfaceName)
-            Details(info.interfaceDetails)
-        }
-        if (info.routes.isNotEmpty()) Disclosure("Routes", if (info.routes.size == 1) "1 route" else "${info.routes.size} routes") {
-            for ((index, route) in info.routes.withIndex()) {
-                if (index > 0) HorizontalDivider()
-                NetworkField("Destination", route.first)
-                NetworkField("Next hop", route.second)
+            Line(info.type.title, info.status, icon)
+            info.wifiAccess?.let { access ->
+                HorizontalDivider()
+                Line("Wi-Fi name", access.hint, onClick = if (access == WifiAccess.LOCATION) location else permissions)
+            }
+            if (info.radio.isNotEmpty()) {
+                HorizontalDivider()
+                Details(info.radio)
             }
         }
-    }
+    }, second = {
+        if (info.addresses.isNotEmpty()) {
+            Section("Local addresses")
+            Panel { Details(info.addresses) }
+        }
+        if (info.dns.isNotEmpty()) {
+            Section("Android network DNS")
+            Panel {
+                Details(info.dns)
+                AddressLocations("DNS server locations", info.dns.firstOrNull { it.first == "Servers" }?.second?.lines().orEmpty())
+            }
+        }
+    }, belowFirst = {
+        DisclosureGroup {
+            if (info.interfaceName.isNotEmpty() || info.interfaceDetails.isNotEmpty()) Disclosure("Interface", info.interfaceName) {
+                if (info.interfaceName.isNotEmpty()) NetworkField("Name", info.interfaceName)
+                Details(info.interfaceDetails)
+            }
+            if (info.routes.isNotEmpty()) Disclosure("Routes", if (info.routes.size == 1) "1 route" else "${info.routes.size} routes") {
+                for ((index, route) in info.routes.withIndex()) {
+                    if (index > 0) HorizontalDivider()
+                    NetworkField("Destination", route.first)
+                    NetworkField("Next hop", route.second)
+                }
+            }
+        }
+    })
 }
 
 @Composable

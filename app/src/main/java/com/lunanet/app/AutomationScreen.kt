@@ -18,7 +18,7 @@ internal fun AutomationSummary(app: NetApplication, cfg: Doc, p: Doc) {
     }.orEmpty()
     var open by rememberMenuState(false)
     if (active.isNotEmpty()) {
-        Line("Automation active", active.values.joinToString(limit = 2) { it.reason.removePrefix("Active · ") },
+        Line("Automation active", active.values.joinToString(limit = 2) { it.label },
             Icons.Outlined.Bolt, { open = true })
     }
     if (open) AutomationSheet(app, cfg, p) { open = false }
@@ -40,22 +40,11 @@ internal fun AutomationSheet(app: NetApplication, cfg: Doc, p: Doc, close: () ->
         }
     }) {
         Panel {
-            val detail = when {
-                !auto -> "Off · Enable automatic switching to run actions"
-                cfg.manualProfile != null -> "Paused · ${p.name}"
-                result == null -> "Ready when Luna Net starts"
-                else -> joinFields(p.name, result?.decisions?.get("profile")?.reason.orEmpty())
-            }
-            if (!auto) Toggle("Switch automatically", detail, false) { app.save { it.change("automatic" to true, "manualProfile" to null) } }
-            else {
-                val resume = cfg.manualProfile != null
-                Line(if (resume) "Resume automation" else "Pause automation", detail,
-                    if (resume) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, {
-                        app.save { it.change("manualProfile" to if (resume) null else p.id) }
-                    })
-            }
+            AutomationControls(app, cfg, p)
             HorizontalDivider()
-            Line("Automation history", "This session", Icons.Outlined.History, { history = true })
+            val selection = result?.takeIf { auto && cfg.manualProfile == null && it.base === p }
+                ?.decisions?.get("profile")?.reason
+            Line("Automation history", selection ?: "This session", Icons.Outlined.History, { history = true })
         }
         MainButton("Add automation", items.size < 128, Icons.Outlined.Add) {
             editor = doc("id" to newId(), "action" to "profile", "enabled" to true)
@@ -69,11 +58,17 @@ internal fun AutomationSheet(app: NetApplication, cfg: Doc, p: Doc, close: () ->
                 !item.optBoolean("enabled") -> "Off"
                 !auto -> "Paused · Automatic switching is off"
                 cfg.manualProfile != null -> "Paused by manual selection"
-                state == null -> cfg.automationAction(item)
+                state == null -> "Ready when Luna Net starts"
                 else -> joinFields(state.reason, state.remaining?.let { historyDuration(it) }.orEmpty())
             }
+            val pkg = item.text("foreground")
+            val trigger = item.triggerSummary(cfg, if (pkg.isEmpty()) "" else appDisplayName(pkg))
+            val summary = if (state?.applied == true && auto && cfg.manualProfile == null) trigger
+                else joinFields(trigger, remember(cfg, item) { cfg.automationAction(item) })
             Panel {
-                Line("${index + 1}. ${item.name}", status, onClick = { editor = item }) {
+                Line("${index + 1}. ${item.name}", summary,
+                    leading = if (pkg.isEmpty()) null else ({ AppIcon(pkg) }),
+                    description = status, onClick = { editor = item }) {
                     Switch(item.optBoolean("enabled"), { enabled ->
                         app.save { current -> current.saveAutomation(item, item.change("enabled" to enabled), index) }
                     })
@@ -86,7 +81,7 @@ internal fun AutomationSheet(app: NetApplication, cfg: Doc, p: Doc, close: () ->
 }
 
 @Composable
-private fun AutomationHistory(app: NetApplication, close: () -> Unit) {
+internal fun AutomationHistory(app: NetApplication, close: () -> Unit) {
     val history by app.automation.history.collectAsStateWithLifecycle()
     SheetFrame("Automation history", close, titleAction = {
         if (history.isNotEmpty()) CompactAction("Clear automation history", Icons.Outlined.Delete) {
@@ -136,22 +131,26 @@ private fun AutomationEditor(app: NetApplication, cfg: Doc, p: Doc, item: Doc, c
     }
     Sheet(if (old == null) "New automation" else "Edit automation", close) {
         Field("Name", draft.name, placeholder = "e.g. At home") { edit(draft.change("name" to it)) }
-        Section("When")
-        AutomationConditions(app, cfg, draft, ::edit)
-        Section("Then")
-        AutomationAction(cfg, p, draft, ::edit)
-        val timing = listOf("delay", "hold", "duration").any { draft.optInt(it) > 0 }
-        Disclosure("Timing and priority", if (timing) "Custom timing · Priority $priority" else "Immediately · Priority $priority") {
-            if (positions.size > 1) Pick("Priority", priority.toString(), positions, "Position 1 runs first.") { priority = it.toInt() }
-            TimeChoice("Start after", draft.optInt("delay"), limit = 86400) { edit(draft.change("delay" to it)) }
-            if (draft.text("foreground").isNotEmpty()) {
-                TimeChoice("Restore after closing app", draft.optInt("hold"),
-                    "Reopening the app cancels the countdown. Other conditions must still match.", limit = 86400) { edit(draft.change("hold" to it)) }
+        PageColumns(first = {
+            Section("When")
+            AutomationConditions(app, cfg, draft, ::edit)
+        }, second = {
+            Section("Then")
+            AutomationAction(cfg, p, draft, ::edit)
+            val timing = listOf("delay", "hold", "duration").any { draft.optInt(it) > 0 }
+            Disclosure("Timing and priority", if (timing) "Custom timing · Priority $priority" else "Immediately · Priority $priority") {
+                if (positions.size > 1) Pick("Priority", priority.toString(), positions, "Position 1 runs first.") { priority = it.toInt() }
+                TimeChoice("Start after", draft.optInt("delay"), limit = 86400) { edit(draft.change("delay" to it)) }
+                if (draft.text("foreground").isNotEmpty()) {
+                    TimeChoice("Restore after closing app", draft.optInt("hold"),
+                        "Reopening the app cancels the countdown. Other conditions must still match.", limit = 86400) { edit(draft.change("hold" to it)) }
+                }
+                TimeChoice("Maximum time active", draft.optInt("duration"), "After expiry, the conditions must reset before it can run again.",
+                    "Until conditions end", 86400) { edit(draft.change("duration" to it)) }
             }
-            TimeChoice("Maximum time active", draft.optInt("duration"), "After expiry, the conditions must reset before it can run again.",
-                "Until conditions end", 86400) { edit(draft.change("duration" to it)) }
-        }
-        if (!cfg.optBoolean("automatic")) Caption("Turn on automatic switching after saving to run this action.")
+        })
+        if (!cfg.optBoolean("automatic")) Caption("Turn on “Switch automatically” after saving to run this action.")
+        else if (cfg.manualProfile != null) Caption("Resume automation after saving to run this action.")
         if (error.isNotBlank()) RuleWarning(error)
         MainButton("Save automation", !saving) {
             val value = draft.change("name" to draft.name.trim())
@@ -181,7 +180,7 @@ private fun AutomationConditions(app: NetApplication, cfg: Doc, draft: Doc, edit
         if (draft.text("trigger") in listOf("", "wifi")) {
             TrustedNetworkPicker(app, cfg, draft.text("trustedNetwork")) { edit(draft.withTrustedCondition(it).change("wifi" to null)) }
             if (draft.text("trustedNetwork").isNotEmpty()) {
-                Toggle("Outside this network", "Requires a known mismatch.", draft.optBoolean("exceptTrustedNetwork")) {
+                Toggle("Outside this network", "Runs only when Luna Net can confirm you’re elsewhere.", draft.optBoolean("exceptTrustedNetwork")) {
                     edit(draft.change("exceptTrustedNetwork" to it))
                 }
             } else Disclosure("Wi-Fi name", draft.text("wifi")) {

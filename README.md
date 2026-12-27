@@ -15,7 +15,7 @@ Luna Net is an Android VPN client, firewall and traffic monitor. Use WireGuard a
 Luna Net supports **Android 10 or later** on arm64 and x86_64. It uses Android’s VPN interface in every mode, including Firewall only. Starting it can replace another VPN app in the same Android profile.
 
 1. Install `LunaNet-<version>.apk` from [GitHub Releases](https://github.com/LunaFOSS/lunanet/releases). Each release includes a SHA-256 checksum and a signing certificate report.
-2. On **Home**, tap **Mode** and choose a setup below. Follow the prompts in the status panel to add any servers or accounts you need.
+2. On **Home**, choose a mode below. Tap **Mode** to reopen the choices. Follow the prompts in the status panel to add any servers or accounts you need.
 3. Start Luna Net from the same panel and approve Android’s VPN request. Open **Activity** to check the route and DNS used by your apps. Tap the status panel again to stop.
 
 | Mode | What it does |

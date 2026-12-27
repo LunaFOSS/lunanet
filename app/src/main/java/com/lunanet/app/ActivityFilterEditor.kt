@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 
@@ -44,46 +45,72 @@ internal fun ActivityFilterEditor(
         Button(onClick = { apply(query) }, enabled = valid) { Text("Apply") }
     }) {
         Page {
-            Field("Search activity", query.search,
-                placeholder = if (options.daily) "App, network or route" else "App, address, DNS or route",
-                trailingIcon = if (query.search.isBlank()) null else ({
-                    IconButton({ change(query.copy(search = "")) }) { Icon(Icons.Outlined.Close, "Clear search") }
-                })) { change(query.copy(search = it)) }
-            Panel {
-                FilterTargets(query, labels, options.daily, change)
-                HorizontalDivider()
-                FilterPeriod(query, options.periods, validDates, change = change)
-            }
-            ActivityFieldFilters(query, source, rows, labels, options.available, trackers, change)
-            val common = listOf(HistoryTab.STATUS, HistoryTab.TYPE, HistoryTab.NETWORK, HistoryTab.PHASE,
-                HistoryTab.ROUTE, HistoryTab.ADDRESS, HistoryTab.FAILOVER, HistoryTab.TRANSFER)
-            FilterChoices(query, common, options, change)
-            if (!options.daily) {
-                Section("Domains")
-                DisclosureGroup {
-                    DnsResponseChoices(query, change)
-                    val summary = if (query.trackingOnly) "Ads & tracking" else query.selectedCategories
-                        .joinToString { HistoryField.CATEGORY.display(it, labels) }.ifBlank { "Any category" }
-                    Disclosure("AdGuard category", summary) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CategoryChoices(query, labels, change)
+            PageColumns(first = {
+                Field("Search activity", query.search,
+                    placeholder = if (options.daily) "App, network or route" else "App, address, DNS or route",
+                    trailingIcon = if (query.search.isBlank()) null else ({
+                        IconButton({ change(query.copy(search = "")) }) { Icon(Icons.Outlined.Close, "Clear search") }
+                    })) { change(query.copy(search = it)) }
+                Panel {
+                    FilterTargets(query, labels, options.daily, change)
+                    HorizontalDivider()
+                    FilterPeriod(query, options.periods, validDates, change = change)
+                }
+                ActivityFieldFilters(query, source, rows, labels, options.available, trackers, change)
+                Panel {
+                    ActivityPickers(first = {
+                        Pick("Group by", query.group.name, options.groups.associate { it.name to it.groupTitle }) {
+                            change(query.groupByField(HistoryField.valueOf(it)))
+                        }
+                    }, second = {
+                        Pick("Sort by", query.order.name, options.orders.associate { it.name to it.title }) {
+                            change(query.copy(order = HistoryOrder.valueOf(it)))
+                        }
+                    })
+                }
+                Section("Traffic")
+                FilterChoices(query, listOf(HistoryTab.STATUS, HistoryTab.TYPE, HistoryTab.NETWORK, HistoryTab.PHASE),
+                    options, change)
+            }, second = {
+                Section("Routing and data")
+                FilterChoices(query, listOf(HistoryTab.ROUTE, HistoryTab.ADDRESS, HistoryTab.FAILOVER, HistoryTab.TRANSFER),
+                    options, change)
+                if (!options.daily) {
+                    Section("Domains")
+                    DisclosureGroup {
+                        DnsResponseChoices(query, change)
+                        val summary = if (query.trackingOnly) "Ads & tracking" else query.selectedCategories
+                            .joinToString { HistoryField.CATEGORY.display(it, labels) }.ifBlank { "Any category" }
+                        Disclosure("AdGuard category", summary) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CategoryChoices(query, labels, change)
+                            }
                         }
                     }
+                    FilterChoices(query, listOf(HistoryTab.DATABASE, HistoryTab.NAME), options, change)
+                    Section("Technical details")
+                    FilterChoices(query, listOf(HistoryTab.TRANSPORT, HistoryTab.IP_VERSION, HistoryTab.CAPTURE,
+                        HistoryTab.PACKETS), options, change)
                 }
-                FilterChoices(query, listOf(HistoryTab.DATABASE, HistoryTab.NAME), options, change)
-                Section("Technical details")
-                FilterChoices(query, listOf(HistoryTab.TRANSPORT, HistoryTab.IP_VERSION, HistoryTab.CAPTURE,
-                    HistoryTab.PACKETS), options, change)
-            }
-            Section("Results")
-            Panel {
-                Pick("Group by", query.group.name, options.groups.associate { it.name to it.groupTitle }) {
-                    change(query.groupByField(HistoryField.valueOf(it)))
-                }
+            })
+        }
+    }
+}
+
+@Composable
+internal fun ActivityPickers(first: @Composable () -> Unit, second: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 310.dp * LocalDensity.current.fontScale) {
+            Column {
+                first()
                 HorizontalDivider()
-                Pick("Sort by", query.order.name, options.orders.associate { it.name to it.title }) {
-                    change(query.copy(order = HistoryOrder.valueOf(it)))
-                }
+                second()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) { first() }
+                VerticalDivider(Modifier.height(32.dp))
+                Column(Modifier.weight(1f)) { second() }
             }
         }
     }

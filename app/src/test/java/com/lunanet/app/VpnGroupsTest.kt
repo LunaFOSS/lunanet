@@ -95,6 +95,19 @@ internal class VpnGroupsTest {
         assertEquals("", saved.connection("tail")!!.vpnGroup)
     }
 
+    @Test fun aLongLibraryKeepsItsControlsWithinReachAndShowsFilteredResultsFromTheTop() {
+        val cfg = collection(90, "")
+        app.settings.value = cfg.replace("connections", requireNotNull(cfg.connection("vpn-5")).change("favorite" to true))
+        ui.onNode(hasText("Network") and hasClickAction()).performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(45)
+        ui.onNodeWithText("Zürich 1").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Search VPNs").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Favorites").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Zürich 5").assertIsDisplayed()
+        ui.onNodeWithContentDescription("All").performClick()
+        ui.onNodeWithText("Zürich 1").assertIsDisplayed()
+    }
+
     @Test fun searchAndFiltersFindMembersOfClosedFoldersAndKeepTheLibraryIntact() {
         val cfg = collection(4)
         val second = requireNotNull(cfg.connection("vpn-2")).change("favorite" to true)

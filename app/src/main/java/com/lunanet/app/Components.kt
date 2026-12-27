@@ -215,9 +215,7 @@ internal fun DialogBack(close: () -> Unit) {
 @Composable
 internal fun HelpButton(title: String, icon: ImageVector = Icons.Outlined.Info, content: @Composable ColumnScope.() -> Unit) {
     var open by rememberMenuState(false)
-    IconButton(onClick = { open = true }) {
-        Icon(icon, title, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    CompactAction(title, icon) { open = true }
     if (!open) return
     val close = { open = false }
     DialogBack(close)
@@ -346,7 +344,7 @@ internal fun SheetPage(title: String, close: () -> Unit, visit: SheetVisit? = nu
             verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             titleAction?.invoke()
-            IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close") }
+            CompactAction("Close", Icons.Outlined.Close, onClick = close)
         }
         CompositionLocalProvider(
             LocalInDisclosure provides false, LocalGroupedRow provides false,
@@ -427,7 +425,7 @@ internal fun Toggle(title: String, detail: String, checked: Boolean, onChange: (
 
 @Composable
 internal fun MainButton(label: String, enabled: Boolean = true, icon: ImageVector? = null, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().revealSetting(label).heightIn(min = 50.dp),
         shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(14.dp)) {
         if (icon != null) {
             Icon(icon, null, Modifier.size(20.dp))

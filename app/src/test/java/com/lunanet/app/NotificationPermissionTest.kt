@@ -51,7 +51,6 @@ internal class NotificationPermissionTest {
         assertArrayEquals(arrayOf(permission), request.requestedPermissions)
         assertFalse(app.connectionNotificationsEnabled())
         ui.activityRule.scenario.recreate()
-        ui.onNodeWithContentDescription("Choose mode").performClick()
         ui.onNodeWithText("Firewall only").performClick()
         ui.onNodeWithText("Start firewall").assertIsEnabled()
         assertNull(shadowOf(ui.activity).lastRequestedPermission)

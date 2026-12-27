@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.InetAddress
 
 internal fun Doc.deviceRouteLabel(path: Doc): String {
     val route = path.text("route")
@@ -28,12 +29,29 @@ internal fun Doc.deviceRouteLabel(path: Doc): String {
 
 private fun Doc.serviceLabel() = "${text("protocol").uppercase()} · Port ${optInt("port")}"
 
-internal fun Doc.savedPeer(route: String, peer: Doc): Doc? {
-    val ips = peer.values("IPs").mapNotNull(::deviceAddress)
-    return rows("devices").firstOrNull { device ->
-        device.devicePaths().any { it.text("route") == route && deviceAddress(it.text("ip")) in ips }
+// Index saved paths once per settings snapshot. Identical IPs on different tailnets
+// must never share a device label. Keep the first saved match across IPv4 and IPv6.
+internal class SavedPeers(cfg: Doc) {
+    private val paths = buildMap<Pair<String, InetAddress>, IndexedValue<Doc>> {
+        for (device in cfg.rows("devices").withIndex()) {
+            for (path in device.value.devicePaths()) {
+                val ip = deviceAddress(path.text("ip")) ?: continue
+                putIfAbsent(path.text("route") to ip, device)
+            }
+        }
+    }
+
+    fun find(route: String, addresses: List<String>): Doc? {
+        if (paths.isEmpty()) return null
+        return addresses.mapNotNull { ip -> deviceAddress(ip)?.let { paths[route to it] } }
+            .minByOrNull { it.index }?.value
     }
 }
+
+internal fun Doc.savedPeer(route: String, peer: Doc) = SavedPeers(this).find(route, peer.values("IPs"))
+
+internal fun Doc.matchesSavedName(term: String) = name.contains(term, true) ||
+    text("hostname").contains(term, true) || text("virtual").contains(term, true)
 
 internal fun Doc.deviceEndpoint(service: Doc): String {
     val address = text("hostname").ifEmpty { text("virtual") }
@@ -126,7 +144,7 @@ private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Do
         CompactAction("Edit device", Icons.Outlined.Edit) { edit = true }
     }) {
         PageColumns(first = {
-            DeviceConnection(app, cfg, p, device)
+            DeviceConnection(app, cfg, p, device) { edit = true }
             Panel {
                 Line("Create a rule", joinFields(p.name, device.text("virtual")), Icons.AutoMirrored.Outlined.Rule, {
                     rule = device.deviceRule()
@@ -156,7 +174,7 @@ private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Do
 }
 
 @Composable
-private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc) {
+private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc, edit: () -> Unit) {
     val env = deviceEnvironment(app, cfg)
     val profile = app.liveProfile(cfg, p)
     val phase by app.phase.collectAsStateWithLifecycle()
@@ -179,7 +197,12 @@ private fun DeviceConnection(app: NetApplication, cfg: Doc, p: Doc, device: Doc)
     if (phase == Phase.ON) {
         SavedDevicePreview(app, cfg, profile, device, env, statuses)
     }
-    if (paths.size > 1) Section("Access paths")
+    if (paths.size > 1) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Section("Access paths")
+            TextButton(onClick = edit) { Text("Edit paths") }
+        }
+    }
     for ((index, path) in paths.withIndex()) {
         val route = path.text("route")
         val network = cfg.connection(route)

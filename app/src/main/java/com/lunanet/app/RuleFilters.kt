@@ -78,6 +78,13 @@ internal data class RuleQuery(
 
 // Keep search text, app names and folder selections in the visit, outside Android's saved state.
 internal class RuleView {
+    class Request(val section: RuleSection, val addRule: Boolean)
+    var request by mutableStateOf<Request?>(null)
+
+    fun open(section: RuleSection, addRule: Boolean = false) {
+        request = Request(if (addRule) RuleSection.USER else section, addRule)
+    }
+
     val expandedFolders = mutableStateOf(emptySet<String>())
     var query by mutableStateOf(RuleQuery())
     var searching by mutableStateOf(false)

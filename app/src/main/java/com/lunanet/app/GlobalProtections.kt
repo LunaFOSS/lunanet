@@ -23,20 +23,23 @@ internal val protectionRequirements = mapOf(
 
 private fun Doc.matchesProtectionApp(pkg: String) = pkg == "?" || packages().let { it.isEmpty() || pkg in it }
 
+@Composable
+private fun Doc.protectionsFor(pkg: String?) = remember(optJSONArray("protections"), pkg) {
+    rows("protections").filter { pkg == null || it.matchesProtectionApp(pkg) }
+}
+
 private val scopeFields = listOf("apps", "domains", "ips")
 private fun Doc.hasProtectionScope() = scopeFields.any { text(it).isNotBlank() }
 
 @Composable
 internal fun GlobalProtectionLink(app: NetApplication, cfg: Doc, profile: Doc, pkg: String? = null) {
     var open by rememberMenuState(false, pkg)
-    val protections = remember(cfg.optJSONArray("protections"), pkg) {
-        cfg.rows("protections").filter { pkg == null || it.matchesProtectionApp(pkg) }
-    }
+    val protections = cfg.protectionsFor(pkg)
     val detail = if (protections.isEmpty()) {
         if (pkg == null) "Restrict routes across all profiles" else "None for this app"
     } else "${protections.count { it.optBoolean("enabled") }} of ${protections.size} on · All profiles"
     Line("Global protections", detail, Icons.Outlined.Lock, { open = true })
-    if (open) GlobalProtections(app, cfg, profile, pkg, protections) { open = false }
+    if (open) GlobalProtections(app, cfg, profile, pkg) { open = false }
 }
 
 @Composable
@@ -51,9 +54,10 @@ private fun ProtectionHelp() {
 }
 
 @Composable
-private fun GlobalProtections(
-    app: NetApplication, cfg: Doc, profile: Doc, pkg: String?, protections: List<Doc>, close: () -> Unit,
+internal fun GlobalProtections(
+    app: NetApplication, cfg: Doc, profile: Doc, pkg: String? = null, close: () -> Unit,
 ) {
+    val protections = cfg.protectionsFor(pkg)
     var editing by rememberMenuState<Doc?>(null, pkg)
     var enabling by rememberMenuState<Doc?>(null, pkg)
     fun toggle(item: Doc, enabled: Boolean) {

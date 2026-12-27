@@ -35,8 +35,10 @@ internal fun HistoryScreen(
     val deletion by history.deletion.collectAsStateWithLifecycle()
     val busy = deletion?.running == true || !state.ready
     val source = navigation.source
+    val destination = navigation.destination
+    if (destination != null) SideEffect { navigation.opened(destination) }
     var settings by rememberMenuState(false)
-    var investigating by rememberMenuState(false)
+    var investigating by rememberMenuState(false, initial = destination == ActivityDestination.BOOKMARKS)
     var bookmarking by remember { mutableStateOf<List<HistoryEntry>?>(null) }
     var exporting by remember { mutableStateOf<List<HistoryEntry>?>(null) }
     var searching by remember { mutableStateOf<List<HistoryEntry>?>(null) }
@@ -79,11 +81,17 @@ internal fun HistoryScreen(
     val sessionStart = state.sessionStart
     val labels = historyLabels(rows)
     val saved = rememberSavedActivityViews(app)
-    var showSaved by rememberMenuState(false, view)
-    var showAlerts by rememberMenuState(false, view)
-    var reports by rememberMenuState<ReportRequest?>(null, view)
+    var showSaved by rememberMenuState(false, view, destination == ActivityDestination.SAVED_VIEWS)
+    var showAlerts by rememberMenuState(false, view, destination == ActivityDestination.ALERT_HISTORY)
+    var reports by rememberMenuState<ReportRequest?>(null, view,
+        if (destination == ActivityDestination.REPORTS) ReportRequest(null, query.reportPeriod(daily), labels) else null)
     val openReport: (ReportSubject) -> Unit = { reports = ReportRequest(it, query.reportPeriod(daily), labels) }
     val openSaved = { showSaved = true }
+    var watch by rememberMenuState<Pair<SavedActivityView, Boolean>?>(null, view)
+    val watchTraffic = {
+        val active = saved.firstOrNull { it.id == view.savedId && it.query == query }
+        watch = (active ?: SavedActivityView(newId(), "", source, query)) to (active == null)
+    }
     val revision by app.databases.revision.collectAsStateWithLifecycle()
     val trackers = remember(revision) { ActivityTrackers { app.noBackupFilesDir } }
     view.editor?.let { draft ->
@@ -116,7 +124,7 @@ internal fun HistoryScreen(
             }
         }
         key(view) {
-            HistoryList(view, result != null) { stacked ->
+            HistoryList(view, result != null) { stacked, scroll, pinToolbar ->
                 val shown = result
                 val noRecords = rows.isEmpty()
                 val controls = !noRecords || running || view.filtering || view.searching || query != source.defaultQuery
@@ -157,7 +165,7 @@ internal fun HistoryScreen(
                         if (!noRecords && daily) UsageSummary(shown, query, view)
                     }
                 }
-                if (controls && !state.unsupportedVersion) item("activity-controls") {
+                if (controls && !state.unsupportedVersion) {
                     val matching = shown?.matching.orEmpty()
                     val browse: (() -> Unit)? = if (!daily && shown?.hasHttp == true)
                         ({ browsing = matching.filter { it.canInspectHttp } }) else null
@@ -170,21 +178,32 @@ internal fun HistoryScreen(
                     val map: (() -> Unit)? = if (daily || query.group == HistoryField.COUNTRY) null else ({
                         path.add(HistoryView(query.copy(group = HistoryField.COUNTRY, order = HistoryOrder.BYTES)))
                     })
-                    HistoryControls(source, running, view, labels, results, trackers, map, browse, searchCapture, export,
-                        openSettings.takeIf { state.ready && (!running || daily) },
-                        delete = if (busy) null else ({ ids -> deleting = source to ids }),
-                        saved = saved, showSaved = openSaved, navigation = navigation,
-                        bookmark = if (daily || busy || matching.isEmpty()) null else ({ bookmarking = matching }),
-                        alerts = if (saved.any { it.alert != null }) ({ showAlerts = true }) else null)
-                    if (!noRecords && daily && !view.filtering) UsageNetworks(query, view::change)
-                    if (state.ready && shown != null && results == null && (!noRecords || query != source.defaultQuery)) {
-                        Text(if (sessionStart == 0L && query.period == HistoryPeriod.SESSION) "No current session"
-                        else if (query.appGroup?.available == false) "Choose an available app group"
-                        else if (HistoryFilter.ACTIVE in query.filters && query.filters.size == 1 &&
-                            query.exact.isEmpty() && query.selectedApps.isEmpty() && query.selectedCategories.isEmpty() && query.selectedCountries.isEmpty() &&
-                            query.dnsResponses.isEmpty() && query.search.isEmpty()) "No active connections" else "No matches",
-                            style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { view.reset(source.defaultQuery) }) { Text("Clear filters") }
+                    val toolbar: @Composable () -> Unit = {
+                        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
+                            ActivityToolbar(source, view, results, saved, openSaved, reveal = {
+                                if (scroll.firstVisibleItemIndex > 0) scroll.requestScrollToItem(1)
+                            }) {
+                                ActivityActions(source, view, matching, trackers, map, browse, searchCapture,
+                                    export, openSettings, delete = if (busy) null else ({ ids -> deleting = source to ids }),
+                                    bookmark = if (daily || busy || matching.isEmpty()) null else ({ bookmarking = matching }),
+                                    watch = watchTraffic, alerts = { showAlerts = true })
+                            }
+                        }
+                    }
+                    if (pinToolbar) stickyHeader("activity-toolbar") { toolbar() }
+                    else item("activity-toolbar") { toolbar() }
+                    item("activity-controls") {
+                        HistoryControls(source, running, view, labels, results, saved, navigation)
+                        if (!noRecords && daily && !view.filtering) UsageNetworks(query, view::change)
+                        if (state.ready && shown != null && results == null && (!noRecords || query != source.defaultQuery)) {
+                            Text(if (sessionStart == 0L && query.period == HistoryPeriod.SESSION) "No current session"
+                            else if (query.appGroup?.available == false) "Choose an available app group"
+                            else if (HistoryFilter.ACTIVE in query.filters && query.filters.size == 1 &&
+                                query.exact.isEmpty() && query.selectedApps.isEmpty() && query.selectedCategories.isEmpty() && query.selectedCountries.isEmpty() &&
+                                query.dnsResponses.isEmpty() && query.search.isEmpty()) "No active connections" else "No matches",
+                                style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { view.reset(source.defaultQuery) }) { Text("Clear filters") }
+                        }
                     }
                 }
                 if (shown != null && query.group == HistoryField.ROW) {
@@ -211,6 +230,9 @@ internal fun HistoryScreen(
         }
     }
 
+    watch?.let { (target, creating) ->
+        ActivityAlertEditor(app, target, labels, creating = creating) { watch = null }
+    }
     if (showSaved) SavedViews(app, saved, view, navigation, state, running, labels, trackers) { showSaved = false }
 
     if (showAlerts) ActivityAlertHistory(app, close = { showAlerts = false }, open = navigation::openEvent)
@@ -321,7 +343,10 @@ private fun ActivityTabs(source: HistorySource, hasEvents: Boolean, select: (His
 }
 
 @Composable
-private fun HistoryList(view: HistoryView, ready: Boolean, content: LazyListScope.(stacked: Boolean) -> Unit) {
+private fun HistoryList(
+    view: HistoryView, ready: Boolean,
+    content: LazyListScope.(stacked: Boolean, scroll: LazyListState, pinToolbar: Boolean) -> Unit,
+) {
     // A header-only first layout would clamp the restored position to the top.
     var restoring by remember { mutableStateOf(view.index > 0 || view.offset > 0) }
     if (restoring && !ready) return
@@ -339,7 +364,7 @@ private fun HistoryList(view: HistoryView, ready: Boolean, content: LazyListScop
         val heights = if (view.query.group == HistoryField.COUNTRY) view.countryHeights else null
         ScrollList(Modifier.fillMaxSize(), state = scroll, heights = heights,
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)) {
-            content(stacked)
+            content(stacked, scroll, maxHeight >= 320.dp)
         }
     }
 }

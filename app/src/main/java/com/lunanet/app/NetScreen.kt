@@ -6,11 +6,13 @@ import kotlinx.coroutines.flow.first
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,8 +60,9 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     var confirmMode by remember(p.id) { mutableStateOf<ModeRequest?>(null) }
     val phase by app.phase.collectAsStateWithLifecycle()
     val on = phase != Phase.OFF
-    var switching by remember(cfg, p, phase) { mutableStateOf(false) }
-    val switchVpn: (() -> Unit)? = if (!applying && (phase == Phase.ON || phase == Phase.OFF) &&
+    val automaticDefault = "default" in app.automationControls(p)
+    var switching by remember(cfg, p, phase, automaticDefault) { mutableStateOf(false) }
+    val switchVpn: (() -> Unit)? = if (!automaticDefault && !applying && (phase == Phase.ON || phase == Phase.OFF) &&
         cfg.hasVpnAlternatives(p)) ({ switching = true }) else null
     var serverChoice by remember(cfg, p, on) { mutableStateOf<ServerChoice?>(null) }
     var disable by remember(cfg, p, on) { mutableStateOf<Doc?>(null) }
@@ -237,7 +240,14 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
         }
     }
     NetFrame(tab, settings, ::navigate, snackbar, topBar = {
-        TopAppBar(expandedHeight = if (landscapeWindow()) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight, title = {
+        val query = settingsNavigation.search
+        if (query != null) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(end = 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                CompactAction("Close search", Icons.AutoMirrored.Outlined.ArrowBack) { settingsNavigation.search = null }
+                SettingsSearchField(query) { settingsNavigation.search = it }
+            }
+        } else TopAppBar(expandedHeight = if (landscapeWindow()) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight, title = {
             Text(when {
                 settings -> "Settings"
                 tab == Screen.Home -> "Luna Net"
@@ -245,23 +255,29 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
             }, style = MaterialTheme.typography.titleLarge, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }, navigationIcon = {
-            if (settings) IconButton(onClick = settingsNavigation::close) { Icon(Icons.Outlined.Close, "Close settings") }
+            if (settings) CompactAction("Close settings", Icons.Outlined.Close, onClick = settingsNavigation::close)
         }, actions = {
             FirewallBadge(app) { navigation.firewallRequest = "" }
-            if (settings) {
-                val searching = settingsNavigation.search != null
-                CompactAction(if (searching) "Close search" else "Search settings", Icons.Outlined.Search,
-                    toggled = searching) { settingsNavigation.search = if (searching) null else "" }
-            } else {
-                if (tab != Screen.Activity) ProfileButton(cfg, p) { shortcut = Shortcut.PROFILES }
+            if (!settings && tab != Screen.Activity) ProfileButton(cfg, p) { shortcut = Shortcut.PROFILES }
+            if (settings || tab == Screen.Home) {
+                CompactAction("Search Luna Net", Icons.Outlined.Search) { settingsNavigation.search = "" }
+            }
+            if (!settings) {
                 CompactAction("Settings", Icons.Outlined.Settings, onClick = settingsNavigation::show)
             }
         })
     }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (settings) SettingsScreen(app, cfg, p, settingsNavigation)
-            else scrollPositions.SaveableStateProvider(tab.name) {
+            if (settings) {
+                val features = if (settingsNavigation.search == null) emptyList() else remember(cfg, p, switchVpn) {
+                    featureLinks(cfg, p, { editLink = it }, switchVpn)
+                }
+                SettingsScreen(app, cfg, p, settingsNavigation, features) { result ->
+                    navigate(result.tab)
+                    result.launch(navigation)
+                }
+            } else scrollPositions.SaveableStateProvider(tab.name) {
                 when (tab) {
                     Screen.Home -> key(homeRequest) {
                         Dashboard(app, cfg, p, env, phase, links, draft, { draft = it?.takeUnless { pick -> pick == cfg.homeChoice(p) } },

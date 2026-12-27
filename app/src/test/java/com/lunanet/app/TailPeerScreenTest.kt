@@ -35,15 +35,24 @@ internal class TailPeerScreenTest {
     private fun link(peers: List<Doc>, ready: Boolean = false) = doc("ID" to id, "State" to "Running",
         "Tail" to doc("State" to "Running", "Suffix" to "home.ts.net", "Peers" to JSONArray(peers), "ExitReady" to ready))
 
-    private fun open(peers: List<Doc>, exit: String = "", scale: String = "1") {
+    private fun open(peers: List<Doc>, exit: String = "", scale: String = "1", automated: Boolean = false) {
         ui.awaitText("Import VPN file")
         app.vault.useTestKey()
         val network = doc("id" to id, "name" to "Personal network", "host" to "phone", "kind" to "tail", "exit" to exit)
         val cfg = initial().replace("connections", network).change("uiScale" to scale)
-        val p = cfg.profiles.single().toggleLink(id, true).change("route" to "direct", "tailRoutes" to true)
-        app.settings.value = cfg.withProfile(p)
+        val p = cfg.profiles.single().toggleLink(id, !automated).change("route" to "direct", "tailRoutes" to true)
+        val saved = cfg.withProfile(p)
+        val env = doc("network" to "wifi")
+        if (automated) {
+            val connect = doc("id" to newId(), "name" to "Remote access", "enabled" to true,
+                "trigger" to "mobile", "action" to "connect", "target" to id)
+            val auto = saved.change(AUTOMATIONS to JSONArray(listOf(connect)), "automatic" to true)
+            env.put("network", "mobile")
+            app.settings.value = auto
+            app.automation.publish(AutomationSession().evaluate(auto, env, 0))
+        } else app.settings.value = saved
         app.appliedProfile.value = p
-        app.environment.value = doc("network" to "wifi")
+        app.environment.value = env
         app.links.value = listOf(link(peers, exit.isNotBlank()))
         app.phase.value = Phase.ON
         ui.onNodeWithText("Network").performClick()
@@ -54,6 +63,36 @@ internal class TailPeerScreenTest {
 
     private fun back() = ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
     private fun openExits() = ui.onNode(hasText("Exit node") and hasClickAction()).performScrollTo().performClick()
+
+    @Test fun automaticallyConnectedPeersAppearInBothRoutingAndDeviceDetails() {
+        open(listOf(router), automated = true)
+        ui.onNodeWithText("Save and connect").assertDoesNotExist()
+        ui.onNodeWithText("Automatic routing").performScrollTo().performClick()
+        ui.onNode(hasText("router.home.ts.net") and hasAnyAncestor(dialogWithText("Automatic Tailscale routing")))
+            .performScrollTo().performClick()
+        ui.onNode(hasText("Save device") and hasAnyAncestor(dialogWithText("Tailscale device"))).assertHasClickAction()
+        assertFalse(id in app.settings.value!!.profiles.single().activeIds)
+    }
+
+    @Test fun bothPeerListsFindSavedDevicesByTheAddressUsedInApps() {
+        val peers = listOf(nas) + List(9) { index ->
+            nas.change("ID" to "host-$index", "Name" to "host-$index.home.ts.net",
+                "IPs" to JSONArray(listOf("100.66.0.${index + 1}")))
+        }
+        open(peers)
+        val saved = doc("id" to newId(), "name" to "Storage", "route" to id, "ip" to "100.64.0.2",
+            "hostname" to "files.home", "virtual" to "198.18.0.4")
+        app.settings.value = app.settings.value!!.saveDevice(saved)
+        ui.onNodeWithText("Devices").performClick()
+        ui.onNodeWithText("Search devices, IPs or subnets").performTextInput("FILES.HOME")
+        ui.onNodeWithText("nas.home.ts.net").assertTextContains("Saved as Storage", substring = true)
+        ui.onNodeWithText("host-0.home.ts.net").assertDoesNotExist()
+        back()
+        ui.onNodeWithText("Automatic routing").performScrollTo().performClick()
+        ui.onNodeWithText("Search devices, networks or IPs").performTextInput("198.18.0.4")
+        ui.onNodeWithText("nas.home.ts.net").assertTextContains("Saved as Storage", substring = true).performClick()
+        ui.onNodeWithText("Storage").assertHasClickAction()
+    }
 
     @Test fun savingAnExitKeepsTheProfileRoutingChangeMadeFromTheNetworkEditor() {
         open(listOf(nas.change("Online" to true), router))

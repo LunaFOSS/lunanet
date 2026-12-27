@@ -22,7 +22,7 @@ internal sealed interface FolderAction {
 
 @Composable
 internal fun FolderMenu(
-    moveLabel: String? = "Move connections", reorder: (() -> Unit)? = null, compact: Boolean = false,
+    moveLabel: String? = "Move connections", compact: Boolean = false,
     choose: (FolderAction) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -40,11 +40,6 @@ internal fun FolderMenu(
                 onClick = { open = false; choose(FolderAction.Create) })
             if (moveLabel != null) DropdownMenuItem(text = { Text(moveLabel) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                 onClick = { open = false; choose(FolderAction.Move) })
-            if (reorder != null) {
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("Reorder rules") }, leadingIcon = { Icon(Icons.Outlined.SwapVert, null) },
-                    onClick = { open = false; reorder() })
-            }
         }
     }
 }

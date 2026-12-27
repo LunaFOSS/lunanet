@@ -28,7 +28,8 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
     var delete by remember { mutableStateOf(false) }
     val fresh = existing == null
     val connected = phase != Phase.OFF
-    val active = initial.id in p.activeIds
+    val profile = app.liveProfile(cfg, p)
+    val active = initial.id in profile.activeIds
     val tail = initial.isTail
     val firstTail = fresh && cfg.connections.none { it.isTail }
     var setupRouting by retain(p.id) { mutableStateOf(p.optBoolean("tailRoutes") || firstTail) }
@@ -122,7 +123,7 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
                     if (forMode == null) {
                         HorizontalDivider()
                         val state = if (p.optBoolean("tailRoutes")) "On" else "Off"
-                        Line("Automatic routing", "$state · Selected networks in ${p.name}",
+                        Line("Automatic routing", "$state · Private devices and subnets in ${p.name}",
                             Icons.Outlined.Route, { routing = true })
                     }
                 }
@@ -164,26 +165,30 @@ internal fun ConnectionEditor(app: NetApplication, cfg: Doc, p: Doc, initial: Do
                 node?.text("Suffix")?.takeIf { it.isNotEmpty() }?.let { Line("MagicDNS domain", it) }
             }
         } else {
-            Panel {
-                Line(initial.name, status?.linkState() ?: if (active) "Starts with Luna Net" else "Saved on this phone", Icons.Outlined.VpnKey)
-                Line("DNS in this file", initial.values("dns").joinToString().ifBlank { "None" }, Icons.Outlined.Dns)
-            }
-            Section("Organize this VPN")
-            Field("Name", draft.name) { update("name", it) }
-            for ((key, title) in mapOf("provider" to "Provider", "country" to "Country or region", "city" to "City"))
-                Field(title, draft.text(key)) { update(key, it) }
-            VpnGroupField(cfg, draft) { update("group", it) }
-            Disclosure("WireGuard details") {
-                Line("Endpoint", draft.text("endpoint"))
-                val endpoints = status?.values("Endpoints").orEmpty().ifEmpty { listOf(draft.text("endpoint")) }
-                AddressLocations("VPN server locations", endpoints)
-                AddressLocations("DNS server locations", draft.values("dns"))
-                Line("Addresses", draft.values("addresses").joinToString())
-                Line("Allowed IPs", draft.values("allowed").joinToString())
-                status?.optLong("Handshake")?.takeIf { it > 0 }?.let {
-                    Line("Last handshake", Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm:ss")))
+            PageColumns(first = {
+                Panel {
+                    val state = status?.linkState() ?: if (active) "Starts with Luna Net" else "Saved on this phone"
+                    Line(initial.name, joinFields(state, cfg.connectionUse(profile, initial)), Icons.Outlined.VpnKey)
+                    Line("DNS in this file", initial.values("dns").joinToString().ifBlank { "None" }, Icons.Outlined.Dns)
                 }
-            }
+                Disclosure("WireGuard details") {
+                    Line("Endpoint", draft.text("endpoint"))
+                    val endpoints = status?.values("Endpoints").orEmpty().ifEmpty { listOf(draft.text("endpoint")) }
+                    AddressLocations("VPN server locations", endpoints)
+                    AddressLocations("DNS server locations", draft.values("dns"))
+                    Line("Addresses", draft.values("addresses").joinToString())
+                    Line("Allowed IPs", draft.values("allowed").joinToString())
+                    status?.optLong("Handshake")?.takeIf { it > 0 }?.let {
+                        Line("Last handshake", Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm:ss")))
+                    }
+                }
+            }, second = {
+                Section("Organize this VPN")
+                Field("Name", draft.name) { update("name", it) }
+                VpnGroupField(cfg, draft) { update("group", it) }
+                for ((key, title) in mapOf("provider" to "Provider", "country" to "Country or region", "city" to "City"))
+                    Field(title, draft.text(key)) { update(key, it) }
+            })
         }
         if (issue.isNotEmpty()) Text(issue, color = MaterialTheme.colorScheme.error)
         if (!nameOk) Caption("Enter a connection name.")

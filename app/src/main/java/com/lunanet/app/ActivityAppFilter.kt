@@ -91,7 +91,7 @@ internal fun ActivityGroupPicker(
             item {
                 when {
                     available == null -> DelayedProgress()
-                    available.isNullOrEmpty() -> Caption("Create an app group in Rules → Firewall → App groups.")
+                    available.isNullOrEmpty() -> Caption("Create an app group in Rules → Lists & groups → App groups.")
                     else -> {
                         if (available.orEmpty().size > 5 || search.isNotBlank()) {
                             Field("Search groups, profiles or packages", search) { search = it }

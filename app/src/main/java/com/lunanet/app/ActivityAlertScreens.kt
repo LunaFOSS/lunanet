@@ -79,7 +79,6 @@ internal fun ActivityAlertEditor(
     val cooldown = minutes.toIntOrNull()
     val period = watchPeriod
     val problem = when {
-        creating && name.isBlank() -> "Enter a view name."
         !enabled -> ""
         kind == AlertKind.SPIKE && !period.supportsComparison -> "Choose a view with a comparison period, such as Today."
         threshold == null || threshold <= 0L -> "Enter a positive amount within range."
@@ -99,9 +98,14 @@ internal fun ActivityAlertEditor(
         Panel {
             if (creating) {
                 Field("Saved view name", name) { name = it }
-                Caption(view.query.reportScope(labels))
-                Pick("Time period", period.name, HistoryPeriod.entries.filter { it != HistoryPeriod.CUSTOM }
-                    .associate { it.name to it.title }, searchable = false) { watchPeriod = HistoryPeriod.valueOf(it) }
+                Caption(view.query.viewFilters(labels).ifBlank { "All activity" })
+                val periods = HistoryPeriod.entries.filter { item ->
+                    (item != HistoryPeriod.CUSTOM || view.query.period == item) &&
+                        (view.source != HistorySource.DAILY || !item.requiresExactTime)
+                }
+                Pick("Time period", period.name, periods.associate {
+                    it.name to if (it == HistoryPeriod.CUSTOM) "${view.query.from} – ${view.query.through}" else it.title
+                }, searchable = false) { watchPeriod = HistoryPeriod.valueOf(it) }
             } else {
                 Line(view.name, joinFields(view.source.title, period.title), leading = { SavedViewIcon(view) },
                     description = view.query.viewFilters(labels))
@@ -146,7 +150,8 @@ internal fun ActivityAlertEditor(
             if (view.source == HistorySource.DAILY) Caption("Alerts check individual events as they happen. Daily totals can cover older activity.")
         }
         if (problem.isNotEmpty() || error.isNotEmpty()) RuleWarning(problem.ifEmpty { error })
-        MainButton(if (saving) "Saving…" else if (creating) "Save view and alert" else "Save alert", problem.isEmpty() && !saving) {
+        val valid = problem.isEmpty() && (!creating || name.isNotBlank())
+        MainButton(if (saving) "Saving…" else if (creating) "Save view and alert" else "Save alert", valid && !saving) {
             save(if (!enabled) initial.copy(enabled = false) else ActivityAlert(kind, requireNotNull(threshold),
                 perApp && kind != AlertKind.APP, requireNotNull(cooldown)))
         }

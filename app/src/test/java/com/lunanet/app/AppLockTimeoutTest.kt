@@ -106,7 +106,7 @@ internal class AppLockTimeoutTest {
         unlock()
         ui.awaitText("Rules")
         ui.onNodeWithText("Rules").performClick()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithContentDescription("Settings").performClick()
         ui.onNodeWithText("Appearance").performScrollTo().performClick()
         ui.onNodeWithContentDescription("Custom accent").performClick()
@@ -131,7 +131,7 @@ internal class AppLockTimeoutTest {
         back()
         ui.onNodeWithContentDescription("Close settings").assertIsDisplayed()
         back()
-        ui.onNodeWithText("Filter lists").assertIsSelected()
+        ui.onNodeWithText("Lists & groups").assertIsSelected()
         back()
         ui.onNodeWithText("Your rules").assertIsSelected()
     }

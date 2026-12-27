@@ -65,8 +65,8 @@ internal class NavigationTest {
     @Config(sdk = [35], qualifiers = "en-rUS-w320dp-h568dp")
     @Test fun settingsSearchOpensTheControlAndKeepsResultsOnBack() {
         ui.onNodeWithContentDescription("Settings").performClick()
-        ui.onNodeWithContentDescription("Search settings").performClick()
-        val field = ui.onNodeWithText("Search settings")
+        ui.onNodeWithContentDescription("Search Luna Net").performClick()
+        val field = ui.onNode(hasSetTextAction())
         field.performTextReplacement("capture storage")
         ui.onNodeWithText("Appearance").assertDoesNotExist()
         ui.preview("settings-search")
@@ -80,11 +80,59 @@ internal class NavigationTest {
         ui.onNodeWithText("Open Android VPN settings").assertIsDisplayed()
         back()
         field.performTextReplacement("nonexistent")
-        ui.onNodeWithText("No matching settings").assertIsDisplayed()
+        ui.onNodeWithText("No matching features or settings").assertIsDisplayed()
         back()
         ui.onNodeWithText("Appearance").performScrollTo().assertIsDisplayed()
         back()
         ui.onNodeWithText("Home").assertIsSelected()
+    }
+
+    @Test fun homeSearchOpensFeaturesInTheirTabsAndDoesNotLeaveSettingsBehind() {
+        fun search(query: String, result: String) {
+            ui.onNodeWithContentDescription("Search Luna Net").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement(query)
+            ui.onNodeWithText(result).performClick()
+        }
+        search("home lan", "Saved devices")
+        ui.onNode(dialogWithText("Saved devices")).assertIsDisplayed()
+        back()
+        network.assertIsSelected()
+        back()
+        search("whois", "Domain & IP lookup")
+        ui.onNode(dialogWithText("Domain & IP lookup")).assertIsDisplayed()
+        back()
+        ui.onNode(hasText("Tools") and hasClickAction()).assertIsSelected()
+        back()
+        search("split tunneling", "Add rule")
+        ui.onNodeWithText("Block a website").assertExists()
+        back()
+        ui.onNodeWithText("Your rules").assertIsSelected()
+        back()
+        search("reports", "Network reports")
+        ui.awaitText("Network reports")
+        ui.onNode(dialogWithText("Network reports")).assertIsDisplayed()
+        back()
+        ui.onNode(hasText("Activity") and hasClickAction()).assertIsSelected()
+        back()
+        ui.onNodeWithText("Home").assertIsSelected()
+        tapAndBack(ui.onNodeWithContentDescription("Search Luna Net"))
+        ui.onNodeWithText("Home").assertIsSelected()
+    }
+
+    @Test fun exitNodeSearchGoesToTheChosenTailnetWithoutChangingIt() {
+        val app = ui.activity.application as NetApplication
+        val first = doc("id" to "one", "name" to "Office", "kind" to "tail", "host" to "test-office")
+        val second = doc("id" to "two", "name" to "Lab", "kind" to "tail", "host" to "test-lab")
+        val cfg = initial().replace("connections", first).replace("connections", second)
+        app.settings.value = cfg
+        ui.onNodeWithContentDescription("Search Luna Net").performClick()
+        ui.preview("feature-index")
+        ui.onNode(hasSetTextAction()).performTextReplacement("exit node")
+        ui.onNodeWithText("Tailscale settings · Lab").performClick()
+        ui.onNode(hasText("Lab") and hasAnyAncestor(dialogWithText("Tailscale"))).assertIsDisplayed()
+        back()
+        network.assertIsSelected()
+        assertTrue(app.settings.value === cfg)
     }
 
     @Test fun sessionSummaryOpensCurrentTrafficWithoutLosingThePreviousActivityVisit() {
@@ -312,7 +360,7 @@ internal class NavigationTest {
 
     @Test fun toolsOpenIndependentlyAndCloseToTheSamePage() {
         ui.onNodeWithText("Rules").performClick()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithText("Create a list").assertIsDisplayed()
         ui.preview("filter-lists")
         ui.onNodeWithText("Tools").performClick()
@@ -332,7 +380,7 @@ internal class NavigationTest {
         ui.onNode(hasText("Tools") and hasClickAction()).assertIsSelected()
         ui.onNode(isDialog()).assertDoesNotExist()
         back()
-        ui.onNodeWithText("Filter lists").assertIsSelected()
+        ui.onNodeWithText("Lists & groups").assertIsSelected()
         back()
         ui.onNodeWithText("Your rules").assertIsSelected()
     }
@@ -354,10 +402,10 @@ internal class NavigationTest {
         back()
         ui.onNodeWithText("Move rules").assertDoesNotExist()
         row.assertIsDisplayed()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithText("Create a list").performClick()
         back()
-        ui.onNodeWithText("Filter lists").assertIsSelected()
+        ui.onNodeWithText("Lists & groups").assertIsSelected()
         back()
         ui.onNodeWithText("Your rules").assertIsSelected()
         assertEquals(top, row.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
@@ -385,11 +433,11 @@ internal class NavigationTest {
         organize.assertIsDisplayed()
         val height = ui.onNodeWithText("Add rule").fetchSemanticsNode().boundsInRoot.height
         check(height <= 1.25f * organize.fetchSemanticsNode().boundsInRoot.height) { "Add rule wrapped onto multiple lines" }
+        ui.onNodeWithContentDescription("Reorder rules").assertIsDisplayed()
         ui.preview("rules-compact")
         organize.performClick()
         ui.onNodeWithText("New folder").assertIsDisplayed()
         ui.onNodeWithText("Move rules").assertIsDisplayed()
-        ui.onNodeWithText("Reorder rules").assertIsDisplayed()
         back()
         ui.onNodeWithText("Tools").performClick()
         ui.onNodeWithText("Check public IP").assertIsDisplayed()

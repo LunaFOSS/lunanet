@@ -1,6 +1,7 @@
 package com.lunanet.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,6 +44,15 @@ internal class ServerFilters {
     var searching by mutableStateOf(false)
     var filter by mutableStateOf(ServerFilter.ALL)
     val folders = VpnFolders()
+    class Request(val setting: NetworkSetting?)
+    var pending by mutableStateOf<Request?>(null)
+        private set
+
+    fun open(setting: NetworkSetting) { pending = Request(setting) }
+    fun openAdd() { pending = Request(null) }
+    fun consume(request: Request) {
+        if (pending === request) pending = null
+    }
 
     fun reset() {
         closeSearch()
@@ -63,10 +73,16 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     val query = filters.query
     val filter = filters.filter
     val exits = LocalExitLabels.current
-    var setting by retain(p.id) { mutableStateOf<NetworkSetting?>(null) }
-    setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
     val connections = remember(cfg) { cfg.connections }
-    var add by retain(connections.size) { mutableStateOf(false) }
+    val request = filters.pending
+    var setting by retain(p.id) { mutableStateOf(request?.setting) }
+    var add by retain(connections.size) { mutableStateOf(request != null && request.setting == null) }
+    if (request != null) SideEffect {
+        setting = request.setting
+        add = request.setting == null
+        filters.consume(request)
+    }
+    setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
     if (connections.isEmpty() && (filters.searching || filter != ServerFilter.ALL)) {
         LaunchedEffect(Unit) {
             filters.reset()
@@ -93,14 +109,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     val ordered = remember(cfg, live, query, filter, exits) {
         val terms = query.vpnSearchTerms()
         connections.filter { c ->
-            when (filter) {
-                ServerFilter.FAVORITES -> c.optBoolean("favorite")
-                ServerFilter.RECENT -> c.optLong("recent") > 0
-                ServerFilter.SELECTED -> c.id in ids
-                ServerFilter.TAILSCALE -> c.isTail
-                ServerFilter.WIREGUARD -> c.isVpn
-                ServerFilter.ALL -> true
-            } && c.matchesVpnQuery(terms, exits[c.id])
+            filter.includes(c, ids) && c.matchesVpnQuery(terms, exits[c.id])
         }.sortedWith(if (filter == ServerFilter.RECENT) compareByDescending { it.optLong("recent") }
             else compareBy({ it.id != live.internet }, { it.id !in ids }, { it.text("provider") }, { it.text("country") }, { it.name }))
     }
@@ -126,7 +135,8 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                 Line("Move to folder", c.vpnGroup.ifEmpty { "No folder" }, Icons.AutoMirrored.Outlined.DriveFileMove,
                     { folderAction = FolderAction.MoveOne(c) })
                 Line("Route apps through ${c.name}", "Choose apps and create a rule", Icons.Outlined.Widgets, { addRule(c) })
-                if (c.id == p.internet) Line("Change default connection", icon = Icons.Outlined.Language, onClick = defaults)
+                if ("default" in controls) Line("Default connection", "Controlled by ${controls["default"]}", Icons.Outlined.Bolt)
+                else if (c.id == p.internet) Line("Change default connection", icon = Icons.Outlined.Language, onClick = defaults)
                 else if (available && (c.isVpn || c.text("exit").isNotEmpty()))
                     Line("Use as default", "For traffic without a matching rule", Icons.Outlined.Language, { select(c, false) })
             }
@@ -157,16 +167,17 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     }
     @Composable
     fun defaultsPanel() {
-        AutomationSummary(app, cfg, p)
-        NetworkDefaults(app, cfg, live, defaults, switchVpn) { setting = it }
-        if (!on && !first) {
-            Spacer(Modifier.height(10.dp))
-            MainButton("Start Luna Net", onClick = start)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AutomationSummary(app, cfg, p)
+            NetworkDefaults(app, cfg, live, defaults, switchVpn) { setting = it }
+            if (!on && !first) MainButton("Start Luna Net", onClick = start)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val wide = canSplitPage(maxWidth)
         val compact = (if (wide) maxWidth / 2 else maxWidth) < 345.dp * LocalDensity.current.fontScale
+        // Keep search and filters close in long lists, but give short windows the full height.
+        val pinActions = !filters.searching && maxHeight >= 460.dp * LocalDensity.current.fontScale && !compact
         LaunchedEffect(revealFolder, folders, wide) {
             val name = revealFolder ?: return@LaunchedEffect
             if (name !in folders) return@LaunchedEffect
@@ -176,7 +187,11 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
             val expanded = before.filter { filters.folders.expanded("group:$it") }.toSet()
             val headers = if (wide) 1 else 2
             val index = headers + before.size + expanded.size + connections.count { it.vpnGroup in expanded }
-            if (index > headers && list.layoutInfo.visibleItemsInfo.none { it.key == "tools:group:$name" }) list.scrollToItem(index)
+            val visible = list.layoutInfo.visibleItemsInfo
+            val inset = if (pinActions) visible.firstOrNull { it.key == "vpn-actions" }?.size ?: 0 else 0
+            if (index > headers && visible.none { it.key == "tools:group:$name" && it.offset >= inset }) {
+                list.scrollToItem(index, -inset)
+            }
             revealFolder = null
         }
         Row(Modifier.widthIn(max = pageWidth()).fillMaxSize()) {
@@ -194,29 +209,12 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                     }
                     return@ScrollList
                 }
-                item("vpn-actions") {
+                val actions: @Composable () -> Unit = {
                     val showFilters = connections.size > 1 || filter != ServerFilter.ALL || filters.searching
                     if (filters.searching) {
-                        val focus = remember { FocusRequester() }
-                        OutlinedTextField(query, {
+                        VpnSearchField(query, focusSearch, focused = { focusSearch = false }, close = filters::closeSearch) {
                             filters.query = it
                             list.requestScrollToItem(0)
-                        }, Modifier.fillMaxWidth().focusRequester(focus),
-                            label = { Text("Search by name, provider or location") }, singleLine = true,
-                            leadingIcon = {
-                                CompactAction("Close search", Icons.AutoMirrored.Outlined.ArrowBack) { filters.closeSearch() }
-                            },
-                            trailingIcon = if (query.isEmpty()) null else ({
-                                CompactAction("Clear search", Icons.Outlined.Clear) {
-                                    filters.query = ""
-                                    list.requestScrollToItem(0)
-                                    focus.requestFocus()
-                                }
-                            }),
-                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
-                        if (focusSearch) LaunchedEffect(Unit) {
-                            focus.requestFocus()
-                            focusSearch = false
                         }
                     } else {
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -235,8 +233,16 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                             }
                         }
                     }
-                    if (showFilters) VpnFilterBar(filter) { filters.filter = it }
+                    if (showFilters) VpnFilterBar(filter) {
+                        if (filters.filter != it) {
+                            filters.filter = it
+                            if (list.firstVisibleItemIndex > 0) list.requestScrollToItem(if (wide || filters.searching) 0 else 1)
+                        }
+                    }
                 }
+                if (pinActions) stickyHeader("vpn-actions") {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) { actions() }
+                } else item("vpn-actions") { actions() }
                 val filtered = filter != ServerFilter.ALL || filters.searching
                 if (ordered.isEmpty() && filtered) item {
                     val empty = when {
@@ -271,7 +277,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                                 TextButton(onClick = { select(c, false) }, enabled = available,
                                     contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Use as default") }
                             c.isTail && inUse && state?.isReady() == true -> TextButton(onClick = { edit(c) },
-                                contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Devices & exit") }
+                                contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Devices & exit node") }
                         }
                     }
                 }
@@ -284,6 +290,27 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                 }, row = card)
             }
         }
+    }
+}
+
+@Composable
+private fun VpnSearchField(
+    query: String, focusSearch: Boolean, focused: () -> Unit, close: () -> Unit, edit: (String) -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    OutlinedTextField(query, edit, Modifier.fillMaxWidth().focusRequester(focus),
+        label = { Text("Search by name, provider or location") }, singleLine = true,
+        leadingIcon = { CompactAction("Close search", Icons.AutoMirrored.Outlined.ArrowBack, onClick = close) },
+        trailingIcon = if (query.isEmpty()) null else ({
+            CompactAction("Clear search", Icons.Outlined.Clear) {
+                edit("")
+                focus.requestFocus()
+            }
+        }),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+    if (focusSearch) LaunchedEffect(Unit) {
+        focus.requestFocus()
+        focused()
     }
 }
 

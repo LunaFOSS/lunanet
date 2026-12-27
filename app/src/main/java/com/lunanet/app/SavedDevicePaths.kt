@@ -67,11 +67,6 @@ internal fun DevicePathsEditor(
                 else RoutePick(cfg, "Connect through", route, options, placeholder = "Choose a network".takeIf { route.isEmpty() }) {
                     if (it != route) change(doc("route" to it))
                 }
-                if (route == "lan") {
-                    Caption(if (p.optBoolean("noDirect")) "This profile blocks access outside the VPN."
-                        else "Local traffic goes outside the VPN.")
-                    WifiRestriction(app, cfg, env, multi, path) { change(it) }
-                }
                 if (peer != null && route == peerRoute && peer.values("IPs").size > 1) {
                     Pick("Device IP", ip, peer.values("IPs").associateWith { it }) { change(path.change("ip" to it)) }
                 } else {
@@ -84,6 +79,12 @@ internal fun DevicePathsEditor(
                         placeholder = if (cfg.connection(route)?.isTail == true) "e.g. 100.64.0.1" else "e.g. 192.168.1.42") {
                         change(path.change("ip" to it.trim()))
                     }
+                }
+                if (route == "lan") {
+                    Spacer(Modifier.height(8.dp))
+                    WifiRestriction(app, cfg, env, multi, path) { change(it) }
+                    Caption(if (p.optBoolean("noDirect")) "This profile blocks access outside the VPN."
+                        else "Local traffic goes outside the VPN.")
                 }
                 Spacer(Modifier.height(6.dp))
             }

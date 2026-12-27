@@ -121,7 +121,7 @@ internal fun SavedViews(
                     }
                     Line("Save current view", joinFields(source.title, view.query.period.title), Icons.Outlined.Save, {
                         editing = EditView(null, SavedActivityView(newId(), "", source, view.query))
-                    })
+                    }, description = view.query.viewFilters(labels))
                     if (current != null && current.query != view.query) {
                         Line("Update ${current.name}", "Use current filters and sorting", Icons.Outlined.Edit, {
                             editing = EditView(current, current.copy(query = view.query))
@@ -135,7 +135,7 @@ internal fun SavedViews(
                 }
                 if (saved.size > 8 || search.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
-                    Field("Search saved views", search) { search = it }
+                    SearchField("Search saved views", search) { search = it }
                     if (matching.isEmpty()) Caption("No matching views")
                 }
             }

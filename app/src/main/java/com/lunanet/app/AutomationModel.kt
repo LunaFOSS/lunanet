@@ -85,12 +85,12 @@ internal fun Doc.checkAutomations() {
     }
 }
 
-internal fun Doc.triggerSummary(cfg: Doc) = buildList {
+internal fun Doc.triggerSummary(cfg: Doc, appName: String = text("foreground")) = buildList {
     if (text("trigger").isNotEmpty()) add(triggerNetworks[text("trigger")].orEmpty())
     if (text("wifi").isNotBlank()) add(text("wifi"))
     if (text("trustedNetwork").isNotEmpty()) add(trustedCondition(cfg))
     if (text("hours").isNotEmpty()) add(text("hours"))
-    if (text("foreground").isNotEmpty()) add(text("foreground"))
+    if (appName.isNotEmpty()) add(appName)
     for ((key, labels) in triggerStates) when (text(key)) {
         "yes" -> add(labels[1])
         "no" -> add(labels[2])

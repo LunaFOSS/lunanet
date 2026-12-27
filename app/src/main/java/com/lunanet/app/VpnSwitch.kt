@@ -1,6 +1,7 @@
 package com.lunanet.app
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -68,33 +69,73 @@ internal fun VpnSwitchPicker(
             .sortedWith(compareByDescending<Doc> { it.optBoolean("favorite") }
                 .thenByDescending { it.optLong("recent") }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
-    val matches = remember(options, query) {
+    val active = remember(profile) { profile.activeIds.toSet() }
+    val filters = remember(options, active) {
+        listOf(ServerFilter.ALL, ServerFilter.SELECTED, ServerFilter.FAVORITES, ServerFilter.RECENT)
+            .filter { filter -> options.any { filter.includes(it, active) } }
+    }
+    var filter by remember(filters, options.size) { mutableStateOf(ServerFilter.ALL) }
+    val matches = remember(options, query, active, filter) {
         val terms = query.vpnSearchTerms()
-        if (terms.isEmpty()) options else options.filter { it.matchesVpnQuery(terms) }
+        val found = options.filter { filter.includes(it, active) && it.matchesVpnQuery(terms) }
+        if (filter == ServerFilter.RECENT) found.sortedByDescending { it.optLong("recent") } else found
+    }
+    val keepChoice: @Composable () -> Unit = {
+        if (required) Caption("${previous.name} stays on for your existing settings.")
+        else KeepPreviousChoice(previous, running, keep) { keep = it }
+    }
+    val filterChoice: @Composable () -> Unit = {
+        if (options.size > 6 && filters.size > 1) VpnFilterBar(filter, filters) { filter = it }
     }
     SheetFrame("Switch VPN", close) {
-        Column(Modifier.padding(horizontal = 18.dp)) {
-            Caption(if (running) "Current default · ${previous.displayServer()}" else "Default on start · ${previous.displayServer()}")
-            SearchField("Search VPNs", query) { query = it }
-            if (matches.isEmpty()) Caption("No matches")
-        }
-        val scroll = key(query) { rememberLazyListState() }
-        SheetList(scroll) {
-            items(matches, key = { it.id }) { c ->
-                val review = remember(c, profile) { cfg.needsSwitchReview(profile, c) }
-                val detail = if (review) joinFields(c.infoLine(), "Review settings") else c.infoLine()
-                Line(c.name, detail, if (c.optBoolean("favorite")) Icons.Outlined.Star else Icons.Outlined.VpnKey,
-                    onClick = { choose(c, keep || required) }) {
-                    Icon(if (review) Icons.Outlined.Tune else Icons.Outlined.SwapHoriz, null)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = canSplitPage(maxWidth)
+            val short = maxHeight < 380.dp * LocalDensity.current.fontScale
+            val current = if (running) "Current default · ${previous.displayServer()}" else "Default on start · ${previous.displayServer()}"
+            val scroll = key(query, filter) { rememberLazyListState() }
+            Row {
+                if (wide) Box(Modifier.weight(1f)) {
+                    Page {
+                        Caption(current)
+                        SearchField("Search VPNs", query) { query = it }
+                        filterChoice()
+                        keepChoice()
+                    }
                 }
-                HorizontalDivider()
+                Column(Modifier.weight(1f)) {
+                    if (!wide) Column(Modifier.padding(horizontal = 18.dp)) {
+                        if (!short) Caption(current)
+                        SearchField("Search VPNs", query) { query = it }
+                        if (!short) filterChoice()
+                    }
+                    SheetList(scroll) {
+                        if (!wide && short) item {
+                            filterChoice()
+                            keepChoice()
+                            HorizontalDivider()
+                        }
+                        switchOptions(cfg, profile, matches) { choose(it, keep || required) }
+                    }
+                    if (!wide && !short) {
+                        HorizontalDivider()
+                        Box(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) { keepChoice() }
+                    }
+                }
             }
         }
-        HorizontalDivider()
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-            if (required) Caption("${previous.name} stays on for your existing settings.")
-            else KeepPreviousChoice(previous, running, keep) { keep = it }
+    }
+}
+
+private fun LazyListScope.switchOptions(cfg: Doc, profile: Doc, matches: List<Doc>, choose: (Doc) -> Unit) {
+    if (matches.isEmpty()) item { Line("No matches") }
+    items(matches, key = { it.id }) { c ->
+        val review = remember(cfg, c, profile) { cfg.needsSwitchReview(profile, c) }
+        val detail = if (review) joinFields(c.infoLine(), "Review settings") else c.infoLine()
+        Line(c.name, detail, if (c.optBoolean("favorite")) Icons.Outlined.Star else Icons.Outlined.VpnKey,
+            onClick = { choose(c) }) {
+            Icon(if (review) Icons.Outlined.Tune else Icons.Outlined.SwapHoriz, null)
         }
+        HorizontalDivider()
     }
 }
 

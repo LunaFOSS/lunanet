@@ -75,6 +75,7 @@ internal class AutomationScreenTest {
         ui.onNode(hasText("Travel") and hasAnyAncestor(dialogWithText("Profile"))).performClick()
         ui.onNodeWithText("Save automation").performScrollTo().performClick()
         ui.awaitText("1. On cellular")
+        ui.preview("automations", dialogWithText("Add automation"))
         assertFalse(app.settings.value!!.optBoolean("automatic"))
         ui.onNode(hasText("Switch automatically") and hasAnyAncestor(dialogWithText("Add automation")))
             .performScrollTo().performClick()
@@ -83,13 +84,19 @@ internal class AutomationScreenTest {
         val wifi = doc("network" to "wifi")
         assertEquals(travel.id, stored.profile(app.environment.value).id)
         assertEquals(personal.id, stored.profile(wifi).id)
-        ui.onNodeWithText("Pause automation").performScrollTo().performClick()
+        ui.onNode(hasText("Pause automation") and hasAnyAncestor(dialogWithText("Add automation"))).performScrollTo().performClick()
         ui.awaitText("Resume automation")
         app.environment.value = wifi
         assertEquals(travel.id, app.settings.value!!.profile(wifi).id)
-        ui.onNodeWithText("Resume automation").performScrollTo().performClick()
+        ui.onNode(hasText("Resume automation") and hasAnyAncestor(dialogWithText("Add automation"))).performScrollTo().performClick()
         ui.awaitText("Pause automation")
         assertEquals(personal.id, app.settings.value!!.profile(wifi).id)
+        val sheet = hasAnyAncestor(dialogWithText("Add automation"))
+        ui.onNode(hasText("Switch automatically") and sheet).performScrollTo().assertIsOn().performClick()
+        ui.waitUntil(10_000) { app.settings.value?.optBoolean("automatic") == false }
+        ui.onNode(hasContentDescription("Close") and sheet).performClick()
+        ui.onNodeWithText("Switch automatically").performScrollTo().assertIsOff()
+        ui.preview("profiles", dialogWithText("Edit profiles"))
     }
 
     @Test @Config(qualifiers = "en-rUS-w360dp-h640dp")

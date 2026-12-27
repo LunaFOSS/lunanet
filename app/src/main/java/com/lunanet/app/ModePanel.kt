@@ -23,23 +23,23 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 private fun ModeSelector(
-    current: NetMode, custom: Boolean, preview: Boolean, blockOther: Boolean, cancel: (() -> Unit)?,
+    current: NetMode, custom: Boolean, label: String, initiallyOpen: Boolean, blockOther: Boolean, cancel: (() -> Unit)?,
     customize: () -> Unit, select: (NetMode) -> Unit,
 ) {
-    var expanded by retain(current) { mutableStateOf(false) }
-    BackHandler(expanded) { expanded = false }
+    var expansion by retain(current, initiallyOpen) { mutableStateOf<Boolean?>(null) }
+    val expanded = expansion ?: initiallyOpen
+    BackHandler(expansion == true) { expansion = false }
     val accessory = {
-        expanded = false
+        expansion = false
         if (cancel != null) cancel() else customize()
     }
     val button = if (cancel != null) "Cancel" else "Edit defaults"
-    val label = if (preview) "Mode preview" else "Mode"
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compact = maxWidth < 270.dp * LocalDensity.current.fontScale
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 48.dp)
                 .semantics { stateDescription = current.title + if (expanded) " · Expanded" else " · Collapsed" }
-                .clickable(role = Role.Button) { expanded = !expanded }.padding(vertical = 4.dp),
+                .clickable(role = Role.Button) { expansion = !expanded }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowRow(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(10.dp),
                     maxItemsInEachRow = if (compact) 1 else 2, itemVerticalAlignment = Alignment.CenterVertically) {
@@ -62,7 +62,7 @@ private fun ModeSelector(
                 if (mode == NetMode.CUSTOM && !custom) continue
                 val selected = mode == current
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).selectable(selected, role = Role.RadioButton) {
-                    expanded = false
+                    expansion = false
                     select(mode)
                 }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     RadioButton(selected, onClick = null)
@@ -70,9 +70,9 @@ private fun ModeSelector(
                         Text(mode.title, style = MaterialTheme.typography.titleMedium)
                         Caption(when (mode) {
                             NetMode.FIREWALL -> "Filter traffic without a VPN"
-                            NetMode.VPN -> "Use a WireGuard server for internet access"
+                            NetMode.VPN -> "Route internet traffic through WireGuard"
                             NetMode.TAILSCALE -> if (blockOther) "Private devices only · Other traffic blocked"
-                                else "Private devices · Regular internet for other traffic"
+                                else "Private devices · Internet without a VPN"
                             NetMode.BOTH -> "VPN for internet · Tailscale for private devices"
                             NetMode.CUSTOM -> "Use your saved routes and DNS settings"
                         })
@@ -85,7 +85,7 @@ private fun ModeSelector(
 
 @Composable
 internal fun ModePanel(
-    cfg: Doc, p: Doc, live: Boolean, busy: Boolean, draft: ModeChoice?, change: (ModeChoice?) -> Unit,
+    cfg: Doc, p: Doc, live: Boolean, overridden: Boolean, busy: Boolean, draft: ModeChoice?, change: (ModeChoice?) -> Unit,
     import: () -> Unit, addTail: () -> Unit, edit: (Doc) -> Unit, customize: () -> Unit,
     apply: (ModeChoice) -> Unit, connections: () -> Unit, switchVpn: (() -> Unit)?,
     status: @Composable (String, ImageVector, Boolean, () -> Unit) -> Unit,
@@ -139,7 +139,12 @@ internal fun ModePanel(
     PageColumns(first = { status(action, actionIcon, !busy, perform) }, second = {
         Panel {
             key(p.id) {
-                ModeSelector(mode, showCustom, pending && live, choice.blockOther,
+                val label = when {
+                    pending && live -> "Mode preview"
+                    overridden -> "Saved mode"
+                    else -> "Mode"
+                }
+                ModeSelector(mode, showCustom, label, !live && p.awaitingMode() && draft == null, choice.blockOther,
                     if (draft != null && choice != current) ({ change(null) }) else null, customize) { next ->
                     change(if (next == current.mode && next != mode) null else choice.copy(mode = next))
                 }

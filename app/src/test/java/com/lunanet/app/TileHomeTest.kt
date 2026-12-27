@@ -73,11 +73,14 @@ internal class TileHomeTest {
 
     @Test fun longPressDismissesTheHomePickerWithoutApplyingAChange() {
         ui.awaitText("Activity")
+        val cfg = initial()
+        app.settings.value = cfg.commitMode(cfg.profiles.single(), ModeChoice(NetMode.FIREWALL))
+        ui.awaitText("Start firewall")
         ui.onNodeWithContentDescription("Choose mode").performClick()
-        ui.onNodeWithText("Firewall only").assertIsDisplayed()
+        ui.onNodeWithText("VPN + Tailscale").assertIsDisplayed()
         deliver(longPress())
         ui.onNodeWithText("Home").assertIsSelected()
-        ui.onNodeWithText("Firewall only").assertDoesNotExist()
+        ui.onNodeWithText("VPN + Tailscale").assertDoesNotExist()
         assertEquals(Phase.OFF, app.phase.value)
         assertNull(shadowOf(app).nextStartedService)
     }

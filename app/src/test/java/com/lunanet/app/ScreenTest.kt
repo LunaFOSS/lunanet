@@ -21,7 +21,7 @@ class ScreenTest {
         compose.awaitText("Import VPN file")
         compose.onNodeWithText("Import VPN file").assertIsDisplayed()
         compose.preview("home")
-        compose.onNodeWithContentDescription("Choose mode").performClick()
+        compose.onNodeWithText("VPN").assertIsSelected()
         compose.onNodeWithText("Firewall only").performClick()
         compose.onNodeWithText("Start firewall").assertIsDisplayed().performClick()
         compose.onNodeWithText("Use regular internet?").assertExists()
@@ -72,6 +72,8 @@ class ScreenTest {
         val cfg = initial().change("uiScale" to "1.2", "theme" to "DARK")
         app.settings.value = cfg
         compose.awaitText("Activity")
+        compose.onNodeWithText("Firewall only").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Choose mode").performClick()
         compose.onNodeWithText("VPN").assertIsDisplayed()
         compose.onNodeWithText("Firewall only").assertDoesNotExist()
         compose.preview("compact")
@@ -132,6 +134,8 @@ class ScreenTest {
         compose.awaitText("Import VPN file")
         val app = compose.activity.application as NetApplication
         val modes = compose.onNodeWithContentDescription("Choose mode")
+        modes.performClick()
+        compose.onNodeWithText("Firewall only").assertDoesNotExist()
         modes.performClick()
         compose.onNodeWithText("VPN").assertIsSelected()
         compose.preview("home-modes")

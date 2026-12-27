@@ -154,6 +154,36 @@ class RuleScreenTest {
         assertTrue(p.rows("rules").isEmpty())
     }
 
+    @Test fun aWebsiteShortcutCanMatchAnAlternativeAddressWithOneConditionForBoth() {
+        ui.awaitText("Rules")
+        val app = ui.activity.application as NetApplication
+        app.vault.useTestKey()
+        val base = initial()
+        app.settings.value = base.withProfile(base.profiles.single().change("route" to "direct"))
+        startRule("Block a website")
+        ui.onNodeWithText("Website names").performTextInput("news.example")
+        val targets = ui.onNodeWithText("More targets")
+        targets.performClick()
+        ui.onNodeWithText("IP addresses or ranges").performScrollTo().performTextInput("192.0.2.7")
+        targets.performScrollTo().performClick()
+        ui.onNode(hasText("More targets") and hasText("192.0.2.7")).assertExists()
+        ui.onNodeWithText("Any list (OR)").performScrollTo().performClick()
+        ui.onNodeWithText("Conditions").performScrollTo().performClick()
+        ui.onNodeWithText("Protocol").performScrollTo().performClick()
+        ui.onNodeWithText("TCP").performClick()
+        ui.onNodeWithText("Save rule").performScrollTo().performClick()
+        ui.awaitDialogsClosed()
+        val saved = app.settings.value!!
+        fun route(ip: String, domain: String, protocol: String): String {
+            val packet = doc("ip" to ip, "domain" to domain, "port" to 443, "protocol" to protocol)
+            return Native.request("trace", doc("settings" to saved.payload(saved.profiles.single(), doc()), "packet" to packet))
+                .getJSONObject("decision").text("Route")
+        }
+        assertEquals("block", route("192.0.2.7", "", "tcp"))
+        assertEquals("block", route("192.0.2.8", "news.example", "tcp"))
+        assertEquals("direct", route("192.0.2.7", "news.example", "udp"))
+    }
+
     @Test fun queuedRuleSaveUsesTheScopeReviewedAtSubmission() {
         startRule("Block a website")
         val app = ui.activity.application as NetApplication
@@ -182,7 +212,8 @@ class RuleScreenTest {
         fun settings(list: Doc) = base.withProfile(base.profiles.single().replace("lists", list))
         app.settings.value = settings(item)
         ui.onNodeWithText("Rules").performClick()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
+        ui.preview("lists-and-groups")
         ui.onNodeWithText("News").performClick()
         ui.onNodeWithText("List name").performTextReplacement("Headlines")
 
@@ -366,6 +397,7 @@ class RuleScreenTest {
         val app = ui.activity.application as NetApplication
         app.vault.useTestKey()
         ui.onNodeWithText("Rule name (optional)").performTextInput("Work services")
+        ui.onNodeWithText("More targets").performScrollTo().performClick()
         ui.onNodeWithText("Destination group").performScrollTo().performClick()
         ui.onNodeWithText("New destination group").performClick()
         ui.onNodeWithText("Group name").performTextInput("Office")
@@ -414,7 +446,7 @@ class RuleScreenTest {
     fun filterFormatHelpScrollsOnSmallScreensAndPreservesTheList() {
         ui.awaitText("Rules")
         ui.onNodeWithText("Rules").performClick()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithText("Create a list").performClick()
         val field = ui.onNodeWithText("Sites or IP addresses")
         field.performScrollTo().performTextInput("news.example.org")

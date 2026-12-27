@@ -75,7 +75,7 @@ internal class RuleGroupsTest {
         ui.preview("rule-filters")
         search.performTextReplacement("Canada")
         ui.onNodeWithText("No matches").assertIsDisplayed()
-        ui.onNodeWithText("Filter lists").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithText("Your rules").performClick()
         search.assertTextContains("Canada")
         ui.onNodeWithText("No matches").assertIsDisplayed()
@@ -138,7 +138,7 @@ internal class RuleGroupsTest {
                 "domains" to if (i % 2 == 0) "metrics.example" else "other.example")
         }
         openRules(rules)
-        ui.onNodeWithText("Filter lists").assertIsDisplayed()
+        ui.onNodeWithText("Lists & groups").assertIsDisplayed()
         ui.onNodeWithText("1. Filter 1").assertIsDisplayed()
         ui.onNodeWithText("Folders").performClick()
         ui.onNodeWithText("Move rules").performClick()

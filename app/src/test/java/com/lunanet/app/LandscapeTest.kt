@@ -42,7 +42,6 @@ internal class LandscapeTest {
         assertTrue(first.bottom <= last.top && first.right <= 100f && last.right <= 100f)
         ui.preview("landscape-home")
         beside("Luna Net is off", "Mode")
-        ui.onNodeWithContentDescription("Choose mode").performClick()
         node("Firewall only").performScrollTo().performClick()
         node("Start firewall").assertIsDisplayed()
         tab("Network").performClick()
@@ -65,7 +64,7 @@ internal class LandscapeTest {
         val library = node("Bookmarks").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(usage.right <= library.left && library.right > 890f)
         tab("Tools").performClick()
-        beside("Test a rule", "Current network")
+        beside("Current network", "Test a rule")
         ui.preview("landscape-tools")
         node("Offline databases").performScrollTo().performClick()
         ui.awaitText("Choose regions")
@@ -117,7 +116,6 @@ internal class LandscapeTest {
         ui.preview("landscape-small")
         tab("Home").performScrollTo().performClick()
         node("Luna Net is off").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithContentDescription("Choose mode").performScrollTo().performClick()
         node("VPN + Tailscale").performScrollTo().performClick()
         node("Import VPN file").performScrollTo().assertIsDisplayed()
     }

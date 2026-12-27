@@ -56,9 +56,11 @@ internal data class TailRuleNetwork(
     val id: String, val name: String, val status: String, val running: Boolean, val suffix: String,
     val targets: List<TailDestination>, val remembered: Int,
 ) {
-    fun search(term: String): TailRuleNetwork? {
+    fun search(term: String, saved: SavedPeers? = null): TailRuleNetwork? {
         if (term.isEmpty() || name.contains(term, true) || suffix.contains(term, true)) return this
-        val matches = targets.filter { it.matches(term) }
+        val matches = targets.filter {
+            it.matches(term) || !it.subnet && saved?.find(id, it.addresses)?.matchesSavedName(term) == true
+        }
         return if (matches.isEmpty()) null else copy(targets = matches)
     }
 }
@@ -119,7 +121,8 @@ internal fun Doc.tailRuleNetworks(p: Doc, phase: Phase, links: List<Doc>): List<
 internal fun rememberTailNetworks(app: NetApplication, cfg: Doc, p: Doc): List<TailRuleNetwork> {
     val phase by app.phase.collectAsStateWithLifecycle()
     val links by app.links.collectAsStateWithLifecycle()
-    return remember(cfg, p, phase, links) { cfg.tailRuleNetworks(p, phase, links) }
+    val profile = app.liveProfile(cfg, p)
+    return remember(cfg, profile, phase, links) { cfg.tailRuleNetworks(profile, phase, links) }
 }
 
 @Composable
@@ -127,7 +130,7 @@ internal fun TailRuleRow(app: NetApplication, cfg: Doc, p: Doc, open: () -> Unit
     val selected = remember(cfg, p) { cfg.selectedTailnets(p).isNotEmpty() }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val detail = if (p.optBoolean("tailRoutes") && !selected) "No network selected" else ""
-        NetworkRow(TAIL_RULE_TITLE, detail, Modifier.weight(1f), open)
+        NetworkRow(TAIL_RULE_TITLE, detail, Modifier.weight(1f), icon = Icons.Outlined.Hub, open = open)
         TailRuleSwitch(app, p)
     }
 }
@@ -195,7 +198,8 @@ internal fun TailRuleSheet(
     var test by rememberMenuState<TraceTarget?>(null, p.id)
     var review by rememberMenuState<String?>(null, p.id)
     val term = query.trim()
-    val results = remember(networks, term) { networks.mapNotNull { it.search(term) } }
+    val saved = remember(cfg) { SavedPeers(cfg) }
+    val results = remember(networks, term, saved) { networks.mapNotNull { it.search(term, saved) } }
     SheetFrame(TAIL_RULE_TITLE, close, titleAction = { TailRuleHelp() }) {
         if (networks.sumOf { it.targets.size } > 8 || query.isNotEmpty()) {
             Box(Modifier.padding(horizontal = 18.dp)) {
@@ -246,8 +250,10 @@ internal fun TailRuleSheet(
                             if (selected) TailRouteActions(target, { test = it }, { exception = it },
                                 viewRouter = if (target.peerId.isEmpty()) null else ({ device = target }))
                         } else {
-                            val detail = target.addresses.joinToString("\n", prefix = target.status + "\n")
-                            Line(target.label, detail, Icons.Outlined.Devices,
+                            val alias = saved.find(network.id, target.addresses)
+                            val label = joinFields(target.status, alias?.let { "Saved as ${it.name}" }.orEmpty())
+                            val detail = target.addresses.joinToString("\n", prefix = label + "\n")
+                            Line(target.label, detail, if (alias == null) Icons.Outlined.Devices else Icons.Outlined.Bookmark,
                                 { device = target })
                         }
                         HorizontalDivider()

@@ -28,14 +28,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 // while a file picker is in front or the user needs to unlock Luna Net.
 internal class SettingsNavigation(
     menu: MenuState<Boolean>, notification: MutableState<Boolean>, editor: MenuState<TransferVisit?>,
-    query: MutableState<String?>,
+    query: MenuState<String?>,
 ) {
     var search by query
     var transfer by editor
     private var open by menu
     private var awaitingReturn by notification
     private var ignoreBackUntil = 0L
-    val visible get() = open
+    val visible get() = open || search != null
 
     fun show() { open = true }
     fun close() {
@@ -72,7 +72,7 @@ internal fun rememberSettingsNavigation(task: NetNavigation): SettingsNavigation
     val notification = rememberSaveable { mutableStateOf(false) }
     val menu = rememberMenuState(false, initial = notification.value || task.transfer != null)
     val editor = rememberMenuState<TransferVisit?>(null, initial = task.transfer)
-    val query = retain { mutableStateOf<String?>(null) }
+    val query = rememberMenuState<String?>(null)
     val navigation = remember(menu, notification, editor, query) { SettingsNavigation(menu, notification, editor, query) }
     val transfer = navigation.transfer
     SideEffect { task.transfer = transfer }
@@ -84,11 +84,14 @@ internal fun rememberSettingsNavigation(task: NetNavigation): SettingsNavigation
 }
 
 @Composable
-internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: SettingsNavigation) {
+internal fun SettingsScreen(
+    app: NetApplication, cfg: Doc, p: Doc, navigation: SettingsNavigation,
+    features: List<FeatureLink>, launch: (FeatureLink) -> Unit,
+) {
     val history by app.history.state.collectAsStateWithLifecycle()
     var page by rememberMenuState<SettingsPage?>(null)
     val focus = LocalFocusManager.current
-    var target by remember { mutableStateOf<String?>(null) }
+    var target by retain { mutableStateOf<String?>(null) }
     fun open(destination: SettingsPage, label: String? = null) {
         focus.clearFocus()
         target = label
@@ -99,10 +102,10 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
         Line(destination.title, detail, destination.icon, { open(destination) })
     }
     val search = navigation.search
-    if (search != null) SettingsSearchField(search) { navigation.search = it }
-    if (!search.isNullOrBlank()) {
+    if (search != null) {
         val tile by app.tileSetup.state.collectAsStateWithLifecycle()
-        SettingsResults(search, history, cfg.text("theme") == "CUSTOM", ::open,
+        SettingsResults(search, features, history, cfg.text("theme") == "CUSTOM", ::open,
+            launch = { focus.clearFocus(); launch(it) },
             notification = { ConnectionNotification(app, navigation::openingNotifications) },
             tile = if (tile == TileSetup.State.ADDED || tile == TileSetup.State.LOADING) null
                 else ({ QuickSettingsTile(app.tileSetup) }))
@@ -115,10 +118,8 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
                     cfg.optBoolean("automatic") -> " · Automatic"
                     else -> ""
                 })
-                link(SettingsPage.TRUST)
+                link(SettingsPage.TRUST, "Recognize home or work Wi-Fi")
                 link(SettingsPage.PROTECTION, "Always-on VPN and kill switch")
-                ConnectionNotification(app, navigation::openingNotifications)
-                QuickSettingsTile(app.tileSetup)
             }
         }, second = {
             Section("Privacy")
@@ -130,11 +131,17 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
                 })
                 link(SettingsPage.PERMISSIONS, "Screenshots and device access")
             }
+            Section("Backups")
+            Panel {
+                link(SettingsPage.SNAPSHOTS, "Compare and restore snapshots")
+                link(SettingsPage.TRANSFER, "Encrypted settings files")
+            }
+        }, belowFirst = {
             Section("App")
             Panel {
                 link(SettingsPage.APPEARANCE, "Theme, colors and interface size")
-                link(SettingsPage.SNAPSHOTS, "Save, compare and restore network settings")
-                link(SettingsPage.TRANSFER, "Encrypted settings backups")
+                ConnectionNotification(app, navigation::openingNotifications)
+                QuickSettingsTile(app.tileSetup)
                 link(SettingsPage.ABOUT)
             }
         })
@@ -146,6 +153,9 @@ internal fun SettingsScreen(app: NetApplication, cfg: Doc, p: Doc, navigation: S
             null, SettingsPage.TRANSFER -> Unit
             SettingsPage.TRUST -> TrustedNetworksSheet(app, cfg, close)
             SettingsPage.PROFILES -> Sheet(destination.title, close) { Profiles(app, cfg, p) }
+            SettingsPage.AUTOMATIONS -> AutomationSheet(app, cfg, p, close)
+            SettingsPage.AUTOMATION_HISTORY -> AutomationHistory(app, close)
+            SettingsPage.GLOBAL -> key(p.id) { GlobalProtections(app, cfg, p, close = close) }
             SettingsPage.HISTORY -> Sheet(destination.title, close) { HistorySettings(app.history) }
             SettingsPage.PERMISSIONS -> PermissionsSheet(app, cfg, close)
             SettingsPage.PROTECTION -> Sheet(destination.title, close) { ProtectionSettings(app, cfg, p) }
@@ -200,7 +210,10 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
         Phase.ON, Phase.ERROR -> "Android hasn’t reported these settings yet."
     })
     MainButton("Open Android VPN settings") { app.openSettings(Settings.ACTION_VPN_SETTINGS) }
+    Section("Luna Net")
     Panel {
+        GlobalProtectionLink(app, cfg, p)
+        HorizontalDivider()
         Line("Protection audit", "Traffic outside the VPN, DNS and backups", Icons.Outlined.Security, { audit = true })
     }
     if (audit) ProtectionAudit(app, cfg, p, policy) { audit = false }
@@ -212,7 +225,6 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
         Phase.ERROR -> "Connection error. Retrying…"
         Phase.ON -> "Applying changes…"
     }
-    Section("Luna Net")
     val profile = applied?.takeIf {
         phase == Phase.ON && it in cfg.profiles && protections === cfg.optJSONArray("protections") &&
             trusted === cfg.optJSONArray(TRUSTED)

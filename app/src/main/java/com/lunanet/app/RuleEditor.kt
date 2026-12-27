@@ -141,9 +141,8 @@ internal fun RuleApps(
     val packages = remember(draft.text("apps")) { draft.packages() }
     if (packages.isEmpty()) {
         Line("Choose apps", when {
-            p == null -> "All apps unless you choose specific apps"
             draft.text("appGroup").isNotEmpty() -> "Add individual apps"
-            !appRequired -> "All apps unless you choose apps or a group"
+            !appRequired -> "All apps"
             else -> ""
         },
             Icons.Outlined.Widgets, choose)
@@ -170,18 +169,25 @@ internal fun RuleApps(
 private fun RuleConditions(
     app: NetApplication, cfg: Doc, p: Doc, draft: Doc, set: (String, Any) -> Unit, update: (Doc) -> Unit,
 ) {
-    RuleListField(RuleList.PORTS, draft.text("ports")) { set("ports", it) }
-    Pick("Protocol", draft.text("protocol"), ruleProtocols) { set("protocol", it) }
-    SharedGroupPicker(app, p, SharedGroup.SERVICES, draft.text("serviceGroup")) { set("serviceGroup", it) }
+    Caption("All selected conditions must match.")
+    Section("Network and Wi-Fi")
     Pick("Network", draft.text("network"), ruleNetworks) { set("network", it) }
     Field("Wi-Fi name", draft.text("ssid")) { set("ssid", it) }
     NetworkGroupField(app, cfg, p, draft, update)
     if (draft.text("ssid").isNotBlank() && draft.text("network") !in listOf("", "wifi"))
         RuleWarning("This Wi-Fi name can’t match the selected network.")
+    HorizontalDivider()
+    Section("Services")
+    RuleListField(RuleList.PORTS, draft.text("ports")) { set("ports", it) }
+    Pick("Protocol", draft.text("protocol"), ruleProtocols) { set("protocol", it) }
+    SharedGroupPicker(app, p, SharedGroup.SERVICES, draft.text("serviceGroup")) { set("serviceGroup", it) }
+    HorizontalDivider()
+    Section("App activity and time")
     Pick("When the app is", draft.text("phase"), rulePhases) { set("phase", it) }
     if (draft.text("phase").isNotBlank() && !cfg.optBoolean("importance")) RuleWarning("Enable app state access in Settings for this condition.")
     Field("Time of day", draft.text("hours"), trailingIcon = { TimeFormatHelp() }) { set("hours", it) }
     SharedGroupPicker(app, p, SharedGroup.SCHEDULE, draft.text("schedule")) { set("schedule", it) }
+    HorizontalDivider()
     StateConditions(cfg, p, draft, set)
 }
 
@@ -248,10 +254,7 @@ internal fun RuleEditorPage(
     var remove by remember { mutableStateOf(false) }
     var add by retain { mutableStateOf(emptySet<String>()) }
     val targets = listOf(action, backup, draft.text("dns"))
-    val domainRule = draft.text("domains").isNotBlank()
     val groupId = draft.text("destinationGroup")
-    val showGroup = showAllTargets || initial.text("destinationGroup").isNotEmpty()
-    val showOperator = showAllTargets || initial.hasOperatorScope()
     val problem = draft.sharedReferenceProblem(p, cfg) ?: draft.stateConditionProblem() ?: draft.ruleProblem(allTraffic)
     val labels = draft.appLabels()
     val autoName = remember(cfg, p, draft, labels) { draft.ruleName(cfg, labels, p) }
@@ -295,12 +298,6 @@ internal fun RuleEditorPage(
                 else Caption(info)
             }
         }
-    }
-    val groups: @Composable () -> Unit = {
-        SharedGroupPicker(app, p, SharedGroup.DESTINATIONS, groupId) { set("destinationGroup", it) }
-    }
-    val operators: @Composable () -> Unit = {
-        OperatorScopeFields(draft, ::update)
     }
     val actionPanel: @Composable () -> Unit = {
         val options = remember(cfg, connectionOnly, shortcut, deviceRoutes, action) {
@@ -363,7 +360,6 @@ internal fun RuleEditorPage(
         else -> "New rule"
     }
     RulePage(title, close) {
-        val showCountries = countryRule || showAllTargets || initial.text("countries").isNotBlank()
         PageColumns(first = {
             Field("Rule name (optional)", draft.name, placeholder = if (problem == null) autoName else "Automatic") {
                 set("name", it)
@@ -381,37 +377,28 @@ internal fun RuleEditorPage(
             if (showSites) sites()
             if (shortcut) LocalAnswerFields(app, cfg, p, draft, ::update)
             if (showIPs) ips()
-            if (showGroup) groups()
-            if (draft.targetCount() > 1) TargetMatch(draft) { set("matchAnyTarget", it) }
-        }, second = {
-            if (showActionFirst) Panel { actionPanel() }
-            if (!countryRule && showCountries && (!dnsOnly || draft.text("countries").isNotEmpty())) RuleCountries(draft, ::set)
-            if (showOperator && (!dnsOnly || draft.hasOperatorScope())) operators()
-            if (!prominentScope && showAllTargets) {
-                DomainScopePicker(draft, ::set)
+            val moreTargets = buildList {
+                if (!showApps) add(draft.appTargets(labels, p))
+                if (!showSites) add(RuleList.SITES.summary(draft.text("domains")))
+                if (!showIPs) add(RuleList.IPS.summary(draft.text("ips")))
+                p.sharedGroup(SharedGroup.DESTINATIONS, groupId)?.let { add(it.name) }
+                if (!countryRule) add(draft.countryScope())
+                if (!prominentScope) add(draft.domainScope())
+                add(draft.operatorScope())
+            }.filter(String::isNotBlank).joinToString(" · ")
+            val targetOptions = buildList {
+                if (!showApps) add("apps")
+                if (!showSites) add("websites")
+                if (!showIPs && !local) add("IP addresses")
+                if (!shortcut) add("destination groups")
+                if (!dnsOnly && !countryRule) add("countries")
+                if (!prominentScope) add("categories and companies")
+                if (!dnsOnly) add("operators")
             }
-            val conditions = if (keyCount > 0) draft.ruleConditions(p, cfg).ifBlank { "$keyCount set" } else null
-            val restrictions = listOfNotNull(
-                p.sharedGroup(SharedGroup.DESTINATIONS, groupId)?.name?.takeUnless { showGroup },
-                draft.operatorScope().takeIf { !showOperator && it.isNotEmpty() },
-                draft.countryScope().takeIf { !showCountries && it.isNotEmpty() },
-                if (!prominentScope && !showAllTargets && draft.hasDomainScope()) draft.domainScope() else null,
-                conditions,
-                if (!showIPs && draft.text("ips").isNotBlank()) "IP addresses" else null,
-                if (!showSites && domainRule) "Website names" else null,
-                if (!showApps) draft.appTargets(labels, p).ifEmpty { null } else null,
-            )
-            Disclosure("Conditions", restrictions.joinToString(" · ").ifBlank {
-                if (local) "Network, Wi-Fi name, time, device" else if (showIPs) "Network, time, port, device" else "Network, time, IP, port, device"
-            }) {
-                Caption("All conditions must match.")
+            Disclosure("More targets", moreTargets.ifEmpty { targetOptions.joinToString().replaceFirstChar(Char::uppercase) }) {
                 if (!showApps) apps()
                 if (!showSites) sites()
                 if (!showIPs && !local) ips()
-                if (!showGroup && !shortcut) groups()
-                if (!showOperator && (!dnsOnly || draft.hasOperatorScope())) operators()
-                if (!showCountries && (!dnsOnly || draft.text("countries").isNotEmpty())) RuleCountries(draft, ::set)
-                if (!prominentScope && !showAllTargets) DomainScopePicker(draft, ::set)
                 if (!local) TailDestinationPicker(app, cfg, p) { network, addresses ->
                     set("ips", addresses)
                     if (action != "block" && action != "") {
@@ -419,29 +406,41 @@ internal fun RuleEditorPage(
                         set("fallback", "")
                     }
                 }
-                RuleConditions(app, cfg, p, draft, ::set, ::update)
+                if (!shortcut) SharedGroupPicker(app, p, SharedGroup.DESTINATIONS, groupId) { set("destinationGroup", it) }
+                if (!countryRule && (!dnsOnly || draft.text("countries").isNotEmpty())) RuleCountries(draft, ::set)
+                if (!prominentScope) DomainScopePicker(draft, ::set)
+                if (!dnsOnly || draft.hasOperatorScope()) OperatorScopeFields(draft, ::update)
             }
+            if (draft.targetCount() > 1) TargetMatch(draft) { set("matchAnyTarget", it) }
+        }, second = {
+            if (showActionFirst) Panel { actionPanel() }
+            val conditions = if (keyCount > 0) draft.ruleConditions(p, cfg).ifBlank { "$keyCount set" } else null
             val expires = draft.optLong("expires")
             val expiration = when {
                 expires == 0L -> "Never"
                 expires <= System.currentTimeMillis() -> "Expired"
                 else -> Instant.ofEpochMilli(expires).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm"))
             }
-            key(dnsOnly) {
-                val summary = if (!showActionFirst) "Action, later rules, time limit" else "Later rules, time limit"
-                val extraDns = showDns && !dnsOnly && !local
-                Disclosure("More options", if (extraDns) "$summary, DNS" else summary,
-                    initiallyOpen = !showActionFirst && dnsOnly || existing && (draft.optBoolean("bypass") ||
-                        extraDns && draft.text("dns").isNotEmpty() || expires > 0)) {
-                    if (!showActionFirst) actionPanel()
-                    LaterRules(draft, keyCount > 0) { set("stop", it) }
-                    Pick("Expires", "current", mapOf("current" to expiration, "0" to "Never", "15" to "In 15 minutes",
-                        "60" to "In 1 hour", "1440" to "In 24 hours")) {
-                        if (it != "current") set("expires", if (it == "0") 0L else System.currentTimeMillis() + it.toLong() * 60000)
+            DisclosureGroup {
+                Disclosure("Conditions", conditions ?: "Network, ports, app activity, time and device state") {
+                    RuleConditions(app, cfg, p, draft, ::set, ::update)
+                }
+                key(dnsOnly) {
+                    val summary = if (!showActionFirst) "Action, later rules, time limit" else "Later rules, time limit"
+                    val extraDns = showDns && !dnsOnly && !local
+                    Disclosure("More options", if (extraDns) "$summary, DNS" else summary,
+                        initiallyOpen = !showActionFirst && dnsOnly || existing && (draft.optBoolean("bypass") ||
+                            extraDns && draft.text("dns").isNotEmpty() || expires > 0)) {
+                        if (!showActionFirst) actionPanel()
+                        LaterRules(draft, keyCount > 0) { set("stop", it) }
+                        Pick("Expires", "current", mapOf("current" to expiration, "0" to "Never", "15" to "In 15 minutes",
+                            "60" to "In 1 hour", "1440" to "In 24 hours")) {
+                            if (it != "current") set("expires", if (it == "0") 0L else System.currentTimeMillis() + it.toLong() * 60000)
+                        }
+                        if (extraDns) RuleDnsFields(app, cfg, p, draft, ::update)
+                        if (!dnsOnly) Toggle("Skip filter lists", "Block rules still apply.",
+                            draft.optBoolean("bypass")) { set("bypass", it) }
                     }
-                    if (extraDns) RuleDnsFields(app, cfg, p, draft, ::update)
-                    if (!dnsOnly) Toggle("Skip filter lists", "Block rules still apply.",
-                        draft.optBoolean("bypass")) { set("bypass", it) }
                 }
             }
             if (task.isEmpty() && !draft.hasRuleScope() && !local) {

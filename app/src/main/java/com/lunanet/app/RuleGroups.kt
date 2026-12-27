@@ -53,7 +53,7 @@ private fun RuleToolbar(
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val tools = count > 1 || view.searching || view.filtering || view.query.active
         val compact = tools && maxWidth < 248.dp + 140.dp * scale
-        val narrow = compact && maxWidth < 134.dp + 130.dp * scale
+        val narrow = compact && maxWidth < 198.dp + 130.dp * scale
         val buttonWidth = 150.dp * scale
         val actionsWidth = 36.dp + buttonWidth + 54.dp + 60.dp * scale + (if (tools) 144.dp else 0.dp)
         val bounded = landscape && maxWidth >= actionsWidth
@@ -83,11 +83,13 @@ private fun RuleToolbar(
                         RuleSearch(view.query, change)
                     } else if (bounded) Spacer(Modifier.weight(1f))
                     if (tools && !narrow) find()
-                    FolderMenu(if (count > 0) "Move rules" else null,
-                        reorder = if (compact && count > 1) order else null, compact = compact, choose = folder)
-                    if (!compact && count > 1) CompactAction("Reorder rules", Icons.Outlined.SwapVert, onClick = order)
+                    if (!narrow && count > 1) CompactAction("Reorder rules", Icons.Outlined.SwapVert, onClick = order)
+                    FolderMenu(if (count > 0) "Move rules" else null, compact = compact, choose = folder)
                 }
-                if (narrow) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { find() }
+                if (narrow) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    find()
+                    if (count > 1) CompactAction("Reorder rules", Icons.Outlined.SwapVert, onClick = order)
+                }
             }
             RuleFilters(cfg, profile, rules, groups, matches, view, inlineSearch, change)
         }
@@ -316,15 +318,25 @@ internal fun RuleLine(
     val labels = rule.appLabels()
     val icon = rule.ruleIcon(profile)
     val generated = rule.optBoolean("generatedName") || rule.name.isBlank()
-    val simpleBlock = rule.internet == "block" && rule.targetCount() == 1 && !rule.hasDomainScope() &&
-        !rule.hasOperatorScope() && rule.text("countries").isBlank()
-    val summary = if (simpleBlock) rule.ruleName(cfg, labels, profile) else cfg.rulePreview(rule, labels, profile)
+    val summary = rule.ruleName(cfg, labels, profile)
     val detail = buildList {
         if (automation != null) add("Automation · $automation")
         if (showFolder && rule.ruleGroup.isNotEmpty()) add(rule.ruleGroup)
         if (!generated && rule.name != summary) add(summary)
+        if (rule.text("route").directRoute && profile.optBoolean("noDirect")) add("Blocked by profile")
+        val backup = rule.text("fallback")
+        if (backup.isNotBlank()) {
+            val route = when {
+                backup == TAIL_BACKUP -> TAIL_BACKUP_LABEL
+                backup.directRoute && profile.optBoolean("noDirect") -> "Blocked by profile"
+                cfg.connection(backup)?.isTail == true -> "Tailscale · ${cfg.routeName(backup)}"
+                else -> cfg.accessChoices()[backup] ?: "Unavailable"
+            }
+            add("Backup · $route")
+        }
         if (!compact || rule.localAnswer) {
-            rule.ruleConditions(profile, cfg).takeIf(String::isNotBlank)?.let(::add)
+            if (!rule.localAnswer && ruleTargetFields.any { rule.text(it).isNotBlank() })
+                rule.ruleConditions(profile, cfg).takeIf(String::isNotBlank)?.let(::add)
             rule.dnsSummary(cfg).takeIf(String::isNotBlank)?.let(::add)
         }
         rule.ruleStopSummary().takeIf(String::isNotBlank)?.let { add(it) }

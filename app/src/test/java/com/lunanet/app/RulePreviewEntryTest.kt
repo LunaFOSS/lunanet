@@ -89,6 +89,29 @@ internal class RulePreviewEntryTest {
         assertSame(saved, app.settings.value)
     }
 
+    @Test fun reviewFiltersKeepTheComparedRulesAndLeaveThePolicyUntouched() {
+        val saved = prepare(
+            deny.change("id" to newId(), "name" to "Direct", "route" to "direct"),
+            deny,
+            deny.change("id" to newId(), "name" to "Copy"),
+        )
+        ui.onNodeWithText("Rules").performClick()
+        ui.onNodeWithText("Review").performClick()
+        ui.awaitText("All findings")
+        ui.onNodeWithText("Show").performClick()
+        ui.onNodeWithText("Duplicate rules (1)").performClick()
+        ui.onNodeWithText("1. Direct").assertDoesNotExist()
+        ui.onNodeWithText("2. Restrict reader").assertExists()
+        ui.onNodeWithText("3. Copy").performClick()
+        ui.onNodeWithText("Rule name (optional)").assertTextContains("Copy")
+        back()
+        ui.onNodeWithText("Duplicate rules (1)").assertIsDisplayed()
+        ui.onNodeWithText("Show").performClick()
+        ui.onNodeWithText("All findings").performClick()
+        ui.onNodeWithText("1. Direct").assertExists()
+        assertSame(saved, app.settings.value)
+    }
+
     @Test @Config(sdk = [35], qualifiers = "en-rUS-w320dp-h690dp-night")
     fun reviewConnectsAnEarlierStopAndTheRuleItSkips() {
         val stop = newRule().change("name" to "Reader", "route" to "direct", "stop" to "match")

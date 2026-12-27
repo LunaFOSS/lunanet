@@ -6,7 +6,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -35,6 +38,11 @@ internal fun Doc.profileSummary(profile: Doc): String {
 
 @Composable
 internal fun ProfileButton(cfg: Doc, p: Doc, click: () -> Unit) {
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    if (width < 360.dp * LocalDensity.current.fontScale) {
+        CompactAction("Switch profile", Icons.Outlined.SwitchAccount, onClick = click)
+        return
+    }
     TextButton(onClick = click) {
         if (cfg.optBoolean("automatic") && cfg.manualProfile == null) {
             Icon(Icons.Outlined.Schedule, "Automatic switching", Modifier.size(16.dp))
@@ -48,8 +56,8 @@ internal fun ProfileButton(cfg: Doc, p: Doc, click: () -> Unit) {
 
 @Composable
 internal fun ProfileSwitcher(app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit) {
-    var creating by remember { mutableStateOf<Doc?>(null) }
-    var managing by remember { mutableStateOf(false) }
+    var creating by rememberMenuState<Doc?>(null)
+    var managing by rememberMenuState(false)
     var saving by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
     val automatic = cfg.optBoolean("automatic")
@@ -81,23 +89,19 @@ internal fun ProfileSwitcher(app: NetApplication, cfg: Doc, p: Doc, close: () ->
             item {
                 HorizontalDivider()
                 Line("New profile", icon = Icons.Outlined.Add, onClick = { creating = p })
-                Line("Manage profiles", "Names and automatic switching", Icons.Outlined.Tune, { managing = true })
+                Line("Manage profiles", "Edit profiles and automations", Icons.Outlined.Tune, { managing = true })
                 if (problem.isNotBlank()) RuleWarning(problem)
             }
         }
     }
     creating?.let { source ->
         Sheet("New profile", { creating = null; problem = "" }) {
-            var name by remember { mutableStateOf("") }
-            var copy by remember { mutableStateOf(true) }
+            var name by retain { mutableStateOf("") }
+            var copy by retain { mutableStateOf(true) }
             Field("Profile name", name) { name = it; problem = "" }
             val duplicate = cfg.profileNameTaken(name)
             if (duplicate) RuleWarning("A profile already uses this name.")
-            Panel {
-                Toggle("Copy ${source.name}", if (copy) "Keep its connections, rules, filters and DNS settings."
-                    else "Start empty. Traffic is blocked until you choose a mode.", copy) { copy = it }
-            }
-            Caption("Saved VPNs and Tailscale accounts are shared. Choose which ones to use in each profile.")
+            ProfileCopyChoice(source.name, copy) { copy = it }
             if (automatic) Caption("Switching to this profile pauses automation.")
             if (problem.isNotBlank()) RuleWarning(problem)
             MainButton("Create and switch", name.isNotBlank() && !duplicate && !saving) {

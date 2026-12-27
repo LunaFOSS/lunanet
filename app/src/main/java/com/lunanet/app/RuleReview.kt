@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -189,6 +190,7 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
 @Composable
 internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) -> Unit) {
     val list = rememberLazyListState()
+    var filter by rememberSaveable { mutableStateOf<RuleCheck?>(null) }
     var groups by remember(cfg, profile) { mutableStateOf<Map<RuleCheck, List<RuleFinding>>?>(null) }
     var checked by remember(cfg, profile) { mutableIntStateOf(0) }
     LaunchedEffect(cfg, profile) {
@@ -206,6 +208,7 @@ internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) ->
         LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
+    val selected = filter?.takeIf { it in results && results.size > 1 }
     ScrollList(Modifier.widthIn(max = pageWidth()).fillMaxSize(), state = list,
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -223,8 +226,21 @@ internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) ->
                 checked == 0 -> "No active rules to check"
                 else -> "No issues found in these checks"
             })
+            if (results.size > 1) {
+                val choices = buildMap {
+                    put("", "All findings")
+                    for (check in RuleCheck.entries) {
+                        val count = results[check]?.size ?: continue
+                        put(check.name, "${check.title} ($count)")
+                    }
+                }
+                Pick("Show", selected?.name.orEmpty(), choices) { name ->
+                    filter = RuleCheck.entries.find { it.name == name }
+                }
+            }
         }
         for (check in RuleCheck.entries) {
+            if (selected != null && check != selected) continue
             val findings = results[check] ?: continue
             item { Section("${check.title} · ${findings.size}") }
             items(findings, key = { "${check.name}/${rules[it.index].id}" }) { finding ->

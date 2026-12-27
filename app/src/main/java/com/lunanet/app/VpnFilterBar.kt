@@ -26,12 +26,22 @@ internal enum class ServerFilter(val label: String, val icon: ImageVector) {
     FAVORITES("Favorites", Icons.Outlined.StarOutline),
     RECENT("Recent", Icons.Outlined.History),
     WIREGUARD("WireGuard", Icons.Outlined.VpnKey),
-    TAILSCALE("Tailscale", Icons.Outlined.Hub),
+    TAILSCALE("Tailscale", Icons.Outlined.Hub);
+
+    fun includes(server: Doc, selected: Set<String>) = when (this) {
+        ALL -> true
+        SELECTED -> server.id in selected
+        FAVORITES -> server.optBoolean("favorite")
+        RECENT -> server.optLong("recent") > 0
+        WIREGUARD -> server.isVpn
+        TAILSCALE -> server.isTail
+    }
 }
 
 @Composable
-internal fun VpnFilterBar(selected: ServerFilter, choose: (ServerFilter) -> Unit) {
-    val vpnFilters = ServerFilter.entries
+internal fun VpnFilterBar(
+    selected: ServerFilter, vpnFilters: List<ServerFilter> = ServerFilter.entries, choose: (ServerFilter) -> Unit,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val touch = with(density) { 48.dp.roundToPx() }

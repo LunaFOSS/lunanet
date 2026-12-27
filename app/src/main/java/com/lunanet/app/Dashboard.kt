@@ -135,7 +135,8 @@ internal fun Dashboard(
     }
     val current = cfg.homeChoice(p)
     val preview = draft ?: current
-    val changing = current != preview
+    val overridden = on && live !== p && (live.internet != p.internet || live.activeIds != p.activeIds)
+    val changing = current != preview || overridden
     val detail = when {
         !on -> null
         phase == Phase.STOPPING -> null
@@ -150,10 +151,10 @@ internal fun Dashboard(
         mode == NetMode.FIREWALL -> "Regular internet · No VPN"
         mode == NetMode.TAILSCALE && changing -> "Internet access outside Tailscale"
         !changing -> null
-        else -> "Internet · ${cfg.routeDescription(p)}"
+        else -> "Internet · ${cfg.routeDescription(live)}"
     }
     Page {
-        ModePanel(cfg, p, on, working || saving || importing || enrolling.isNotEmpty(), draft, change,
+        ModePanel(cfg, p, on, overridden, working || saving || importing || enrolling.isNotEmpty(), draft, change,
             import, tail, edit, customize, apply, connections, switchVpn, status = { startLabel, startIcon, canStart, start ->
             StatusControl(title, if (on) "Stop Luna Net" else startLabel, if (on) Icons.Filled.Stop else startIcon, working,
                 if (on) phase != Phase.STOPPING else canStart, if (on) stop else start)

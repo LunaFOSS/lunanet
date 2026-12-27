@@ -89,6 +89,32 @@ internal class VpnSwitchTest {
         ui.onNodeWithText("Home").assertIsSelected()
     }
 
+    @Test fun switchingInALargeCollectionCombinesFiltersAndSearchWithoutLosingKeepChoice() {
+        val favorite = other.change("favorite" to true, "recent" to 1L)
+        val more = List(12) { i -> current.change("id" to "ch-$i", "name" to "Lausanne $i", "recent" to 100L + i) }
+        running(target = favorite, more = more)
+        openPicker()
+        ui.onNodeWithText("Keep Zürich on").performClick()
+        ui.onNodeWithContentDescription("Recent").performClick()
+        row("Lausanne 11").assertIsDisplayed()
+        ui.onNodeWithText("Search VPNs").performTextInput("mullvad")
+        ui.onNodeWithContentDescription("Favorites").performClick()
+        ui.onNodeWithText("Search VPNs").assertTextContains("mullvad")
+        row("Lausanne 11").assertDoesNotExist()
+        row(favorite.name).performClick()
+        saved(keepPrevious = true)
+    }
+
+    @Config(qualifiers = "en-rUS-w852dp-h360dp-land")
+    @Test fun landscapeSwitchingKeepsSearchAndChoicesAvailableTogether() {
+        running()
+        openPicker()
+        ui.onNodeWithText("Search VPNs").performTextInput("Amsterdam")
+        ui.onNodeWithText("Keep Zürich on").performScrollTo().assertIsDisplayed()
+        row(other.name).assertIsDisplayed().performClick()
+        saved(keepPrevious = false)
+    }
+
     @Test fun switchHereOnAnInactiveServerUsesTheExistingDnsAndPreservesItsVpn() {
         running()
         val cfg = app.settings.value!!

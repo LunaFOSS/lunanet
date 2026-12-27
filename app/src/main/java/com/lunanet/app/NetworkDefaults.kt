@@ -4,16 +4,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForwardIos
-import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-internal enum class NetworkSetting { DNS, BACKUP, PRIVATE_DEVICES, DEVICES, PROTECTION }
+internal enum class NetworkSetting { DEFAULT, DNS, BACKUP, PRIVATE_DEVICES, DEVICES, PROTECTION }
 
 @Composable
 internal fun NetworkDefaults(
@@ -29,28 +33,49 @@ internal fun NetworkDefaults(
         val exit = LocalExitLabels.current[p.internet]
         DefaultConnectionLine(if (exit == null) connection else "$connection · $exit", defaults, switchVpn)
         HorizontalDivider()
-        if (p.internet != "block") {
-            NetworkRow("If it fails", cfg.defaultFailure(p)) { open(NetworkSetting.BACKUP) }
+        val backup = cfg.defaultFailure(p)
+        val dns = cfg.ruleDnsDescription(p)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer = rememberTextMeasurer()
+            // Each column needs half the gutter, the chevron and its inset.
+            val valueWidth = maxWidth / 2 - 8.dp - 13.dp - 8.dp
+            val limits = Constraints(maxWidth = with(LocalDensity.current) { valueWidth.roundToPx().coerceAtLeast(0) })
+            val style = MaterialTheme.typography.bodyMedium
+            fun fits(value: String) = !measurer.measure(value, style, maxLines = 2, constraints = limits).hasVisualOverflow
+            if (p.internet != "block" && maxWidth >= 290.dp * LocalDensity.current.fontScale && fits(backup) && fits(dns)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    NetworkRow("If it fails", backup, Modifier.weight(1f), stacked = true) { open(NetworkSetting.BACKUP) }
+                    NetworkRow("DNS", dns, Modifier.weight(1f), stacked = true) { open(NetworkSetting.DNS) }
+                }
+            } else Column {
+                if (p.internet != "block") NetworkRow("If it fails", backup) { open(NetworkSetting.BACKUP) }
+                NetworkRow("DNS", dns) { open(NetworkSetting.DNS) }
+            }
         }
-        NetworkRow("DNS", cfg.ruleDnsDescription(p)) { open(NetworkSetting.DNS) }
+        NetworkRow("Extra protection", p.protectionSummary(), icon = Icons.Outlined.Shield) { open(NetworkSetting.PROTECTION) }
+    }
+    Panel {
+        val count = cfg.optJSONArray("devices")?.length() ?: 0
+        NetworkRow("Saved devices", if (count == 0) "Addresses, paths and services" else "$count saved", icon = Icons.Outlined.Devices) {
+            open(NetworkSetting.DEVICES)
+        }
         if (cfg.hasTailRule(p)) {
             TailRuleRow(app, cfg, p) { open(NetworkSetting.PRIVATE_DEVICES) }
         }
-        val count = cfg.optJSONArray("devices")?.length() ?: 0
-        NetworkRow("Saved devices", if (count == 0) "Addresses, paths and services" else "$count saved") {
-            open(NetworkSetting.DEVICES)
-        }
-        NetworkRow("Extra protection", p.protectionSummary()) { open(NetworkSetting.PROTECTION) }
     }
 }
 
 @Composable
-internal fun NetworkRow(label: String, value: String, modifier: Modifier = Modifier, open: () -> Unit) {
+internal fun NetworkRow(
+    label: String, value: String, modifier: Modifier = Modifier, icon: ImageVector? = null,
+    stacked: Boolean = false, open: () -> Unit,
+) {
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = open)
         .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
-            itemVerticalAlignment = Alignment.CenterVertically) {
+            maxItemsInEachRow = if (stacked) 1 else Int.MAX_VALUE, itemVerticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleSmall)
             if (value.isNotEmpty()) Caption(value)
         }
@@ -62,6 +87,7 @@ internal fun NetworkRow(label: String, value: String, modifier: Modifier = Modif
 @Composable
 internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, cfg: Doc, p: Doc, close: () -> Unit) {
     when (setting) {
+        NetworkSetting.DEFAULT -> AccessSettings(app, cfg, p, close = close)
         NetworkSetting.DNS -> DnsSettings(app, cfg, p, close)
         NetworkSetting.DEVICES -> SavedDevices(app, cfg, p, close)
         NetworkSetting.BACKUP -> {
@@ -129,7 +155,9 @@ internal fun AccessSettings(app: NetApplication, cfg: Doc, p: Doc, initialBackup
     var keep by remember(route) { mutableStateOf(true) }
     val phase by app.phase.collectAsStateWithLifecycle()
     Sheet("Internet access", close) {
-        Caption("Apps use the default connection when no rule matches.")
+        val control = app.automationControls(p)["default"]
+        if (control == null) Caption("Apps use the default connection when no rule matches.")
+        else Line("Default set by $control", "You’re editing the saved default for ${p.name}. It takes effect when the automation ends.", Icons.Outlined.Bolt)
         Panel {
             RoutePick(cfg, "Default connection", route, cfg.accessChoices()) {
                 draft = draft.withDefault(it)

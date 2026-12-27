@@ -102,6 +102,49 @@ internal class ActivityAppFilterTest {
         ui.waitForIdle()
     }
 
+    @Test fun findAnInlineFilterByValueFromDeepInHistory() {
+        val history = (ui.activity.application as NetApplication).history.testState
+        val rows = history.value.events
+        history.value = history.value.copy(events = rows + List(100) { i ->
+            rows.first().copy(id = "event-$i", domain = "more-$i.example", time = rows.last().time - i - 1)
+        })
+        ui.awaitText("105 events")
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(70)
+        ui.onNodeWithText("library.example").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Filters and sort").assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("All filter categories").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Search filters").performTextInput("Wi-Fi")
+        ui.onNode(hasText("Networks") and hasAnyAncestor(dialogWithText("Filter categories"))).performClick()
+        ui.awaitDialogsClosed()
+        ui.onNode(hasText("Wi-Fi") and isSelectable()).performClick()
+        ui.awaitText("1 event")
+        ui.onNodeWithText("library.example").assertIsDisplayed()
+        closeFilters()
+        back()
+        ui.awaitText("105 events")
+    }
+
+    @Test fun watchCurrentResultsSavesTheFiltersWithoutChangingTheOpenView() {
+        val app = ui.activity.application as NetApplication
+        app.vault.useTestKey()
+        ui.onNodeWithContentDescription("Search activity").performClick()
+        ui.onNodeWithText("Search activity").performTextInput("library")
+        ui.awaitText("1 event")
+        ui.onNodeWithContentDescription("Activity actions").performClick()
+        ui.preview("activity-actions", dialogWithText("Activity actions"))
+        ui.onNodeWithText("Watch traffic").performScrollTo().performClick()
+        ui.onNodeWithText("Save view and alert").assertIsNotEnabled()
+        ui.onNodeWithText("Saved view name").performTextInput("Reading")
+        ui.onNodeWithText("Save view and alert").performScrollTo().performClick()
+        ui.waitUntil(10_000) { app.settings.value!!.activityViews().isNotEmpty() }
+        val watch = app.settings.value!!.activityViews().single()
+        check(watch.source == HistorySource.EVENTS && watch.query.search == "library")
+        check(watch.name == "Reading" && watch.alert?.enabled == true)
+        ui.awaitDialogsClosed()
+        ui.onNodeWithText("library.example").assertIsDisplayed()
+        ui.onNodeWithText("books.example").assertDoesNotExist()
+    }
+
     @Test fun inlineFiltersUndoNewestFirstEvenAfterCollapsingTheControls() {
         ui.onNodeWithContentDescription("Filters and sort").assertIsNotSelected().performClick()
         ui.onNode(isDialog()).assertDoesNotExist()

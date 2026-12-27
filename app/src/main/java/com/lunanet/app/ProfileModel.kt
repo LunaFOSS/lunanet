@@ -53,12 +53,15 @@ internal fun Doc.createAndSwitch(name: String, source: String?): Doc {
     return withProfile(next).switchProfile(next.id)
 }
 
+private val profileFields = listOf("name", "trigger", "wifi", "trustedNetwork", "exceptTrustedNetwork", "foreground", "hours")
+
+internal fun Doc.withProfileDetails(draft: Doc) = change(*profileFields.map { it to draft.opt(it) }.toTypedArray())
+
 // Nested editors can refresh rule labels or save grants while this form is open.
 internal fun Doc.saveProfileDetails(original: Doc?, submitted: Doc): Doc {
     if (profileNameTaken(submitted.name, submitted.id)) throw InvalidSettings("Choose a different profile name.")
     val latest = profiles.find { it.id == submitted.id }
-    val keys = listOf("name", "trigger", "wifi", "trustedNetwork", "exceptTrustedNetwork", "foreground", "hours")
-    if ((original == null) != (latest == null) || keys.any { original?.opt(it) != latest?.opt(it) })
+    if ((original == null) != (latest == null) || profileFields.any { original?.opt(it) != latest?.opt(it) })
         throw InvalidSettings("This profile changed. Open it again.")
-    return withProfile(latest?.change(*keys.map { it to submitted.opt(it) }.toTypedArray()) ?: submitted)
+    return withProfile(latest?.withProfileDetails(submitted) ?: submitted)
 }

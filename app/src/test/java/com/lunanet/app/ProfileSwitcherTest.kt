@@ -150,6 +150,26 @@ internal class ProfileSwitcherTest {
         switcher.assertTextContains("Work")
     }
 
+    @Test fun settingsCanPrepareABlankProfileWithoutSwitchingOrCopyingRules() {
+        val cfg = setup()
+        app.settings.value = cfg
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Profiles and automation").performClick()
+        ui.onNodeWithText("New profile").performScrollTo().performClick()
+        ui.onNodeWithText("Profile name").performTextInput("Guest")
+        ui.onNodeWithText("Copy Personal").performClick().assertIsOff()
+        ui.onNodeWithText("When to switch automatically").performScrollTo().performClick()
+        ui.onNodeWithText("Time period").performScrollTo().performTextInput("09:00-16:00")
+        ui.onNodeWithText("Save profile").performScrollTo().performClick()
+        ui.waitUntil(10_000) { app.settings.value!!.profiles.size == cfg.profiles.size + 1 }
+        val saved = Doc(requireNotNull(app.vault.read("settings")))
+        val guest = saved.profiles.single { it.name == "Guest" }
+        assertTrue(guest.awaitingMode())
+        assertEquals("09:00-16:00", guest.text("hours"))
+        assertTrue(guest.rows("rules").isEmpty())
+        assertEquals(cfg.text("selected"), saved.text("selected"))
+    }
+
     @Test fun turningOffAutomationInManageProfilesKeepsTheManualChoice() {
         val cfg = setup().change("automatic" to true)
         val work = cfg.profiles.single { it.name == "Work" }

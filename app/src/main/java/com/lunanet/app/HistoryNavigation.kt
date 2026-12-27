@@ -2,6 +2,8 @@ package com.lunanet.app
 
 import androidx.compose.runtime.*
 
+internal enum class ActivityDestination { REPORTS, BOOKMARKS, SAVED_VIEWS, ALERT_HISTORY, FILTERS, DATA_USAGE }
+
 // Keep investigation state in memory across tab switches. Never put searches,
 // destination names or captured records in Android's saved instance state.
 internal class HistoryNavigation {
@@ -10,6 +12,25 @@ internal class HistoryNavigation {
         mutableStateListOf(HistoryView(it.defaultQuery))
     }
     val path get() = views.getValue(source)
+
+    var destination by mutableStateOf<ActivityDestination?>(null)
+        private set
+
+    fun open(target: ActivityDestination) {
+        destination = when (target) {
+            ActivityDestination.DATA_USAGE -> { source = HistorySource.DAILY; null }
+            ActivityDestination.FILTERS -> {
+                val view = path.last()
+                if (view.editor == null) view.editor = ActivityFilterDraft(view.query)
+                null
+            }
+            else -> target
+        }
+    }
+
+    fun opened(target: ActivityDestination) {
+        if (destination == target) destination = null
+    }
 
     fun openSaved(view: SavedActivityView) = openQuery(view.source, view.query, view.id)
 
@@ -51,6 +72,7 @@ internal class HistoryView(initial: HistoryQuery, saved: String? = null, val ret
     private var openedAt = 0
     val canUndo get() = previous.isNotEmpty()
     var searching by mutableStateOf(false)
+    var focusSearch = false
     var filtering by mutableStateOf(false)
         private set
     var editor by mutableStateOf<ActivityFilterDraft?>(null)
@@ -58,8 +80,8 @@ internal class HistoryView(initial: HistoryQuery, saved: String? = null, val ret
     var totalsExpanded by mutableStateOf(false)
     var selectedCountry by mutableStateOf<String?>(null)
     val map by lazy { TrafficMapState() }
-    // The activity header, controls and map precede the country rows.
-    val countryHeights by lazy { ListHeights(3) }
+    // Status, toolbar, filters and the map precede the country rows.
+    val countryHeights by lazy { ListHeights(4) }
     val details = mutableStateListOf<HistoryVisit>()
     var index = 0
     var offset = 0

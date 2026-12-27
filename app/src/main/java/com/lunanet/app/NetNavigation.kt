@@ -92,6 +92,7 @@ internal class NetNavigation(private val saved: SavedStateHandle) : ViewModel() 
     val history get() = session ?: activityTab
     val servers = ServerFilters()
     val rules = mutableMapOf<String, RuleView>()
+    var toolRequest by mutableStateOf<NetworkTool?>(null)
     var lookup by mutableStateOf<LookupVisit?>(null)
     var databases by mutableStateOf<DatabaseVisit?>(null)
     var captures by mutableStateOf<CaptureWorkspace?>(null)
@@ -124,6 +125,7 @@ internal class NetNavigation(private val saved: SavedStateHandle) : ViewModel() 
         session = null
         if (tab == next) return
         closeCaptures()
+        toolRequest = null
         lookup = null
         databases = null
         // Keep one visit per tab. Revisiting a tab moves it to the top.

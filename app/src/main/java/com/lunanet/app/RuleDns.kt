@@ -96,42 +96,50 @@ internal fun DnsSettings(app: NetApplication, cfg: Doc, p: Doc, close: () -> Uni
     val path = draft.dnsPath
     val server = cfg.connection(path)
     Sheet("Website lookups (DNS)", close, titleAction = { DnsHelp() }) {
-        Panel {
-            RoutePick(cfg, "Where DNS lookups go", dns, cfg.lookupChoices()) {
-                draft = draft.change("dns" to it)
-                if (it == fallback) draft = draft.change("dnsFallback" to "")
+        PageColumns(first = {
+            Panel {
+                RoutePick(cfg, "Where DNS lookups go", dns, cfg.lookupChoices()) {
+                    draft = draft.change("dns" to it)
+                    if (it == fallback) draft = draft.change("dnsFallback" to "")
+                }
+                Caption(cfg.lookupExplanation(draft))
+                if (dns == "route") app.automationControls(p)["default"]?.let { control ->
+                    Caption("$control currently overrides this profile’s default connection.")
+                }
+                if (cfg.usesMagicDns(draft) && path != "block" && (server?.isTail != true || resolver.isNotBlank())) {
+                    Spacer(Modifier.height(8.dp))
+                    Caption("MagicDNS handles Tailscale device names locally.")
+                }
+                Spacer(Modifier.height(6.dp))
             }
-            Caption(cfg.lookupExplanation(draft))
-            if (cfg.usesMagicDns(draft) && path != "block" && (server?.isTail != true || resolver.isNotBlank())) {
-                Spacer(Modifier.height(8.dp))
-                Caption("MagicDNS handles Tailscale device names locally.")
+            if (path.startsWith("provider:") || path.startsWith("group:")) RouteAdvice(cfg, draft, path, dns = true)
+            InactiveConnections(cfg, p, listOf(path), add) { add = it }
+        }, second = {
+            val summary = buildList {
+                if (resolver.isNotBlank()) add(resolver.substringBefore('#'))
+                else if (server?.isVpn == true) addAll(server.values("dns"))
+                add(if (fallback.isBlank()) "No backup" else "Backup via ${cfg.routeName(fallback)}")
             }
-            Spacer(Modifier.height(6.dp))
-        }
-        if (path.startsWith("provider:") || path.startsWith("group:")) RouteAdvice(cfg, draft, path, dns = true)
-        InactiveConnections(cfg, p, listOf(path), add) { add = it }
-        val summary = buildList {
-            if (resolver.isNotBlank()) add(resolver.substringBefore('#'))
-            else if (server?.isVpn == true) addAll(server.values("dns"))
-            add(if (fallback.isBlank()) "No backup" else "Backup via ${cfg.routeName(fallback)}")
-        }
-        Disclosure("DNS servers and backup", summary.joinToString(" · "),
-            initiallyOpen = resolver.isNotBlank() || fallback.isNotBlank()) {
-            if (server?.isVpn == true && server.values("dns").isNotEmpty()) {
-                Line("From ${server.name}", server.values("dns").joinToString())
-                if (resolver.isNotBlank()) Caption("Custom DNS may bypass your VPN’s filters.")
+            Disclosure("DNS servers and backup", summary.joinToString(" · "),
+                initiallyOpen = resolver.isNotBlank() || fallback.isNotBlank()) {
+                if (server?.isVpn == true && server.values("dns").isNotEmpty()) {
+                    Line("From ${server.name}", server.values("dns").joinToString())
+                    if (resolver.isNotBlank()) Caption("Custom DNS may bypass your VPN’s filters.")
+                }
+                Section("Custom DNS server")
+                ResolverFields(resolver) { draft = draft.change("resolver" to it) }
+                HorizontalDivider()
+                RoutePick(cfg, "If the DNS servers fail", fallback, cfg.failureChoices() - dns) {
+                    draft = draft.change("dnsFallback" to it)
+                }
+                if (fallback.isNotEmpty()) {
+                    RouteAdvice(cfg, p, fallback, dns = true)
+                    InactiveConnections(cfg, p, listOf(fallback), add) { add = it }
+                    if (dns == "block") Caption("Blocked lookups skip the backup.")
+                    else if (resolver.isNotBlank()) Caption("The backup uses its own DNS servers.")
+                }
             }
-            ResolverFields(resolver) { draft = draft.change("resolver" to it) }
-            RoutePick(cfg, "If the DNS servers fail", fallback, cfg.failureChoices() - dns) {
-                draft = draft.change("dnsFallback" to it)
-            }
-            if (fallback.isNotEmpty()) {
-                RouteAdvice(cfg, p, fallback, dns = true)
-                InactiveConnections(cfg, p, listOf(fallback), add) { add = it }
-                if (dns == "block") Caption("Blocked lookups skip the backup.")
-                else if (resolver.isNotBlank()) Caption("The backup uses its own DNS servers.")
-            }
-        }
+        })
         val activate = add
         val applyChanges: (Doc) -> Doc = { cur ->
             cur.change("dns" to dns, "resolver" to resolver, "dnsFallback" to fallback)

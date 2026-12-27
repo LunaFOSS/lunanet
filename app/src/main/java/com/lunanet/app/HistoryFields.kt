@@ -85,8 +85,8 @@ internal enum class HistoryOrder(val title: String) {
 }
 
 internal enum class HistoryTab(val title: String) {
-    APPS("Apps"), STATUS("Status"), CATEGORY("Category"), COUNTRY("Country"), NETWORK("Networks"), TYPE("Type"),
-    DNS_RESPONSE("DNS response"), PERIOD("Time period"),
+    APPS("Apps"), STATUS("Status"), NETWORK("Networks"), COUNTRY("Country"), TYPE("Type"), PERIOD("Time period"),
+    CATEGORY("Category"), DNS_RESPONSE("DNS response"),
     GROUP("Group by"), SORT("Sort by"), PHASE("App activity"), ROUTE("Route"), CAPTURE("Capture"),
     TRANSPORT("Transport"), PACKETS("Packets"), NAME("Connection name"), IP_VERSION("IP version"), DATABASE("Domain databases"),
     ADDRESS("Destination address"), FAILOVER("Failover"), TRANSFER("Data transferred"),

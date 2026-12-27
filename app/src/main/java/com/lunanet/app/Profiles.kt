@@ -8,61 +8,84 @@ import androidx.compose.runtime.retain.retain
 
 private val networks = mapOf("" to "Any connection", "wifi" to "Wi-Fi", "mobile" to "Mobile data", "ethernet" to "Ethernet")
 @Composable
+internal fun AutomationControls(app: NetApplication, cfg: Doc, p: Doc) {
+    val auto = cfg.optBoolean("automatic")
+    val paused = cfg.manualProfile != null
+    val detail = when {
+        !auto -> "Use profile conditions and automations"
+        paused -> "Paused · Using ${p.name}"
+        else -> "On · Using ${p.name}"
+    }
+    Toggle("Switch automatically", detail, auto) { enable ->
+        app.save { it.change("automatic" to enable, "manualProfile" to null,
+            "selected" to (it.manualProfile?.id ?: it.text("selected"))) }
+    }
+    if (auto) {
+        HorizontalDivider()
+        Line(if (paused) "Resume automation" else "Pause automation",
+            if (paused) "Follow your conditions again" else "Keep ${p.name} until you resume",
+            if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, {
+                app.save { it.change("manualProfile" to if (paused) null else p.id) }
+            })
+    }
+}
+
+@Composable
+internal fun ProfileCopyChoice(name: String, copy: Boolean, change: (Boolean) -> Unit) {
+    Panel {
+        Toggle("Copy $name", if (copy) "Keep its connections, rules, filters and DNS settings."
+            else "Start empty. Traffic is blocked until you choose a mode.", copy, change)
+    }
+    Caption("Saved VPNs and Tailscale accounts are shared across profiles.")
+}
+
+@Composable
 internal fun Profiles(app: NetApplication, cfg: Doc, p: Doc) {
     var edit by rememberMenuState<Doc?>(null)
     val auto = cfg.optBoolean("automatic")
     var automations by rememberMenuState(false)
-    val count = cfg.rows(AUTOMATIONS).size
-    if (auto) Section("Using ${p.name}")
+    val actions = remember(cfg) { cfg.rows(AUTOMATIONS) }
     Panel {
-        if (cfg.manualProfile != null) {
-            Line("Automation paused", "Resume automatic switching", Icons.Outlined.PlayArrow, {
-                app.save { it.change("manualProfile" to null) }
-            })
-            HorizontalDivider()
-        }
         Pick(if (auto) "When nothing matches" else "Current profile", cfg.text("selected"), cfg.profiles.associate { it.id to it.name }) { id ->
             app.save { it.change("selected" to id) }
         }
-        val hint = when {
-            !auto -> ""
-            count > 0 -> "Automations run before profile conditions."
-            cfg.profiles.none { it.hasConditions() } -> "Edit a profile to set when it applies."
-            else -> "Uses the first matching profile below."
-        }
-        Toggle("Switch automatically", hint, auto) { enable ->
-            app.save { it.change("automatic" to enable, "manualProfile" to null,
-                "selected" to (it.manualProfile?.id ?: it.text("selected"))) }
-        }
+        HorizontalDivider()
+        AutomationControls(app, cfg, p)
     }
     Panel {
-        Line("Automations", if (count == 0) "Change profiles, VPNs or rules when conditions match"
-            else "$count saved · Activity and priority", Icons.Outlined.Bolt, { automations = true })
+        val summary = if (actions.isEmpty()) "Switch profiles, VPNs or rules"
+            else "${actions.count { it.optBoolean("enabled") }} of ${actions.size} enabled · Priority and history"
+        Line("Automations", summary, Icons.Outlined.Bolt, { automations = true })
     }
+    if (auto) Caption("Automations run first, then the first matching profile below.")
     if (automations) AutomationSheet(app, cfg, p) { automations = false }
     Section("Edit profiles")
     Panel {
         cfg.profiles.forEach { profile ->
             val pkg = profile.text("foreground")
-            val details = listOfNotNull(networks[profile.text("trigger")].takeIf { profile.text("trigger").isNotBlank() },
-                profile.text("wifi"), profile.trustedCondition(cfg), profile.text("hours"), if (pkg.isNotBlank()) appDisplayName(pkg) else "").filter { it.isNotEmpty() }
-            Line(profile.name, details.joinToString(" · ").ifEmpty { "Manual selection" }, Icons.Outlined.Edit, { edit = profile },
+            val conditions = profile.triggerSummary(cfg, if (pkg.isNotEmpty()) appDisplayName(pkg) else "")
+            val selectedBy = actions.filter { it.operation == "profile" && it.targetId == profile.id }
+                .joinToString(limit = 2) { it.name }
+            val summary = joinFields(conditions, if (selectedBy.isEmpty()) "" else "Automation · $selectedBy")
+            Line(profile.name, summary.ifEmpty { "Manual selection" }, Icons.Outlined.Edit, { edit = profile },
                 leading = if (pkg.isNotBlank()) ({ AppIcon(pkg) }) else null)
         }
     }
-    MainButton("Copy current profile", icon = Icons.Outlined.ContentCopy) {
-        edit = p.copyProfile("")
+    MainButton("New profile", icon = Icons.Outlined.Add) {
+        edit = p.copyProfile(p.name)
     }
     edit?.let { old ->
         val existing = retain(old) { cfg.profiles.any { it.id == old.id } }
         Sheet(if (existing) "Edit profile" else "New profile", { edit = null }) {
-            var draft by retain { mutableStateOf(old) }
+            var draft by retain { mutableStateOf(if (existing) old else old.change("name" to "")) }
+            var copy by retain { mutableStateOf(true) }
             var chooseApp by rememberMenuState(false)
             var remove by rememberMenuState(false)
             val hours = draft.text("hours")
             val pkg = draft.text("foreground")
             val validTime = hours.validHours()
             Field("Profile name", draft.name) { draft = draft.change("name" to it) }
+            if (!existing) ProfileCopyChoice(old.name, copy) { copy = it }
             Disclosure("When to switch automatically", initiallyOpen = draft.hasConditions()) {
                 Caption("All conditions must match. Leave blank for manual use.")
                 Pick("Network", draft.text("trigger"), networks) {
@@ -94,7 +117,8 @@ internal fun Profiles(app: NetApplication, cfg: Doc, p: Doc) {
             val duplicate = cfg.profileNameTaken(draft.name, draft.id)
             if (duplicate) RuleWarning("A profile already uses this name.")
             MainButton("Save profile", validTime && draft.name.isNotBlank() && !duplicate) {
-                val submitted = draft.change("name" to draft.name.trim())
+                val base = if (existing || copy) draft else initial().profiles.single().withProfileDetails(draft)
+                val submitted = base.change("name" to draft.name.trim())
                 app.save(onSaved = { if (edit === old) edit = null }) { current ->
                     current.saveProfileDetails(if (existing) old else null, submitted)
                 }

@@ -20,7 +20,7 @@ private fun currentWifi(app: NetApplication): Doc {
         flow {
             var previous = ""
             while (true) {
-                val snapshot = try { app.network(inspectWifi = true) } catch (_: SecurityException) { Doc() }
+                val snapshot = try { app.network(inspectWifi = true) } catch (_: SecurityException) { doc("network" to "unavailable") }
                 val key = snapshot.toString()
                 if (key != previous) emit(snapshot)
                 previous = key
@@ -64,13 +64,20 @@ internal fun networkDraft(env: Doc): Doc {
 internal fun TrustedNetworksSheet(app: NetApplication, cfg: Doc, close: () -> Unit,
     select: ((String) -> Unit)? = null) {
     val env = currentWifi(app)
-    val networks = cfg.rows(TRUSTED)
+    val networks = remember(cfg) { cfg.rows(TRUSTED) }
+    val readings = remember(networks, env) { networks.associateWith { it.recognize(env) } }
     var editor by rememberMenuState<Doc?>(null)
     val canSave = env.text("network") == "wifi" && env.observedValues("ssids").isNotEmpty()
     Sheet("Trusted networks", close) {
         Panel {
-            val matches = networks.filter { it.recognize(env).status == "match" }
-            Line(env.text("ssid").ifBlank { if (env.text("network") == "wifi") "Wi-Fi name unavailable" else "No Wi-Fi" },
+            val matches = readings.filterValues { it.status == "match" }.keys
+            val current = when (env.text("network")) {
+                "" -> "Checking Wi-Fi…"
+                "unavailable" -> "Wi-Fi unavailable"
+                "wifi" -> env.text("ssid").ifBlank { "Wi-Fi name unavailable" }
+                else -> "No Wi-Fi"
+            }
+            Line(current,
                 if (matches.isNotEmpty()) "Matches " + matches.joinToString { it.name }
                 else if (canSave) "Current Wi-Fi" else "", Icons.Outlined.Wifi)
             WifiNameAccess(app, cfg, env)
@@ -82,7 +89,7 @@ internal fun TrustedNetworksSheet(app: NetApplication, cfg: Doc, close: () -> Un
             Section("Saved networks")
             Panel {
                 for (entry in networks) {
-                    val match = entry.recognize(env)
+                    val match = readings.getValue(entry)
                     Line(entry.name, match.reason, if (match.status == "match") Icons.Outlined.CheckCircle else Icons.Outlined.Wifi,
                         { if (select != null) select(entry.id) else editor = entry },
                         action = if (select == null) null else ({
@@ -146,7 +153,7 @@ private fun NetworkEditor(app: NetApplication, cfg: Doc, original: Doc, env: Doc
             Line("Current Wi-Fi", normalized?.recognize(env)?.reason ?: "Complete the checks below", Icons.Outlined.Wifi)
             WifiNameAccess(app, cfg, env)
         }
-        Caption("Every check you use must match. Add alternatives within a check for multiple Wi-Fi names or access points.")
+        Caption("Any listed Wi-Fi name can match. Each extra check you add must also match one of its entries.")
         for ((field, label) in trustFields) key(field) {
             val items = draft.values(field)
             val expected = (normalized ?: entered).values(field)
@@ -158,9 +165,11 @@ private fun NetworkEditor(app: NetApplication, cfg: Doc, original: Doc, env: Doc
                 current.any { it in expected } -> "Matches"
                 else -> "Different"
             }
-            Disclosure(if (field == "bssids") "Access point ID (BSSID)" else label, joinFields(detail, entered.values(field).joinToString(limit = 2)),
+            val alternatives = entered.values(field).joinToString(" or ", limit = 2)
+            Disclosure(if (field == "bssids") "Access point ID (BSSID)" else label, joinFields(detail, alternatives),
                 initiallyOpen = required) {
                 fun change(values: List<String>) = edit(draft.change(field to JSONArray(values)))
+                if (current.isNotEmpty() && current.none { it in expected }) Caption("Current · " + current.joinToString())
                 val values = if (items.isEmpty()) listOf("") else items
                 for ((index, value) in values.withIndex()) {
                     Field(label, value, trailingIcon = {

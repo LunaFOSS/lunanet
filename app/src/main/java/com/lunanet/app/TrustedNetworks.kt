@@ -70,6 +70,7 @@ internal fun Doc.recognize(env: Doc): Recognition {
         else -> return Recognition("unknown", "Network unavailable")
     }
     var missing = ""
+    val checks = mutableListOf<String>()
     for ((field, label) in trustFields) {
         val expected = values(field)
         if (expected.isEmpty() && field != "ssids") continue
@@ -77,8 +78,10 @@ internal fun Doc.recognize(env: Doc): Recognition {
         if (observed.isEmpty() || expected.isEmpty()) {
             if (missing.isEmpty()) missing = "$label unavailable"
         } else if (observed.none { it in expected }) return Recognition("away", "$label differs")
+        else checks.add(label)
     }
-    return if (missing.isEmpty()) Recognition("match", "All checks match") else Recognition("unknown", missing)
+    if (missing.isNotEmpty()) return Recognition("unknown", missing)
+    return Recognition("match", "Matched · " + checks.joinToString())
 }
 
 internal fun Doc.observedValues(field: String) = if (field == "ssids")

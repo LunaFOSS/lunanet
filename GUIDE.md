@@ -2,6 +2,8 @@
 
 [Install Luna Net](README.md#get-started) · [Start on Home](#start-on-home) · [Leak protection](#leak-protection) · [Android limits](#android-limits)
 
+Tap the magnifier on **Home** or in **Settings** to browse by tab or search for a feature. Try `exit node`, `kill switch` or `capture storage`. Features open in their own tabs. For a setting, Luna highlights the control and Back returns to your search.
+
 | I want to… | Where to start |
 | --- | --- |
 | Switch servers, add a tailnet or use an exit node | [Network](#network) · [Tailscale exit nodes](#tailscale-exit-nodes) · [Profiles](#profiles) |
@@ -14,7 +16,7 @@
 
 ## Start on Home
 
-Expand **Mode** and choose a setup. The status panel shows the next step, such as **Import VPN file** or **Connect VPN**. Tap the same panel to stop. Android asks for VPN permission even in firewall mode because Luna Net uses one Android VPN interface to filter and forward traffic for all modes.
+Choose a mode on **Home**. The choices open automatically on first setup. Tap **Mode** to change it later. The status panel shows the next step, such as **Import VPN file** or **Connect VPN**. Tap the same panel to stop. Android asks for VPN permission even in firewall mode because Luna Net uses one Android VPN interface to filter and forward traffic for all modes.
 
 | Mode | Default internet access | Private access |
 | --- | --- | --- |
@@ -62,7 +64,7 @@ Each saved VPN or Tailscale switch controls one client. When Luna Net is off, th
 
 To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the default, turn on Mullvad, then choose **⋮ → Route apps through** on the Mullvad card. Select Firefox and save.
 
-- **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. The previous server stays on if a saved device, rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
+- **Switch VPN** on Home or Network changes the default WireGuard server. Favorites and recent choices appear first. With more than six alternatives you can also filter by **Selected**, **Favorites** or **Recent** when available. The previous server stays on if a saved device, rule, DNS setting, download or backup needs it, or if you choose to keep it. Explicit DNS assignments stay in place.
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
 - **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
 
@@ -79,7 +81,7 @@ These details can be copied. [Check the limits](PROTECTIONS.md#trusted-networks)
 
 ### Saved devices and services
 
-Use **Network → Saved devices → Add device** to give a private server its own address on this phone. For a Tailscale peer you can also open its entry under **Devices** and tap **Save device**.
+Use **Network → Saved devices → Add device** to give a private server its own address on this phone. For a Tailscale peer you can also open its entry under **Devices** and tap **Save device**. On a device with multiple paths, tap **Edit paths** to change their order or availability.
 
 1. Name the device. For **Connect through**, select a Tailscale network, a WireGuard tunnel or **Local network**. Enter its real private IP on that network. Saving a peer fills in its Tailscale address.
 2. Optionally enter a hostname such as `files.home`. Luna chooses a free **Virtual IP** of the same IP version. Expand it to choose your own.
@@ -111,7 +113,7 @@ For a Tailscale peer, **Direct over Tailscale** means the two peers are communic
 
 ### Tailscale exit nodes
 
-1. In **Network**, connect your saved Tailscale network and tap its name. **Devices** lists your tailnet machines and their shared subnets. A machine you run as an exit also appears under **Exit node**.
+1. In **Network**, connect your saved Tailscale network and tap its name. **Devices** lists your tailnet machines and their shared subnets. With more than six devices, search by name, IP, subnet or a saved device’s label, hostname or virtual IP. A machine you run as an exit also appears under **Exit node**.
 2. Open **Exit node**. Your own exits appear first, followed by available Mullvad locations grouped by country. Expand a country or search by city, country, hostname or IP address. Mullvad servers appear when Tailscale grants this Luna Net device access to the add-on.
 3. Pick an exit and tap **Save changes**. Every profile and rule using this saved network shares one exit. Choosing an exit leaves your current default and DNS settings in place.
 4. To use it for unmatched internet traffic, tap **Use as default** on the network card. For selected apps, use **⋮ → Route apps through**. The [private device setting](#private-devices-and-failover) handles private routes independently.
@@ -121,7 +123,7 @@ Choose **None** and save to clear an exit. A missing exit stays selected until y
 
 ### Profiles
 
-Tap the profile name on Home, Network, Rules or Tools to switch. **New profile** copies the current configuration without its triggers. Turn off **Copy** for a blank profile that blocks unmatched traffic. Profiles share the VPN library and sign-ins. Each has its own enabled clients, defaults, rules, DNS and lists.
+Tap **Profiles** or the current profile name on Home, Network, Rules or Tools to switch. On a narrow screen, tap the **Switch profile** icon. **New profile** copies the current configuration without its triggers. Turn off **Copy** for a blank profile that blocks unmatched traffic. To prepare a profile without switching, use **Settings → Profiles and automation → New profile**. Profiles share the VPN library and sign-ins. Each has its own enabled clients, defaults, rules, DNS and lists.
 
 Under **Manage profiles**, combine network type, Wi-Fi name, time and foreground app. The first matching profile wins. The selected profile is the fallback. Picking a profile manually pauses automation until you choose **Resume automatic switching**.
 
@@ -129,7 +131,7 @@ For a home profile, edit it and open **When to switch automatically → Trusted 
 
 ### Automations
 
-Open **Settings → Profiles and automation → Automations → Add automation**. Give it a name, choose **When** and **Then**, and save. Enable **Switch automatically** to run automations and profile conditions while Luna Net is running.
+Open **Settings → Profiles and automation → Automations → Add automation**. Give it a name, choose **When** and **Then**, and save. Turn on **Switch automatically** here or on **Profiles and automation**. Both screens control the same setting, which enables profile conditions and automations while Luna Net is running.
 
 | Goal | When | Then |
 | --- | --- | --- |
@@ -148,9 +150,11 @@ All selected conditions must match. Combine an app, network, time window, screen
 
 ## Rules
 
+Open **Your rules → Add rule** to choose a routing, blocking or DNS action. **More targets** adds criteria such as a destination group or country. **Conditions** narrows when the rule applies.
+
 Search across folders or tap the sliders to filter by status, action, scope, folder and selected app. Combine filters to find, for example, disabled website blocks for a browser. Results keep their original priority numbers.
 
-A new rule starts at the top. Open **Reorder rules** to see the full order across folders. Drag a handle to move a rule, or tap it to enter a position or choose **First** or **Last**. From a filtered list, use **⋮ → Set priority** on the rule. Moving a rule leaves its folder unchanged.
+A new rule starts at the top. With two or more rules, tap the up/down arrows (**Reorder rules**) to see the full order across folders. Drag a handle to move a rule, or tap it to enter a position or choose **First** or **Last**. From a filtered list, use **⋮ → Set priority** on the rule. Moving a rule leaves its folder unchanged.
 
 Luna applies every matching rule in order. For example, you can send an app outside the VPN and use a later rule to block that app from a specific IP.
 
@@ -174,7 +178,7 @@ For example, use these rules in order to give Firefox a private exception and re
 - To give a name an address yourself, [add a local DNS answer](#local-dns-answers) or [import a hosts file](#import-a-hosts-file).
 - To bypass the VPN for several apps **or** specific IPs, choose **Add rule → Choose a connection**, enter the apps and addresses, choose **Any list (OR)** and select **Regular internet · no VPN**. Use **All lists (AND)** to restrict the rule to those apps visiting those addresses.
 - Tap **ⓘ** next to a field for syntax. `192.168.0.0/16` matches addresses beginning with `192.168.`. `local` covers private and link-local addresses. `example.org` includes its subdomains, `*.example.org` matches just the subdomains, and `=nas` matches only the exact name. `?` matches an unidentified app.
-- **Add rule → Block by country** matches any selected country. For routing, use **Choose a connection → Destination countries**. Countries narrow the other targets, even with **Any list (OR)**. The match uses the public destination IP. Private addresses and DNS lookups are excluded. **Unknown country** matches public IPs without a country in the offline file.
+- **Add rule → Block by country** matches any selected country. For routing, use **Choose a connection → More targets → Destination countries**. Countries narrow the other targets, even with **Any list (OR)**. The match uses the public destination IP. Private addresses and DNS lookups are excluded. **Unknown country** matches public IPs without a country in the offline file.
 - Combine network, Wi-Fi name, time, app activity, ports and protocols with [shared groups and schedules](#groups-and-schedules) and [device or VPN conditions](PROTECTIONS.md#device-and-connection-conditions). All selected conditions must match. A rule can also expire.
 - Under **Conditions → Trusted network**, choose a [saved network](#trusted-networks) and **On this network** or **Outside this network**. Outside includes mobile data and Ethernet. If the result is unknown and the rest of the rule matches, Luna blocks the request.
 - **Tools → Test a rule** calculates the decision without sending traffic. Inspect matching rules, stops, lists, route candidates and the effect of a failed connection. Open an event in **Activity** and tap **Rules** to see its matches and why processing stopped. **Routing and firewall** shows the connection attempts. For very large sets of matches, history keeps about 64 KiB of rule labels per event along with the total count and deciding rule. The simulator lists all matches.
@@ -255,7 +259,7 @@ Learning uses available Activity for that app across profiles. It makes no extra
 
 ### Groups and schedules
 
-Go to **Rules → Firewall → Groups and schedules** or create a group while editing a rule. Each profile has its own groups. Choose up to one of each kind in a rule or saved firewall decision. A folder organizes rules without changing what they match.
+Go to **Rules → Lists & groups → Groups and schedules** or create a group while editing a rule. Each profile has its own groups. Choose up to one of each kind in a rule or saved firewall decision. A folder organizes rules without changing what they match.
 
 - **App groups** let several rules share one list of apps. A rule or firewall watch can also include individual apps alongside the group. A saved decision can target one app or a group.
 - **Destination groups** match any listed website or IP range. See [destination groups and network operators](#destination-groups-and-network-operators).
@@ -291,7 +295,7 @@ Results describe the configured route and backup. Server availability, the faste
 
 ### Review saved rules
 
-**Rules → Review** checks enabled, unexpired rules across every folder, even with an empty History. Tap a listed rule to edit it. For example, a browser rule with **Skip when this rule matches** can prevent a later browser-and-IP block from running. Review shows both rules and their priorities.
+**Rules → Review** checks enabled, unexpired rules across every folder, even with an empty History. If there are several kinds of findings, use **Show** to narrow the list. Tap a listed rule to edit it. For example, a browser rule with **Skip when this rule matches** can prevent a later browser-and-IP block from running. Review shows both rules and their priorities.
 
 Review checks for duplicates, redundant website names, incompatible Wi-Fi conditions, stops that cover a later rule, competing choices for the same targets and conditions, missing connections, direct exceptions and separate DNS routes. Some choices may be intentional. Partially overlapping conditions can produce other interactions. Use **Preview changes** or **Tools → Test a rule** to examine a particular case.
 
@@ -311,7 +315,7 @@ For example, a mail client may wait for a greeting from your home server. If you
 
 ### Domain categories and companies
 
-Choose **Rules → Add rule → Block a category or company**. For other actions, open **Choose a connection** or **Custom rule** and expand **Domain category or company**. You can also start from **Create a rule** in an Activity record.
+Choose **Rules → Add rule → Block a category or company**. For other actions, open **Choose a connection** or **Custom rule** and expand **More targets → Domain category or company**. You can also start from **Create a rule** in an Activity record.
 
 - Pick a category, a company or both. For example, choosing **Google** and **Mobile analytics** restricts the rule to domains with both labels. **View domains** shows the directory entries before exceptions. A more specific entry takes priority over its parent.
 - **Except these domains** accepts the same syntax as **Website names**. An exception skips just this rule. Other rules and filter lists still apply. The company and category limit every combination of app, website and IP lists, including **Any list (OR)**.
@@ -337,7 +341,7 @@ For WireGuard provider and group routes, recent handshakes and observed TCP conn
 
 - Luna Net reads standard DNS questions and replies already crossing its VPN interface. Passive matching adds no lookups. App-managed encrypted DNS and Android Private DNS can limit visibility. IP, port and app rules still work with the available information.
 - TCP and UDP port 53 use the configured resolver. A DNS override can change the resolver or its route independently. Use a numeric server IP for ordinary DNS or add a certificate hostname for DNS over TLS on port 853. If resolution fails, only an explicit DNS backup can change the route. A valid DNS error response goes back to the app.
-- **Rules → Filter lists** accepts hosts files, domains, simple `||domain^` entries, IPs, CIDRs and ranges. An allowlist overrides list blocks. Explicit firewall blocks still apply.
+- **Rules → Lists & groups → Filter lists** accepts hosts files, domains, simple `||domain^` entries, IPs, CIDRs and ranges. An allowlist overrides list blocks. Explicit firewall blocks still apply.
 - To update a list automatically, choose a public HTTPS URL and download route, download once and enable daily updates. The list and profile must be active. Downloads reject redirects and private endpoints, stop at 4 MiB and keep the existing list on failure.
 
 ## Activity
@@ -348,7 +352,7 @@ Saved History and Data usage are available while Luna Net is starting or off. Lu
 
 **Home → Activity since start** opens **This session**. Tap **All time** to include earlier activity. After stopping, choose **Show saved history** to leave a session or active-only filter. Other app and destination filters stay in place.
 
-Choose **All filters** beside the category tabs to edit several filters together. The event count updates as you edit. **Apply** updates the list and Back cancels an unfinished edit. On the list, Back undoes filter changes newest first. Applying a whole page counts as one change. Opening a group or related activity starts a separate view with its own filters.
+Tap the down arrow beside the filter tabs to search by filter or option, such as `Wi-Fi` or `NXDOMAIN`. Choose **All filters** beside the category tabs or in **⋮** to edit several filters together and set **Group by** and **Sort by**. The event count updates as you edit. **Apply** updates the list and Back cancels an unfinished edit. On the list, Back undoes filter changes newest first. Applying a whole page counts as one change. Opening a group or related activity starts a separate view with its own filters.
 
 Choices within a filter such as Wi-Fi and mobile data include either choice. Separate filters work together. For example, select **Blocked**, **Wi-Fi** and **Match specific values → Port → 853** to see only those blocked attempts on Wi-Fi.
 
@@ -471,7 +475,7 @@ Tap the **×** beside the view name or choose **Saved views → Exit saved view*
 
 Open **Saved views** and tap the chart beside a view to compare periods, inspect an interval or rank apps by bytes, events, blocks, failures or duration where available. Tap a ranking to open the matching activity. History shows destinations and attributes each connection’s full transfer to its start time. **Active or just finished** uses the end time or the current time for open connections. Data usage uses daily totals and shows routes.
 
-Tap the bell beside a view to enable a local alert. Each view has one trigger. Save another view with the same filters to watch for a different change.
+To watch the filters on screen, choose **Activity → ⋮ → Watch traffic**. For a saved view, tap the bell beside it to enable a local alert. Each view has one trigger. Save another view with the same filters to watch for a different change.
 
 | To watch for | Set up the view and alert |
 | --- | --- |
@@ -483,7 +487,7 @@ Tap the bell beside a view to enable a local alert. Each view has one trigger. S
 
 Alerts start with new activity. Existing matches establish the baseline. A limit triggers when the total crosses it and can trigger again after the total drops below it. All alerts check individual events, including alerts on Data usage views. Daily totals can cover events that have already expired. **Time between alerts** defaults to 15 minutes. Choose **Every time** for every trigger. Android shows one notification per view and opens the latest matching event after any required unlock.
 
-**Saved views → Alert history** lists up to 500 recent alerts. Tap one to open the event. Turning off notifications in Android still allows in-app alerts. Clearing alerts keeps the views and events. Deleting a view or removing an event also removes its alerts. Alerts work while saving is paused. Only references to saved, completed events persist in encrypted storage. Live comparison figures stay in memory. Alerts can only report activity Luna observes and do not change firewall or routing decisions.
+**Activity → ⋮ → Alert history** lists up to 500 recent alerts. Tap one to open the event. Turning off notifications in Android still allows in-app alerts. Clearing alerts keeps the views and events. Deleting a view or removing an event also removes its alerts. Alerts work while saving is paused. Only references to saved, completed events persist in encrypted storage. Live comparison figures stay in memory. Alerts can only report activity Luna observes and do not change firewall or routing decisions.
 
 ### IP locations
 
@@ -534,7 +538,7 @@ In **History**, filter by Ghostery service, company or category and Tracker Rada
 
 ### Tools and external requests
 
-**Tools → Record live packets** writes an unencrypted PCAP for all apps using Luna Net. Start Luna Net, choose a file, then use **Stop recording** in Tools or Activity to finish. For a filtered PCAP of retained packets, use **Activity → History → ⋮ → Export activity**.
+**Tools → Record live packets** writes an unencrypted PCAP for all apps using Luna Net. Start Luna Net, open **Record live packets** and choose a file. Use **Stop recording** in Tools or Activity to finish. For a filtered PCAP of retained packets, use **Activity → History → ⋮ → Export activity**.
 
 **Tools → Current network** shows the active Android connection, local addresses, network DNS, interface and routes even when Luna Net is off. It updates while open without sending probes. For a Wi-Fi name and access point ID (BSSID), enable **Wi-Fi name access** under **Settings → Permissions and app lock** and allow precise location. Mobile details can include the carrier, roaming status and signal readings for multiple radios.
 
@@ -560,8 +564,6 @@ Enter known IPs under **Expected addresses** for a local comparison. To compare 
 An unexpected address deserves investigation. Providers can rotate exit addresses, and unrelated routes can share a DNS resolver. An inconclusive result means Luna couldn’t establish what the service saw. These checks cover the chosen route. For an individual app, also review its rules, DNS and Activity.
 
 ## Appearance and app information
-
-In **Settings**, tap the search icon to find a control such as **Capture storage** or **App lock timeout**. Tap a result to reveal it. Back returns to your search.
 
 Under **Settings → Appearance**, follow the phone theme or choose light, dark or custom. Pick an accent or set the background, cards, accent and text separately. Luna adjusts contrast for readability. Set interface size from 70% to 160% with the slider, a percentage or a pinch on the preview.
 

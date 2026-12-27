@@ -101,9 +101,7 @@ private fun Doc.matchesDevice(term: String) = text("Name").contains(term, true) 
 @Composable
 private fun PeerSearch(label: String, query: String, edit: (String) -> Unit) {
     Box(Modifier.padding(horizontal = 18.dp)) {
-        Field(label, query, trailingIcon = if (query.isEmpty()) null else ({
-            IconButton(onClick = { edit("") }) { Icon(Icons.Outlined.Clear, "Clear search") }
-        }), edit = edit)
+        SearchField(label, query, edit)
     }
 }
 
@@ -114,7 +112,12 @@ private fun DeviceList(
     var query by retain { mutableStateOf("") }
     var selected by rememberMenuState<String?>(null)
     val term = query.trim()
-    val matches = remember(devices, term) { if (term.isEmpty()) devices else devices.filter { it.matchesDevice(term) } }
+    val saved = remember(cfg) { SavedPeers(cfg) }
+    val matches = remember(devices, network, term, saved) {
+        if (term.isEmpty()) devices else devices.filter {
+            it.matchesDevice(term) || saved.find(network, it.values("IPs"))?.matchesSavedName(term) == true
+        }
+    }
     SheetFrame("Devices", close) {
         if (devices.size > 6 || query.isNotEmpty()) {
             PeerSearch("Search devices, IPs or subnets", query) { query = it }
@@ -129,13 +132,16 @@ private fun DeviceList(
                     })
                 }
                 items(matches, key = { it.text("ID") }) { peer ->
+                    val alias = saved.find(network, peer.values("IPs"))
                     val detail = buildList {
                         add(peer.tailPathLabel())
+                        if (alias != null) add("Saved as ${alias.name}")
                         if (peer.optBoolean("Exit")) add("Exit node")
                         addAll(peer.values("IPs"))
                         addAll(peer.values("Routes"))
                     }
-                    Line(peer.peerName, detail.joinToString(" · "), Icons.Outlined.Devices, { selected = peer.text("ID") })
+                    Line(peer.peerName, detail.joinToString(" · "),
+                        if (alias == null) Icons.Outlined.Devices else Icons.Outlined.Bookmark, { selected = peer.text("ID") })
                     HorizontalDivider()
                 }
             }
@@ -150,7 +156,8 @@ internal fun TailDeviceSheet(
 ) {
     val links by app.links.collectAsStateWithLifecycle()
     val phase by app.phase.collectAsStateWithLifecycle()
-    val tail = if (phase == Phase.ON && network in p.activeIds) links.status(network)?.runningTail() else null
+    val profile = app.liveProfile(cfg, p)
+    val tail = if (phase == Phase.ON && network in profile.activeIds) links.status(network)?.runningTail() else null
     val peer = remember(tail, peerId) {
         val peers = tail?.optJSONArray("Peers") ?: return@remember null
         for (index in 0 until peers.length()) {
@@ -167,7 +174,7 @@ internal fun TailDeviceSheet(
             Caption(if (tail != null) "This device is no longer listed." else "Reconnect to see this device.")
             return@Sheet
         }
-        val saved = remember(cfg, network, peer) { cfg.savedPeer(network, peer) }
+        val saved = remember(cfg) { SavedPeers(cfg) }.find(network, peer.values("IPs"))
         val targets = peer.tailDestinations(network, tail.text("Suffix"))
         val device = targets.firstOrNull { !it.subnet }
         val subnets = targets.filter { it.subnet }

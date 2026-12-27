@@ -11,35 +11,46 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
-private enum class RuleSection(val label: String) {
-    USER("Your rules"), FIREWALL("Firewall"), LISTS("Filter lists"), REVIEW("Review")
+internal enum class RuleSection(val label: String) {
+    USER("Your rules"), FIREWALL("Firewall"), LISTS("Lists & groups"), REVIEW("Review")
+}
+
+// Back visits the previous section before leaving Rules.
+private fun List<RuleSection>.visit(tab: RuleSection): List<RuleSection> {
+    val prior = indexOf(tab)
+    return if (prior < 0) this + tab else take(prior + 1)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
     var path by rememberSaveable { mutableStateOf(listOf(RuleSection.USER)) }
-    val section = path.last()
+    val request = view.request
+    val section = request?.section ?: path.last()
     val positions = rememberSaveableStateHolder()
     var editing by rememberMenuState<Doc?>(null, p.id)
-    var newRuleGroup by rememberMenuState<String?>(null, p.id)
+    var newRuleGroup by rememberMenuState<String?>(null, p.id, initial = if (request?.addRule == true) "" else null)
     var importingHosts by rememberMenuState(false, p.id)
     var savedRuleId by remember(p.id) { mutableStateOf<String?>(null) }
     val rules = remember(p) { p.rows("rules") }
+    // Apply search shortcuts on the first frame without briefly showing the old tab.
+    if (request != null) SideEffect {
+        path = path.visit(request.section)
+        if (request.addRule) newRuleGroup = ""
+        view.request = null
+    }
     BackHandler(path.size > 1) { path = path.dropLast(1) }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SecondaryTabRow(selectedTabIndex = section.ordinal, modifier = Modifier.widthIn(max = pageWidth())) {
             for (tab in RuleSection.entries) {
-                Tab(selected = section == tab, onClick = {
-                    // Back visits the previous section before leaving Rules.
-                    val prior = path.indexOf(tab)
-                    path = if (prior < 0) path + tab else path.take(prior + 1)
-                }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Tab(selected = section == tab, onClick = { path = path.visit(tab) },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(tab.label, Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                 }
@@ -50,7 +61,7 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
             when (section) {
                 RuleSection.USER -> RulesPage(app, cfg, p, rules, view, savedRuleId, { savedRuleId = null },
                     edit = { editing = it }, add = { newRuleGroup = it })
-                RuleSection.LISTS -> FilterLists(app, cfg, p)
+                RuleSection.LISTS -> key(p.id) { ListsAndGroups(app, cfg, p) }
                 RuleSection.FIREWALL -> key(p.id) { FirewallPage(app, cfg, p) }
                 RuleSection.REVIEW -> RuleReview(cfg, p, rules) { editing = it }
             }
@@ -87,19 +98,13 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
                 editing = newRule().withRuleGroup(group).change("task" to task, "route" to route)
             }
             PageColumns(first = {
+                Section("Routing")
                 Panel {
                     Line("Choose a connection", "Use a VPN, Tailscale or regular internet",
                         Icons.AutoMirrored.Outlined.AltRoute, { begin("targets", null) })
-                    Line("Change DNS only", "Choose where website names are looked up",
-                        Icons.Outlined.Dns, { begin("", "") })
-                    Line(LOCAL_ANSWER_LABEL, "Give a hostname an IP address on selected networks",
-                        Icons.Outlined.Router, {
-                            editing = newRule().withRuleGroup(group).change(
-                                "task" to LOCAL_ANSWER, "route" to "", "dns" to LOCAL_ANSWER)
-                        })
-                    Line("Import a hosts file", icon = Icons.Outlined.FileOpen, onClick = { importingHosts = true })
+                    Line("Custom rule", "Combine apps, destinations and conditions", Icons.Outlined.Tune, { begin("") })
                 }
-            }, second = {
+                Section("Blocking")
                 Panel {
                     Line("Block an app", icon = Icons.Outlined.Block, onClick = { begin("app") })
                     Line("Block a website", icon = Icons.Outlined.Language, onClick = { begin("site") })
@@ -107,9 +112,18 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
                     Line("Block a category or company", "Ads, analytics and other services", Icons.Outlined.Category, { begin("category") })
                     Line("Block by country", "Based on the destination IP", Icons.Outlined.Public, { begin("country") })
                 }
-            }, belowFirst = {
+            }, second = {
+                Section("DNS")
                 Panel {
-                    Line("Custom rule", "Combine apps, destinations and conditions", Icons.Outlined.Tune, { begin("") })
+                    Line("Change DNS only", "Choose where website names are looked up",
+                        Icons.Outlined.Dns, { begin("", "") })
+                    Line(LOCAL_ANSWER_LABEL, "Set the IP address for a hostname",
+                        Icons.Outlined.Router, {
+                            editing = newRule().withRuleGroup(group).change(
+                                "task" to LOCAL_ANSWER, "route" to "", "dns" to LOCAL_ANSWER)
+                        })
+                    Line("Import a hosts file", "Use the addresses in a file for local DNS answers",
+                        Icons.Outlined.FileOpen, { importingHosts = true })
                 }
             })
         }
@@ -117,9 +131,10 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
 }
 
 @Composable
-private fun FilterLists(app: NetApplication, cfg: Doc, p: Doc) {
+private fun ListsAndGroups(app: NetApplication, cfg: Doc, p: Doc) {
     val docs = LocalDocuments.current
-    var edit by remember { mutableStateOf<Doc?>(null) }
+    var edit by rememberMenuState<Doc?>(null)
+    var group by rememberMenuState<SharedGroup?>(null)
     var importing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -142,27 +157,57 @@ private fun FilterLists(app: NetApplication, cfg: Doc, p: Doc) {
         }
     }
     Page {
-        if (lists.isEmpty()) Caption("Allow or block groups of websites and IP addresses.")
-        else Section("${lists.count { it.optBoolean("enabled") }} of ${lists.size} on")
         PageColumns(first = {
-            MainButton("Create a list", icon = Icons.Outlined.Add) { edit = doc("id" to newId(), "enabled" to true) }
-        }, second = {
-            OutlinedButton(onClick = ::importList, modifier = Modifier.fillMaxWidth(), enabled = !importing) {
-                Text(if (importing) "Reading…" else "Import a file")
-            }
-        })
-        if (error.isNotEmpty()) RuleWarning(error)
-        lists.forEach { item ->
-            Panel {
-                val mode = if (item.optBoolean("allow")) "Allow exceptions" else "Block matches"
-                Line(item.name, if (item.optBoolean("auto")) "$mode · Updates daily" else mode, onClick = { edit = item }) {
-                    Switch(item.optBoolean("enabled"), { enabled ->
-                        app.save { it.updateProfile(p.id) { cur -> cur.withPolicyEnabled("lists", item.id, enabled) } }
-                    })
+            Section("Filter lists")
+            if (lists.isEmpty()) Caption("Allow or block websites and IP addresses in ${p.name}.")
+            else Caption("${lists.count { it.optBoolean("enabled") }} of ${lists.size} enabled · ${p.name}")
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val wide = maxWidth >= 300.dp * LocalDensity.current.fontScale
+                FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (wide) 2 else 1,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        MainButton("Create a list", icon = if (wide) null else Icons.Outlined.Add) {
+                            edit = doc("id" to newId(), "enabled" to true)
+                        }
+                    }
+                    OutlinedButton(::importList, Modifier.weight(1f).heightIn(min = 50.dp),
+                        enabled = !importing, shape = MaterialTheme.shapes.medium) {
+                        Text(if (importing) "Reading…" else "Import a file")
+                    }
                 }
             }
-        }
+            if (error.isNotEmpty()) RuleWarning(error)
+            if (lists.isNotEmpty()) Panel {
+                lists.forEachIndexed { i, item ->
+                    if (i > 0) HorizontalDivider()
+                    val mode = if (item.optBoolean("allow")) "Allow exceptions" else "Block matches"
+                    Line(item.name, if (item.optBoolean("auto")) "$mode · Updates daily" else mode, onClick = { edit = item }) {
+                        Switch(item.optBoolean("enabled"), { enabled ->
+                            app.save { it.updateProfile(p.id) { cur -> cur.withPolicyEnabled("lists", item.id, enabled) } }
+                        })
+                    }
+                }
+            }
+        }, second = {
+            Section("Groups and schedules")
+            Caption("Reuse these in rules and firewall decisions.")
+            Panel {
+                for (kind in SharedGroup.entries) {
+                    val icon = when (kind) {
+                        SharedGroup.APPS -> Icons.Outlined.Widgets
+                        SharedGroup.DESTINATIONS -> Icons.Outlined.Language
+                        SharedGroup.SERVICES -> Icons.Outlined.Router
+                        SharedGroup.NETWORKS -> Icons.Outlined.Wifi
+                        SharedGroup.SCHEDULE -> Icons.Outlined.Schedule
+                    }
+                    val items = p.rows(kind.collection)
+                    Line(kind.plural, if (items.isEmpty()) kind.hint else items.joinToString(limit = 3) { it.name },
+                        icon, { group = kind })
+                }
+            }
+        })
     }
+    group?.let { SharedGroupList(app, p, it, { group = null }) }
     edit?.let { item -> ListEditor(app, cfg, p, item) { edit = null } }
 }
 

@@ -128,7 +128,7 @@ internal class SharedGroupScreenTest {
 
     @Test @Config(qualifiers = "en-rUS-w320dp-h568dp")
     fun aWeekendOvernightScheduleKeepsItsStartingDaysAndRejectsEqualTimes() {
-        ui.onNodeWithText("Firewall").performClick()
+        ui.onNodeWithText("Lists & groups").performClick()
         ui.onNodeWithText("Schedules").performScrollTo().performClick()
         ui.onNodeWithText("New schedule").performClick()
         ui.onNodeWithText("Schedule name").performTextInput("Late weekends")

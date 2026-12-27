@@ -54,6 +54,7 @@ internal fun HistorySettings(history: History) {
     val running = operation?.takeIf { it.running }
     val options = running?.change?.applyTo(state.options) ?: state.options
     PageColumns(first = {
+        Section("Recording")
         Panel {
             HistoryPersistence(history, options)
             HorizontalDivider()

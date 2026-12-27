@@ -87,6 +87,9 @@ internal class SavedDeviceScreenTest {
         ui.onNodeWithText("Studio, 5 GHz", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Backup 1").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("100.64.0.2").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Edit paths").performScrollTo().performClick()
+        ui.onNodeWithText("Local IP").assertTextContains("192.168.1.42")
+        ui.onNodeWithText("Wi-Fi name 2").assertTextContains("Studio, 5 GHz")
     }
 
     @Test fun anyWifiRequiresConfirmationAndWorksWithNameAccessOff() {

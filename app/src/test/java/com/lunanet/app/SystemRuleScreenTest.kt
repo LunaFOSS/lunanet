@@ -47,7 +47,7 @@ internal class SystemRuleScreenTest {
         app.settings.value = initial()
         ui.onNodeWithText("Rules").performClick()
         ui.onNodeWithText("Your rules").assertIsDisplayed()
-        ui.onNodeWithText("Filter lists").assertIsDisplayed()
+        ui.onNodeWithText("Lists & groups").assertIsDisplayed()
         ui.onNodeWithText("Defaults").assertDoesNotExist()
         ui.onNodeWithText("Default connection").assertDoesNotExist()
         openNetwork()
@@ -159,7 +159,7 @@ internal class SystemRuleScreenTest {
         val saved = Doc(requireNotNull(app.vault.read("settings"))).profiles.single()
         assertFalse(saved.optBoolean("tailRoutes"))
         assertEquals(tailId, saved.rows("rules").single().text("fallback"))
-        rule.assertTextContains("otherwise via the “Home network” Tailscale network", substring = true)
+        rule.assertTextContains("Backup · Tailscale · Home network", substring = true)
     }
 
     @Test fun localOnlyDefaultCanUseANamedTailscaleBackup() {
@@ -243,7 +243,7 @@ internal class SystemRuleScreenTest {
         app.phase.value = Phase.ON
         ui.onNodeWithText("Rules").performClick()
         ui.onNodeWithText("LAN outside the VPN").performScrollTo().performClick()
-        ui.onNodeWithText("Conditions").performScrollTo().performClick()
+        ui.onNodeWithText("More targets").performScrollTo().performClick()
         ui.onNodeWithText("Tailscale device or network").performScrollTo().performClick()
         ui.onNodeWithText("Home network · provider.example").assertDoesNotExist()
         ui.onNodeWithText("Home network · 0.0.0.0/0").assertDoesNotExist()

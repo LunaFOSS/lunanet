@@ -2,6 +2,7 @@ package com.lunanet.app
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,17 @@ private fun HistoryQuery.withScope(next: HistoryScope) = copy(
     },
 )
 
+private fun HistoryQuery.groupSummary(multiline: Boolean = false): String {
+    val title = when {
+        opensServices -> "Ads & tracking by app"
+        trackingOnly && group == HistoryField.SERVICE -> "Ads & tracking by service"
+        group == HistoryField.ROW -> "Records"
+        group == HistoryField.IP || group == HistoryField.SSID || group == HistoryField.DNS_RESPONSE -> "Grouped by " + group.title
+        else -> "Grouped by " + group.title.lowercase()
+    }
+    return if (multiline) "$title\n${order.title}" else joinFields(title, order.title)
+}
+
 @Composable
 internal fun HistoryControls(
     source: HistorySource,
@@ -53,24 +65,12 @@ internal fun HistoryControls(
     view: HistoryView,
     labels: Map<String, String>,
     results: HistoryResult?,
-    trackers: (() -> Unit)?,
-    map: (() -> Unit)?,
-    browseHttp: (() -> Unit)?,
-    searchCapture: (() -> Unit)?,
-    export: (() -> Unit)?,
-    settings: (() -> Unit)?,
-    delete: ((Set<String>) -> Unit)?,
     saved: List<SavedActivityView>,
-    showSaved: () -> Unit,
     navigation: HistoryNavigation,
-    alerts: (() -> Unit)?,
-    bookmark: (() -> Unit)?,
 ) {
     val query = view.query
     val matching = results?.matching.orEmpty()
-    val summary = results?.takeIf { source == HistorySource.EVENTS || query.group == HistoryField.ROW }
     val change = view::change
-    var focusSearch by remember { mutableStateOf(false) }
     val filtering = view.filtering
     val standard = source.defaultQuery
     val shortcuts = running && source == HistorySource.EVENTS && !filtering
@@ -84,23 +84,10 @@ internal fun HistoryControls(
     val filtered = query.copy(search = "", filters = query.filters - hidden, period = period) != standard
     val search = view.searching || query.search.isNotEmpty()
     val reset = { view.reset(standard.copy(search = query.search)) }
-    val showReset = filtering && filtered
-    ActivityToolbar(query, summary, showReset) { resetInMenu ->
-        if (showReset && !resetInMenu) CompactAction("Reset view", Icons.Outlined.FilterAltOff, onClick = reset)
-        CompactAction(
-            if (search) "Close search" else "Search activity",
-            if (search) Icons.Outlined.Close else Icons.Outlined.Search,
-        ) {
-            if (search) view.search("")
-            view.searching = !search
-            focusSearch = !search
-        }
-        CompactAction(if (filtering) "Close filters" else "Filters and sort", Icons.Outlined.Tune,
-            active = filtered, toggled = filtering, onClick = view::toggleFilters)
-        CompactAction("Saved views", Icons.AutoMirrored.Outlined.ViewList,
-            active = saved.any { it.id == view.savedId && it.query == query }, onClick = showSaved)
-        ActivityMenu(matching, trackers, browseHttp, searchCapture, export, settings, delete, map, alerts, bookmark,
-            reset.takeIf { resetInMenu })
+    if (source == HistorySource.EVENTS || query.group == HistoryField.ROW) {
+        if (query.group != HistoryField.ROW || query.order != HistoryOrder.RECENT) HistoryCaption(query.groupSummary())
+        if (query.opensServices) HistoryCaption("A domain match alone can’t confirm tracking.")
+        results?.prior?.let { ActivityTotals("Previous period  ·  " + requestCount(it.count), it, query.order) }
     }
     if (!filtering || view.savedId != null) PinnedViews(saved, view, navigation)
     // Expand in place below the toolbar so the same tap closes the filters.
@@ -122,12 +109,19 @@ internal fun HistoryControls(
         OutlinedTextField(
             query.search, view::search, Modifier.fillMaxWidth().focusRequester(focus),
             label = { Text("Search activity") },
+            trailingIcon = if (query.search.isEmpty()) null else ({
+                CompactAction("Clear search", Icons.Outlined.Clear) {
+                    view.searching = true
+                    view.search("")
+                    focus.requestFocus()
+                }
+            }),
             placeholder = { Text(if (source == HistorySource.DAILY) "App, network or route" else "App, address, DNS or route") },
             singleLine = true, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
         )
-        if (focusSearch) LaunchedEffect(Unit) {
+        if (view.focusSearch) LaunchedEffect(Unit) {
             focus.requestFocus()
-            focusSearch = false
+            view.focusSearch = false
         }
     }
     val tab = view.filterTab.takeIf { filtering }
@@ -197,108 +191,113 @@ internal fun HistoryControls(
 }
 
 @Composable
-private fun ActivityToolbar(query: HistoryQuery, summary: HistoryResult?, showReset: Boolean, actions: @Composable (Boolean) -> Unit) {
+internal fun ActivityToolbar(
+    source: HistorySource, view: HistoryView, results: HistoryResult?, saved: List<SavedActivityView>,
+    showSaved: () -> Unit, reveal: () -> Unit, more: @Composable () -> Unit,
+) {
+    val query = view.query
+    val searching = view.searching || query.search.isNotEmpty()
+    val groupedUsage = source == HistorySource.DAILY && query.group != HistoryField.ROW
+    val summary = results?.takeUnless { groupedUsage }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val resetInMenu = showReset && maxWidth < 240.dp
-        val buttons = if (showReset && !resetInMenu) 240.dp else 192.dp
-        val compact = maxWidth < buttons + 176.dp * LocalDensity.current.fontScale
-        val stacked = maxWidth < buttons + 74.dp * LocalDensity.current.fontScale
+        val stacked = maxWidth < 192.dp + 74.dp * LocalDensity.current.fontScale
+        val compact = maxWidth < 192.dp + 176.dp * LocalDensity.current.fontScale
         Column {
-            if (stacked) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions(resetInMenu) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (query.group != HistoryField.ROW || query.order != HistoryOrder.RECENT) {
-                        val display = when {
-                            query.opensServices -> "Ads & tracking by app"
-                            query.trackingOnly && query.group == HistoryField.SERVICE -> "Ads & tracking by service"
-                            query.group == HistoryField.ROW -> "Records"
-                            query.group == HistoryField.IP || query.group == HistoryField.SSID ||
-                                query.group == HistoryField.DNS_RESPONSE -> "Grouped by " + query.group.title
-                            else -> "Grouped by " + query.group.title.lowercase()
-                        }
-                        HistoryCaption(joinFields(display, query.order.title))
-                    }
-                    if (summary != null) {
+                Box(Modifier.weight(1f)) {
+                    if (summary != null && !stacked) {
                         if (compact) HistoryCaption(requestCount(summary.total.count))
                         else ActivityTotals(requestCount(summary.total.count), summary.total, query.order)
-                    }
+                    } else if (groupedUsage && !compact) HistoryCaption(query.groupSummary(multiline = true))
                 }
-                if (!stacked) actions(resetInMenu)
+                CompactAction(if (searching) "Close search" else "Search activity",
+                    if (searching) Icons.Outlined.Close else Icons.Outlined.Search) {
+                    if (searching) view.search("") else reveal()
+                    view.focusSearch = !searching
+                    view.searching = !searching
+                }
+                CompactAction(if (view.filtering) "Close filters" else "Filters and sort", Icons.Outlined.Tune,
+                    active = query.copy(search = "") != source.defaultQuery, toggled = view.filtering) {
+                    if (!view.filtering) reveal()
+                    view.toggleFilters()
+                }
+                CompactAction("Saved views", Icons.AutoMirrored.Outlined.ViewList,
+                    active = saved.any { it.id == view.savedId && it.query == query }, onClick = showSaved)
+                more()
             }
+            if (groupedUsage && compact) HistoryCaption(query.groupSummary())
+            if (summary != null && stacked) HistoryCaption(requestCount(summary.total.count))
             if (summary != null && compact) ActivityTotals(null, summary.total, query.order)
-            if (query.opensServices) HistoryCaption("A domain match alone can’t confirm tracking.")
-            summary?.prior?.let { ActivityTotals("Previous period  ·  " + requestCount(it.count), it, query.order) }
         }
     }
 }
 
 @Composable
-private fun ActivityMenu(
+internal fun ActivityActions(
+    source: HistorySource,
+    view: HistoryView,
     matching: List<HistoryEntry>,
     trackers: (() -> Unit)?,
+    map: (() -> Unit)?,
     browseHttp: (() -> Unit)?,
     searchCapture: (() -> Unit)?,
     export: (() -> Unit)?,
-    settings: (() -> Unit)?,
+    settings: () -> Unit,
     delete: ((Set<String>) -> Unit)?,
-    map: (() -> Unit)?,
-    alerts: (() -> Unit)?,
     bookmark: (() -> Unit)?,
-    reset: (() -> Unit)?,
+    watch: () -> Unit,
+    alerts: () -> Unit,
 ) {
-    val hasTools = searchCapture != null || trackers != null || map != null || browseHttp != null || alerts != null || bookmark != null
-    if (!hasTools && settings == null && reset == null && export == null) return
-    Box {
-        var open by remember { mutableStateOf(false) }
-        CompactAction("Activity actions", Icons.Outlined.MoreVert) { open = true }
-        if (open) DialogBack { open = false }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (reset != null) DropdownMenuItem(
-                text = { Text("Reset view") }, leadingIcon = { Icon(Icons.Outlined.FilterAltOff, null) },
-                onClick = { open = false; reset() },
-            )
-            if (alerts != null) DropdownMenuItem(
-                text = { Text("Alert history") }, leadingIcon = { Icon(Icons.Outlined.Notifications, null) },
-                onClick = { open = false; alerts() },
-            )
-            if (trackers != null) DropdownMenuItem(
-                text = { Text("Ads & tracking by app") }, leadingIcon = { Icon(Icons.Outlined.Insights, null) },
-                onClick = { open = false; trackers() },
-            )
-            if (map != null) DropdownMenuItem(
-                text = { Text("Traffic by country") }, leadingIcon = { Icon(Icons.Outlined.Public, null) },
-                onClick = { open = false; map() },
-            )
-            if (searchCapture != null) DropdownMenuItem(
-                text = { Text("Search captured data") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, null) },
-                onClick = { open = false; searchCapture() },
-            )
-            if (bookmark != null) DropdownMenuItem(
-                text = { Text("Bookmark results") }, leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, null) },
-                onClick = { open = false; bookmark() },
-            )
-            if (browseHttp != null) DropdownMenuItem(
-                text = { Text("Browse HTTP") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                onClick = { open = false; browseHttp() },
-            )
-            if (hasTools && (settings != null || export != null)) HorizontalDivider()
-            if (settings != null) DropdownMenuItem(
-                text = { Text("Activity settings") }, leadingIcon = { Icon(Icons.Outlined.Settings, null) },
-                onClick = { open = false; settings() },
-            )
-            if (export != null) DropdownMenuItem(
-                text = { Text("Export activity") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
-                onClick = { open = false; export() },
-            )
-            if (delete != null && matching.any { it.status != "active" }) DropdownMenuItem(
-                text = { Text("Delete matching records", color = MaterialTheme.colorScheme.error) },
-                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
-                onClick = {
-                    open = false
-                    delete(matching.mapNotNullTo(mutableSetOf()) { if (it.status == "active") null else it.id })
-                },
-            )
-        }
+    var open by rememberMenuState(false)
+    CompactAction("Activity actions", Icons.Outlined.MoreVert) { open = true }
+    if (!open) return
+    fun run(action: () -> Unit) {
+        open = false
+        action()
+    }
+    val canDelete = delete != null && matching.any { it.status != "active" }
+    Sheet("Activity actions", { open = false }) {
+        PageColumns(first = {
+            Section("View")
+            Panel {
+                Line("All filters", "Filter, group and sort", Icons.Outlined.Tune, {
+                    run { view.editor = ActivityFilterDraft(view.query) }
+                })
+                if (view.query != source.defaultQuery) {
+                    Line(if (view.query.search.isEmpty()) "Reset view" else "Clear search and filters",
+                        icon = Icons.Outlined.FilterAltOff, onClick = { run { view.reset(source.defaultQuery) } })
+                }
+                if (trackers != null) Line("Ads & tracking by app", icon = Icons.Outlined.Insights, onClick = { run(trackers) })
+                if (map != null) Line("Traffic by country", icon = Icons.Outlined.Public, onClick = { run(map) })
+            }
+            if (searchCapture != null || browseHttp != null) {
+                Section("Captured data")
+                Panel {
+                    if (searchCapture != null) Line("Search captured data", icon = Icons.AutoMirrored.Outlined.ManageSearch,
+                        onClick = { run(searchCapture) })
+                    if (browseHttp != null) Line("Browse HTTP", icon = Icons.Outlined.Search, onClick = { run(browseHttp) })
+                }
+            }
+        }, second = {
+            if (bookmark != null || export != null || canDelete) {
+                Section(if (matching.size == 1) "1 matching record" else "${matching.size} matching records")
+                Panel {
+                    if (bookmark != null) Line("Bookmark results", icon = Icons.Outlined.BookmarkAdd, onClick = { run(bookmark) })
+                    if (export != null) Line("Export activity", icon = Icons.Outlined.FileDownload, onClick = { run(export) })
+                    if (delete != null && canDelete) {
+                        Line("Delete matching records", onClick = {
+                            run { delete(matching.mapNotNullTo(mutableSetOf()) { if (it.status == "active") null else it.id }) }
+                        }, leading = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) })
+                    }
+                }
+            }
+            Section("Alerts and recording")
+            Panel {
+                Line("Watch traffic", "Alert me about future matches", Icons.Outlined.AddAlert, { run(watch) })
+                Line("Alert history", icon = Icons.Outlined.Notifications, onClick = { run(alerts) })
+                Line("Activity settings", "Recording and cleanup", Icons.Outlined.Settings, { run(settings) })
+            }
+        })
     }
 }
 
@@ -341,7 +340,7 @@ private fun ActivityFilters(
     val query = view.query
     val options = ActivityFilterOptions(source, running, query, availableDatabases())
     val tabs = options.tabs
-    val current = view.filterTab
+    val current = view.filterTab.takeIf { it in tabs } ?: HistoryTab.APPS
     val select: (HistoryTab) -> Unit = { view.filterTab = it }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         SecondaryScrollableTabRow(selectedTabIndex = tabs.indexOf(current), modifier = Modifier.weight(1f),
@@ -349,21 +348,15 @@ private fun ActivityFilters(
             for (tab in tabs) {
                 Tab(selected = current == tab, onClick = { select(tab) },
                     modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(tab.title, Modifier.padding(horizontal = 10.dp), style = MaterialTheme.typography.labelLarge)
+                    Text(tab.title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
-        Box {
-            var open by remember { mutableStateOf(false) }
-            CompactAction("All filter categories", Icons.Outlined.ExpandMore) { open = true }
-            if (open) DialogBack { open = false }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                for (tab in tabs) {
-                    DropdownMenuItem(text = { Text(tab.title) },
-                        trailingIcon = if (current == tab) ({ Icon(Icons.Outlined.Check, null) }) else null,
-                        onClick = { open = false; select(tab) })
-                }
-            }
+        var open by rememberMenuState(false)
+        CompactAction("All filter categories", Icons.Outlined.ExpandMore) { open = true }
+        if (open) FilterCategories(current, options, close = { open = false }) {
+            select(it)
+            open = false
         }
         TextButton(onClick = { view.editor = ActivityFilterDraft(query) }) {
             Text("All filters")
@@ -417,6 +410,41 @@ private fun ActivityFilters(
             else -> FilterStrip {
                 for (filter in options.filters.getValue(current)) {
                     FilterChip(filter in query.filters, { change(query.toggle(filter)) }, label = { Text(filter.title) })
+                }
+            }
+        }
+    }
+}
+
+// Find the category by a choice such as TCP or NXDOMAIN, even if it is offscreen.
+@Composable
+private fun FilterCategories(
+    current: HistoryTab, options: ActivityFilterOptions, close: () -> Unit, select: (HistoryTab) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    val term = search.trim()
+    val choices = options.tabs.mapNotNull { tab ->
+        if (tab.title.contains(term, true)) return@mapNotNull tab to ""
+        val names = when (tab) {
+            HistoryTab.CATEGORY -> categoryTitles.filter { it.isNotBlank() } + "Ads & tracking"
+            HistoryTab.DNS_RESPONSE -> DnsResponse.entries.map { it.description }
+            HistoryTab.PERIOD -> options.periods.map { it.title }
+            HistoryTab.GROUP -> options.groups.map { it.groupTitle }
+            HistoryTab.SORT -> options.orders.map { it.title }
+            else -> options.filters[tab].orEmpty().map { it.title }
+        }
+        val detail = names.filter { it.contains(term, true) }.joinToString().ifEmpty { return@mapNotNull null }
+        tab to detail
+    }
+    SheetFrame("Filter categories", close) {
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            SearchField("Search filters", search) { search = it }
+            if (choices.isEmpty()) Caption("No matching filters")
+        }
+        SheetList {
+            items(choices, key = { it.first }) { (tab, detail) ->
+                Line(tab.title, description = detail, onClick = { select(tab) }) {
+                    if (current == tab) Icon(Icons.Outlined.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }

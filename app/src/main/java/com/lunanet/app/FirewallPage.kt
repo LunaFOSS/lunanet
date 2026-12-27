@@ -35,30 +35,31 @@ internal fun FirewallPage(app: NetApplication, cfg: Doc, profile: Doc) {
     val queue by app.firewall.queue.collectAsStateWithLifecycle()
     val apps = remember(profile) { profile.watchedApps() }
     val mode = firewall.text("mode", "off")
-    val detail = if (mode == "off") "Rules and filter lists still apply" else when (apps.size) {
+    val detail = if (mode == "off") "No approval required" else when (apps.size) {
         0 -> "All apps"
         1 -> firewallAppName(apps.first())
         else -> "${apps.size} apps"
     }
     val watches = firewall.rows("watches")
     var page by rememberMenuState("", profile.id)
-    var groups by rememberMenuState<SharedGroup?>(null, profile.id)
     val close = { page = "" }
     Page {
+        val asks = firewall.asksForTraffic
         PageColumns(first = {
+            if (asks) Panel {
+                val waiting = queue.requests.size
+                Line("Firewall requests", if (waiting == 0) "None waiting" else "$waiting waiting for your answer",
+                    if (waiting == 0) Icons.Outlined.Notifications else Icons.Outlined.NotificationsActive, { page = "inbox" })
+                FirewallNotificationSettings()
+            }
             Panel { GlobalProtectionLink(app, cfg, profile) }
             Section("Unfamiliar traffic")
             Panel {
-                Line("Default for ${profile.name}", joinFields(firewallModes[mode].orEmpty(), detail),
+                Line("Default for ${profile.name}", if (mode == "off") detail else joinFields(firewallModes[mode].orEmpty(), detail),
                     Icons.Outlined.Shield, { page = "settings" })
-                Line("App overrides", if (watches.isEmpty()) "Ask or block for specific apps" else
+                Line("App overrides", if (watches.isEmpty()) "Choose a different action for specific apps" else
                     if (watches.size == 1) firewallAppName(watches.first().text("app")) else "${watches.size} apps",
                     Icons.Outlined.Apps, { page = "apps" })
-                if (firewall.asksForTraffic) {
-                    Line("Firewall requests", if (queue.requests.isEmpty()) "None waiting" else
-                        "${queue.requests.size} pending", Icons.Outlined.NotificationsActive, { page = "inbox" })
-                    FirewallNotificationSettings()
-                }
             }
         }, second = {
             Section("Approvals and blocks")
@@ -66,28 +67,16 @@ internal fun FirewallPage(app: NetApplication, cfg: Doc, profile: Doc) {
                 val saved = remember(firewall) {
                     val grants = firewall.rows("grants")
                     val blocks = grants.count { it.text("action") == "block" }
-                    if (grants.isEmpty()) "Allow or block a destination" else
-                        "${grants.size - blocks} allowed · $blocks blocked"
+                    when {
+                        grants.isEmpty() -> "Allow or block a destination"
+                        mode == "off" && watches.none { it.text("mode") != "off" } -> "${grants.size} saved · No apps use these decisions"
+                        else -> "${grants.size - blocks} allowed · $blocks blocked"
+                    }
                 }
                 Line("Saved decisions", saved, Icons.AutoMirrored.Outlined.FactCheck, { page = "decisions" })
                 if (queue.temporary.isNotEmpty()) Line("Temporary decisions", "${queue.temporary.size} active",
                     Icons.Outlined.Timer, { page = "temporary" })
                 Line("Learn an allowlist", learningSummary(profile), Icons.Outlined.School, { page = "learn" })
-            }
-            Section("Groups and schedules")
-            Panel {
-                for (kind in SharedGroup.entries) {
-                    val icon = when (kind) {
-                        SharedGroup.APPS -> Icons.Outlined.Widgets
-                        SharedGroup.DESTINATIONS -> Icons.Outlined.Language
-                        SharedGroup.SERVICES -> Icons.Outlined.Router
-                        SharedGroup.NETWORKS -> Icons.Outlined.Wifi
-                        SharedGroup.SCHEDULE -> Icons.Outlined.Schedule
-                    }
-                    val items = profile.rows(kind.collection)
-                    Line(kind.plural, if (items.isEmpty()) kind.hint else items.joinToString(limit = 3) { it.name },
-                        icon, { groups = kind })
-                }
             }
         })
     }
@@ -99,7 +88,6 @@ internal fun FirewallPage(app: NetApplication, cfg: Doc, profile: Doc) {
         "decisions" -> SavedDecisions(app, cfg, profile, close)
         "temporary" -> TemporaryDecisions(app, cfg, profile, queue.temporary, close)
     }
-    groups?.let { SharedGroupList(app, profile, it, { groups = null }) }
 }
 
 @Composable
@@ -145,6 +133,7 @@ private fun FirewallSettings(app: NetApplication, cfg: Doc, profile: Doc, close:
     }) {
         Panel {
             Pick("Default action", mode, firewallModes) { mode = it }
+            if (mode == "off") Caption("No approval required by default. App overrides, rules and filter lists still apply.")
             if (mode != "off") {
                 Line("Applies to", when (apps.size) {
                     0 -> if (appGroup.isEmpty()) "All apps" else "Group only"
@@ -158,24 +147,28 @@ private fun FirewallSettings(app: NetApplication, cfg: Doc, profile: Doc, close:
         }
         if (mode == "block") RuleWarning("Selected apps need approval for each destination, including DNS lookups.")
         val asks = mode == "ask" || initial.rows("watches").any { it.text("mode") == "ask" }
+        val seconds = timeout.toIntOrNull()?.takeIf { it in 5..120 }
         key(asks) {
-            Disclosure("When Luna asks", initiallyOpen = asks) {
+            Disclosure("When Luna asks", if (seconds == null) "Enter 5 to 120 seconds" else
+                "${expiries[expiry]} after $seconds seconds", initiallyOpen = asks) {
                 Pick("Wait for an answer", if (custom) "" else timeout, timeouts) {
                     custom = it.isEmpty()
                     if (!custom) timeout = it
                 }
-                if (custom) Field("Seconds (5–120)", timeout) { timeout = it.filter(Char::isDigit).take(3) }
+                if (custom) {
+                    Field("Seconds (5–120)", timeout) { timeout = it.filter(Char::isDigit).take(3) }
+                    if (seconds == null) RuleWarning("Enter 5 to 120 seconds.")
+                }
                 Pick("If you don’t answer", expiry, expiries) { expiry = it }
                 if (expiry == "allow") RuleWarning("Unanswered requests will go through, even when notifications are off.")
                 FirewallNotificationSettings()
             }
         }
-        val seconds = timeout.toIntOrNull()
         val chosen = mode
         val packages = JSONArray(apps)
         val onTimeout = expiry
         val group = appGroup.ifEmpty { null }
-        FirewallSave(app, cfg, profile, close, seconds != null && seconds in 5..120 &&
+        FirewallSave(app, cfg, profile, close, seconds != null &&
             (group == null || profile.appGroup(group) != null)) {
             it.change("mode" to chosen, "apps" to packages, "appGroup" to group, "timeout" to seconds, "expiry" to onTimeout)
         }
