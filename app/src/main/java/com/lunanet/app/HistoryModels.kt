@@ -75,12 +75,20 @@ internal data class HistoryEntry(
     val recordingSegment: String = "",
     val recordingIndex: Long = 0,
 ) {
+    // A budget can stop an open connection after the route has carried data.
+    val stoppedByBudget get() = status == "blocked" && !dns && reason == "Data budget" &&
+        (bytes > 0 || "\"openMs\"" in details)
     val device = detailFields("\"deviceId\"")?.recordedDevice(this)
     val historySize get() = diskSize - captureSize
     val sessionOnly get() = diskId < 0
     // Open flows stay in memory. Only a frozen bookmark has a stored row while still active.
     val activeSnapshot get() = status == "active" && diskId != 0L
     val hasPayload get() = storedPayload || payload?.hasStream == true
+
+    // A report or linked event can outlive the original record. Retain the capture
+    // flags for filtering, but leave the bytes with the owning ActivityRecords.
+    fun metadataOnly() = if (payload == null) this else copy(payload = null, storedPayload = hasPayload)
+
     val bytes get() = up + down
     val destination get() = if (dns) domain else domain.ifEmpty { ip }
     private val observedSource get() = if (dns || domain.isBlank()) null else when (visibility) {

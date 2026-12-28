@@ -382,7 +382,7 @@ func TestTailIsolationRandomized(t *testing.T) {
 				if magic {
 					got = []string{id}
 				} else if id != "block" {
-					for _, resolver := range r.dnsTargets(id, d) {
+					for _, resolver := range r.dnsTargets(id, d, p.Protocol) {
 						got = append(got, resolver.c.ID)
 					}
 				}

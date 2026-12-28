@@ -147,7 +147,7 @@ func TestEventDetailsLinkedLookup(t *testing.T) {
 	before := active["details"].(map[string]any)
 	if active["domain"] != "www.example.org" || active["visibility"] != "inferred" ||
 		before["lookupId"] != lookup["id"] || before["lookupScope"] != "app" || before["lookupTtl"] != uint32(7200) ||
-		before["lookupExpires"].(int64)-before["lookupTime"].(int64) != 300000 ||
+		before["lookupExpires"].(int64)-before["lookupTime"].(int64) != 60000 ||
 		before["lookupTime"].(int64) < lookup["time"].(int64) || before["lookupTime"].(int64) > active["time"].(int64) ||
 		before["uid"] != 10100 || before["sourceIp"] != source.Addr().String() || before["openMs"] == nil {
 		t.Fatalf("lost source lookup: %v", before)

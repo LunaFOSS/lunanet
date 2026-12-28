@@ -203,6 +203,9 @@ private fun TimelineRow(event: TimelineEvent, labels: Map<String, String>, selec
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             val status = when {
                 event.interruption -> joinFields(activityStatus(row.status), event.cause)
+                row.stoppedByBudget -> row.statusLabel
+                row.reason == "Data budget" -> joinFields(row.statusLabel, row.reason)
+                row.refusedAnswer -> "Answer withheld"
                 row.status == "blocked" -> joinFields("Blocked", row.rule.ifEmpty { row.list.ifEmpty { row.reason } })
                 row.status == "failed" -> "Failed"
                 row.dns -> ""
@@ -218,7 +221,7 @@ private fun TimelineRow(event: TimelineEvent, labels: Map<String, String>, selec
             val detail = joinFields(
                 if (event.repeat) "Repeat after failure" else "",
                 if (event.attempts > 1) "${event.attempts} attempts" else "",
-                if (!event.interruption && row.status != "blocked") activityRouteLabel(row.connection) else "",
+                if (!event.interruption && (row.status != "blocked" || row.stoppedByBudget || row.refusedAnswer)) activityRouteLabel(row.connection) else "",
                 if (row.duration > 0) historyDuration(row.duration) else "",
             )
             if (detail.isNotBlank()) HistoryCaption(detail)

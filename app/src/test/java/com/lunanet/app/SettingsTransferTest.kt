@@ -74,6 +74,21 @@ internal class SettingsTransferTest {
         }
     }
 
+    @Test fun backupCannotDisplayABlockWhileInstallingADifferentRoute() {
+        val cfg = initial()
+        val p = cfg.profiles.single()
+        val rule = newRule().change("domains" to "example.test")
+        val conflicts = listOf(
+            p.change("Route" to "direct"),
+            p.replace("rules", rule.change("Route" to "direct")),
+            p.replace("rules", rule.change("Domains" to "other.test")),
+        )
+        for (candidate in conflicts) {
+            val backup = TransferCatalog(cfg.withProfile(candidate)).exportSettings(password)
+            assertThrows(IllegalArgumentException::class.java) { TransferCatalog.open(backup, password) }
+        }
+    }
+
     @Test fun anActiveRuleMustHaveAVisiblePlaceInItsProfile() {
         val source = initial()
         val rule = newRule().withRuleGroup("Unknown").change("ips" to "192.0.2.1")

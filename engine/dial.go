@@ -94,39 +94,38 @@ func (r *router) owner(p packet, src netip.AddrPort) owner {
 	return o
 }
 
-// In a large folder, dividing the entire budget equally can give the
-// preferred tunnel less than a handshake. Reserve time for the first
-// server on each route without increasing the overall 18 second budget.
-func allocateTimeouts(routes []attempt) {
+type attemptBudgets struct {
+	first, other time.Duration
+	backupIndex  int
+}
+
+func (b attemptBudgets) timeout(index int) time.Duration {
+	if index == 0 || index == b.backupIndex {
+		return b.first
+	}
+	return b.other
+}
+
+// Reserve time for the first server on each route without increasing the
+// overall budget. A turn can reorder servers, so budgets belong to slots.
+func allocateTimeouts(routes []attempt) attemptBudgets {
 	const total = 18 * time.Second
-	if len(routes) == 0 {
-		return
-	}
 	if len(routes) <= 9 {
-		share := min(8*time.Second, total/time.Duration(len(routes)))
-		for i := range routes {
-			routes[i].timeout = share
-		}
-		return
+		share := min(8*time.Second, total/time.Duration(max(1, len(routes))))
+		return attemptBudgets{first: share, other: share}
 	}
-	// UDP can put unconfirmed candidates from either route at the end.
-	// Reserve once per route, regardless of how often their order changes.
-	const first = 2 * time.Second
-	routes[0].timeout = first
+	b := attemptBudgets{first: 2 * time.Second}
 	reserved := 1
-	for i := range routes {
-		if routes[i].alternate != routes[0].alternate {
-			routes[i].timeout = first
+	// Unconfirmed UDP peers can appear after the other route.
+	for i, a := range routes {
+		if a.alternate != routes[0].alternate {
+			b.backupIndex = i
 			reserved++
 			break
 		}
 	}
-	share := (total - first*time.Duration(reserved)) / time.Duration(len(routes)-reserved)
-	for i := range routes {
-		if routes[i].timeout == 0 {
-			routes[i].timeout = share
-		}
-	}
+	b.other = (total - b.first*time.Duration(reserved)) / time.Duration(len(routes)-reserved)
+	return b
 }
 
 func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.AddrPort, journal *packetJournal, client *flow.Client) (net.Conn, error) {
@@ -156,6 +155,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 	var readFailure string
 	pr := &r.conf.Profile
 	p.TunnelStates = r.tunnelSnapshot()
+	r.meter.sample(&p, pr, now)
 	if client != nil && pr.needsWebsite(&p, now) {
 		device := pr.usesDevice
 		r.mu.RUnlock()
@@ -171,6 +171,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 			return nil, errOffline
 		}
 		p.TunnelStates = r.tunnelSnapshot()
+		r.meter.sample(&p, pr, now)
 	}
 	match := r.cache.lookup(p)
 	if p.Domain == "" {
@@ -207,11 +208,12 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		ev.end("blocked")
 		return nil, errOffline
 	}
-	routes := r.attempts(p, d)
+	routes := r.planAttempts(p, d, true)
+	assignments := r.assignments
 	plan := d.plan
 	device := pr.usesDevice
 	r.mu.RUnlock()
-	allocateTimeouts(routes)
+	budgets := allocateTimeouts(routes)
 	var failure error
 	var last attempt
 	var change string
@@ -219,7 +221,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		if session.Err() != nil || ctx.Err() != nil {
 			break
 		}
-		timeout := a.timeout
+		timeout := budgets.timeout(i)
 		if i > 0 || a.alternate {
 			state := p.deviceState
 			if device {
@@ -251,6 +253,16 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		if (d.tailBackup && !a.alternate || plan != nil && a.id == "lan") && i+1 < len(routes) && proto == "tcp" {
 			timeout = min(timeout, 2*time.Second)
 		}
+		if a.choice != nil && a.choice.first {
+			ev.pendingServer = preferServer(assignments, p, routes[i:], true)
+			a = routes[i]
+		}
+		if f := r.meter.open(p.App, a.id, false); f.blocked {
+			ev.releaseServer()
+			ev.noteLimit(f)
+			ev.end("blocked")
+			return nil, errOffline
+		}
 		ev.details["attempts"] = i + 1
 		ev.noteServerChoice(a.choice)
 		if plan != nil {
@@ -272,6 +284,7 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		cancel()
 		ev.noteAttempt(a, start, err)
 		if err != nil {
+			ev.releaseServer()
 			failure = err
 			continue
 		}
@@ -289,16 +302,24 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 			c.Close()
 			break
 		}
+		if f := r.meter.open(p.App, a.id, true); f.blocked {
+			r.mu.RUnlock()
+			c.Close()
+			ev.releaseServer()
+			ev.noteLimit(f)
+			ev.end("blocked")
+			return nil, errOffline
+		}
 		ev.routed(r.metadata(a.id), a.alternate)
 		r.noteEndpoint(ev, a.id)
 		ev.noteTailnet(r.claims[a.id])
 		if l := r.links[a.id]; l != nil && l.cfg.Kind == "wg" {
-			ev.quality = &l.quality
-			if a.choice != nil && proto == "udp" {
+			if a.choice != nil && a.choice.Stick != "" && proto == "udp" {
 				// Opening a UDP socket says nothing about the remote peer.
 				ev.udpAssignments = r.assignments
 			} else {
-				r.assignments.record(p, a.id, a.choice, time.Now())
+				ev.endSession = r.assignments.record(p, a.id, a.choice, time.Now())
+				ev.releaseServer()
 			}
 		}
 		conn := ev.track(c)
@@ -332,11 +353,12 @@ func (r *router) dialCaptured(ctx context.Context, proto string, src, dst netip.
 		r.noteEndpoint(ev, last.id)
 		ev.noteTailnet(r.claims[last.id])
 		ev.failure = ev.p.dialFailure(c, failure)
-		if last.alternate && (last.id == "direct" || last.id == "lan") {
+		if last.alternate && isDirect(last.id) {
 			ev.failure = "Direct backup · " + ev.failure
 		}
 	}
 	r.mu.RUnlock()
+	ev.releaseServer()
 	ev.end("failed")
 	return nil, errOffline
 }

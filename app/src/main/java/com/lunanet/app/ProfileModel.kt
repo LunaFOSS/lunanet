@@ -10,6 +10,11 @@ internal fun Doc.profile(env: Doc, now: LocalTime = LocalTime.now()): Doc {
     return scheduledProfile(env, now)
 }
 
+// Prefer the installed decision when a timed automation is running.
+internal fun Doc.currentProfile(env: Doc, applied: Doc?): Doc =
+    if (manualProfile == null && optBoolean("automatic") && has(AUTOMATIONS) &&
+        applied != null && applied in profiles) applied else profile(env)
+
 internal fun Doc.startProfile(env: Doc) = AutomationSession().evaluate(this, env, 0L).effective
 
 internal fun Doc.scheduledProfile(env: Doc, now: LocalTime): Doc {
@@ -42,7 +47,7 @@ internal fun Doc.switchProfile(id: String): Doc {
 internal fun Doc.profileNameTaken(name: String, except: String = "") =
     profiles.any { it.id != except && it.name.trim().equals(name.trim(), ignoreCase = true) }
 
-internal fun Doc.copyProfile(name: String) = change("name" to name.trim(), "id" to newId(),
+internal fun Doc.copyProfile(name: String) = withLocalBudgetResets().change("name" to name.trim(), "id" to newId(),
     "hours" to "", "wifi" to "", "trigger" to "", "foreground" to "", "trustedNetwork" to null, "exceptTrustedNetwork" to null, "learning" to null)
 
 internal fun Doc.createAndSwitch(name: String, source: String?): Doc {

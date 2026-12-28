@@ -212,7 +212,7 @@ func TestPendingPrivateRoutes(t *testing.T) {
 			t.Fatalf("private traffic before both maps arrived: %+v", d)
 		}
 	}
-	for _, route := range r.lookupOptions("unknown").Routes {
+	for _, route := range r.lookupOptions("unknown", false).Routes {
 		if route.ID != "home" || route.Registration {
 			t.Fatal("an upstream lookup could disclose a short name during startup")
 		}

@@ -26,7 +26,7 @@ func (c connection) inPool(route string) bool {
 }
 
 func (r *router) candidates(route string) []connection {
-	if route == "direct" || route == "lan" {
+	if isDirect(route) {
 		if r.conf.Profile.NoDirect {
 			return nil
 		}
@@ -53,6 +53,9 @@ const matchingTail = "tail:auto"
 // claims the same address. An automatic backup needs a unique, live match.
 func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d decision, tail, detail string) {
 	pr := &r.conf.Profile
+	if !p.Query && p.usage != nil && p.usage.restricted {
+		defer func() { r.checkBudget(p, &d) }()
+	}
 	if !p.Query && pr.devices.paths[p.IP] != nil {
 		d = pr.deviceDecision(p, now, mode, r.host, r.liveTail, r.deviceIssue)
 		return d, d.automatic, ""
@@ -73,7 +76,7 @@ func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d de
 	if d.Reason == "Tailnet" && tail == "block" {
 		d.tailBlock = detail
 	}
-	if d.Fallback == "" || (d.Route != "direct" && d.Route != "lan") {
+	if d.Fallback == "" || !isDirect(d.Route) {
 		return d, tail, detail
 	}
 	d.autoTail = d.Fallback == matchingTail
@@ -131,7 +134,6 @@ func (r *router) routeDecision(p packet, now time.Time, mode decisionMode) (d de
 }
 
 type attempt struct {
-	timeout   time.Duration
 	choice    *serverChoice
 	id        string
 	alternate bool
@@ -144,6 +146,16 @@ func (r *router) attempts(p packet, d decision) []attempt {
 // Rechecking an established flow and replaying history require membership
 // only. Neither should sample handshakes or choose today's preferred server.
 func (r *router) routeAttempts(p packet, d decision, rank bool) []attempt {
+	out := r.planAttempts(p, d, rank)
+	if rank {
+		for i := range out {
+			preferServer(r.assignments, p, out[i:], false)
+		}
+	}
+	return out
+}
+
+func (r *router) planAttempts(p packet, d decision, rank bool) []attempt {
 	if d.Route == "block" || d.Route == "" {
 		return nil
 	}
@@ -171,6 +183,14 @@ func (r *router) routeAttempts(p packet, d decision, rank bool) []attempt {
 			if seen[id] || id == "lan" && !local(p.IP) || d.denied(id, "").name != "" {
 				continue
 			}
+			if p.usage != nil && p.usage.restricted {
+				if !pooled(route) {
+					c = r.metadata(id)
+				}
+				if r.conf.Profile.blockedBy(p, c).blocked {
+					continue
+				}
+			}
 			if !pooled(route) && !r.links[id].covers(p.IP) {
 				continue
 			}
@@ -191,7 +211,7 @@ func (r *router) routeAttempts(p packet, d decision, rank bool) []attempt {
 			if l := r.links[id]; checkHealth && l != nil && l.cfg.Kind == "wg" {
 				l.mu.RLock()
 				// A sleeping primary waits for its peer before admitting a datagram.
-				ready := l.onDemand() || l.wire != nil && l.wire.HasRecentHandshake(p.IP)
+				ready := l.onDemand() || l.wireReady(l.wire, p.IP)
 				l.mu.RUnlock()
 				if !ready {
 					unconfirmed = append(unconfirmed, a)
@@ -201,7 +221,7 @@ func (r *router) routeAttempts(p packet, d decision, rank bool) []attempt {
 			out = append(out, a)
 		}
 		if len(members) > 0 {
-			r.rankPool(route, p, members, time.Now())
+			r.rankPool(route, d.selectionRule, p, members, time.Now())
 			for _, m := range members {
 				a := attempt{id: m.id, alternate: i > 0, choice: m.choice}
 				if checkHealth && !m.ready && !m.onDemand {
@@ -222,7 +242,9 @@ func (r *router) routeChange(p packet, d decision, a attempt) string {
 		return r.deviceIssue(d.device)
 	}
 	want := d.automatic
-	if d.tailBackup && a.alternate {
+	// A pinned rule can still follow the default's automatic private route on retry.
+	recheckDefault := d.defaultBackup && a.alternate && r.conf.Profile.TailRoutes
+	if d.tailBackup && a.alternate && !recheckDefault {
 		if !d.autoTail {
 			c, l := r.claims[a.id], r.links[a.id]
 			if c == nil || l == nil {
@@ -234,7 +256,7 @@ func (r *router) routeChange(p packet, d decision, a attempt) string {
 			return ""
 		}
 		want = a.id
-	} else if d.pinned || !r.conf.Profile.TailRoutes {
+	} else if !recheckDefault && (d.pinned || !r.conf.Profile.TailRoutes) {
 		return ""
 	}
 	if id, issue := r.matchTail(p, false); id != want {

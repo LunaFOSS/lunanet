@@ -179,8 +179,7 @@ func (r *router) routeRestriction(d *decision, id string) constraint {
 	// An exact requirement may narrow a pool to a single configured
 	// member. Availability is separate and must never widen that scope.
 	for _, c := range r.conf.Connections {
-		if c.Kind == "wg" && (id == "group:"+c.Group || id == "provider:"+c.Provider) &&
-			d.denied(c.ID, "").name == "" {
+		if c.inPool(id) && d.denied(c.ID, "").name == "" {
 			return constraint{}
 		}
 	}
@@ -201,7 +200,9 @@ func (r *router) protectRoutes(d *decision) {
 	}
 }
 
-func (r *router) protectedDNS(p packet, d *decision, private string) (string, bool, string, []resolver) {
+// Historical events record permissions and possible resolvers, but do not
+// share today's load, random choices or rotation state.
+func (r *router) dnsCandidates(p packet, d *decision, private string) (string, bool, string, []resolver) {
 	id, magic, source := r.dnsChoice(*d, private)
 	// A local answer never opens a socket. Block protections were applied
 	// to the question above, and route constraints apply to the next flow.
@@ -215,9 +216,9 @@ func (r *router) protectedDNS(p packet, d *decision, private string) (string, bo
 	if magic {
 		return id, true, source, nil
 	}
-	targets := r.dnsTargets(id, *d)
+	targets := r.dnsTargets(id, *d, p.Protocol)
 	if len(d.limits) == 0 {
-		return id, false, source, r.rankResolvers(p, id, d.dnsBackup(&r.conf.Profile), targets)
+		return id, false, source, targets
 	}
 	if g := r.routeRestriction(d, d.dnsBackup(&r.conf.Profile)); g.name != "" {
 		d.ProtectedBackup = g.name
@@ -241,14 +242,13 @@ func (r *router) protectedDNS(p packet, d *decision, private string) (string, bo
 			}
 			continue
 		}
-		t.fallback = t.backupRoute || len(allowed) > 0
 		allowed = append(allowed, t)
 	}
 	if len(allowed) == 0 && refused.name != "" {
 		d.deny(refused, refusedRoute)
 		return "block", false, "protection", nil
 	}
-	return id, false, source, r.rankResolvers(p, id, d.dnsBackup(&r.conf.Profile), allowed)
+	return id, false, source, allowed
 }
 
 func (pr *profile) allowsTool(p packet, id, server string) bool {

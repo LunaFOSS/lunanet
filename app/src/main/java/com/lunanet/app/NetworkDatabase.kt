@@ -8,7 +8,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
-internal const val MAX_DATABASE_MIB = 256
+private const val MAX_DATABASE_MIB = 256
 private const val MAX_DATABASE_BYTES = MAX_DATABASE_MIB * 1024 * 1024
 
 // Reference data only. No looked-up IPs or results are written here.

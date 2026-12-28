@@ -3,6 +3,7 @@ package wg
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdh"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -208,4 +209,75 @@ func prefixes(dst *[]string, v string, route bool) bool {
 		*dst = append(*dst, p.String())
 	}
 	return true
+}
+
+func (c Config) ListenPort() uint16 { return c.port }
+
+// InterfaceID returns the public key so aliases of the same private scalar
+// are recognized when checking a chain for duplicate interfaces.
+func (c Config) InterfaceID() [32]byte {
+	key, err := ecdh.X25519().NewPrivateKey(c.private[:])
+	if err != nil || c.private == [32]byte{} {
+		return [32]byte{}
+	}
+	return [32]byte(key.PublicKey().Bytes())
+}
+
+// PeerID identifies the remote half of a WireGuard session. A provider
+// can assign the same client public key to several distinct peers.
+func (p Peer) PeerID() [32]byte { return p.public }
+
+// CanReach checks the configured interface and peer routes without starting a tunnel.
+func (c Config) CanReach(ip netip.Addr) bool {
+	if !usable(ip) || !c.hasFamily(ip.Is6()) {
+		return false
+	}
+	for _, peer := range c.Peers {
+		for _, raw := range peer.AllowedIPs {
+			if prefix, err := netip.ParsePrefix(raw); err == nil && prefix.Contains(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c Config) hasFamily(ipv6 bool) bool {
+	for _, raw := range c.Addresses {
+		if p, err := netip.ParsePrefix(raw); err == nil && p.Addr().Is6() == ipv6 {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	ErrHopDNS   = errors.New("WireGuard endpoint hostname requires reachable DNS on the previous hop")
+	errHopRoute = errors.New("WireGuard endpoint outside routes on the previous hop")
+)
+
+// ValidateHop performs no lookups. Resolved endpoints are checked again at startup.
+func ValidateHop(parent, child Config) error {
+	needsDNS := false
+	for _, peer := range child.Peers {
+		host, _, ok := splitEndpoint(peer.Endpoint)
+		if !ok {
+			return errors.New("invalid WireGuard endpoint")
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			needsDNS = true
+		} else if !parent.CanReach(ip) {
+			return errHopRoute
+		}
+	}
+	if needsDNS {
+		for _, raw := range parent.DNS {
+			if ip, err := netip.ParseAddr(raw); err == nil && parent.CanReach(ip) {
+				return nil
+			}
+		}
+		return ErrHopDNS
+	}
+	return nil
 }

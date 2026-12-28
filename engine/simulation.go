@@ -2,9 +2,7 @@ package main
 
 import (
 	"maps"
-	"net/netip"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -12,7 +10,7 @@ import (
 // replay boundary. A simulated link never opens a tunnel or owns a socket.
 type simulationLink struct {
 	ID, Kind, Provider, Group string
-	DNS                       []string
+	DNS, Hops                 []string
 }
 
 type failureScenario struct {
@@ -27,6 +25,27 @@ func (s failureScenario) active() bool {
 
 func (s failureScenario) failed(id string) bool { return slices.Contains(s.Down, id) }
 
+func (s failureScenario) pathFailed(id string, paths wirePaths) bool {
+	return s.failed(id) || slices.ContainsFunc(paths[id], s.failed)
+}
+
+// A rule may monitor an individual source, including a transit hop. A
+// failure upstream of that server invalidates even a recorded handshake.
+func (s failureScenario) tunnelFailed(id string, paths wirePaths) bool {
+	if len(s.Down) == 0 {
+		return false
+	}
+	if s.pathFailed(id, paths) {
+		return true
+	}
+	for _, hops := range paths {
+		if i := slices.Index(hops, id); i >= 0 {
+			return slices.ContainsFunc(hops[:i], s.failed)
+		}
+	}
+	return false
+}
+
 const unknownResolver = "Network DNS"
 
 func simulationRouter(pr *profile, links []simulationLink, scenario failureScenario) *router {
@@ -38,9 +57,9 @@ func simulationRouter(pr *profile, links []simulationLink, scenario failureScena
 		enabled[id] = true
 	}
 	for _, item := range links {
-		c := connection{ID: item.ID, Kind: item.Kind, Provider: item.Provider, Group: item.Group}
+		c := connection{ID: item.ID, Kind: item.Kind, Provider: item.Provider, Group: item.Group, Hops: item.Hops}
 		r.conf.Connections = append(r.conf.Connections, c)
-		if enabled[item.ID] && !scenario.failed(item.ID) {
+		if enabled[item.ID] && !scenario.pathFailed(item.ID, pr.wirePaths) {
 			l := &link{cfg: c}
 			l.conf.DNS = item.DNS
 			r.links[item.ID] = l
@@ -80,7 +99,7 @@ func (s failureScenario) apply(p *packet, pr *profile, links []connection) {
 		p.TunnelStates = map[string]bool{}
 	}
 	for _, c := range links {
-		if needed[c.ID] && (p.Network == "offline" || s.failed(c.ID)) {
+		if needed[c.ID] && (p.Network == "offline" || s.tunnelFailed(c.ID, pr.wirePaths)) {
 			p.TunnelStates[c.ID] = false
 		}
 	}
@@ -105,6 +124,7 @@ func (s failureScenario) unavailableTail(p packet, tail string) bool {
 }
 
 type simulatedOutcome struct {
+	DNSRoute       string `json:"dnsRoute,omitempty"`
 	choice         *serverChoice
 	directAttempt  bool
 	DirectEligible bool     `json:"directEligible,omitempty"`
@@ -125,7 +145,11 @@ func (o *simulatedOutcome) check(expected, interactive string) {
 		o.Expectation = "unknown"
 		return
 	}
-	forwarded := o.Route != "" && o.Route != "block" && o.Route != localAnswer
+	route := o.Route
+	if o.DNSRoute != "" {
+		route = o.DNSRoute
+	}
+	forwarded := route != "" && route != "block" && route != localAnswer
 	pass := false
 	switch expected {
 	case "protected":
@@ -133,14 +157,14 @@ func (o *simulatedOutcome) check(expected, interactive string) {
 	case "failed":
 		pass = o.Route == ""
 	case "vpn":
-		pass = forwarded && !isDirect(o.Route)
+		pass = forwarded && !isDirect(route)
 	case "direct":
-		pass = isDirect(o.Route)
+		pass = isDirect(route)
 	case "block":
 		pass = o.Route == "block"
 	default:
-		pass = o.Route == expected
-		if pooled(o.Route) && slices.Contains(o.Candidates, expected) {
+		pass = route == expected
+		if pooled(route) && slices.Contains(o.Candidates, expected) {
 			o.Expectation = "unknown"
 			return
 		}
@@ -245,11 +269,8 @@ func (s failureScenario) dnsOutcome(r *router, p packet, id string, magic bool, 
 		if slices.Contains(s.Private, t.c.ID) && privateResolver(t.server) {
 			continue
 		}
-		raw, _, _ := strings.Cut(t.server, "#")
-		if t.c.ID == "lan" && t.server != unknownResolver {
-			if addr, err := netip.ParseAddr(raw); err != nil || !local(addr) {
-				continue
-			}
+		if t.c.ID == "lan" && t.server != unknownResolver && !local(t.endpoint.addr.Addr()) {
+			continue
 		}
 		if isDirect(t.c.ID) {
 			out.directAttempt = true
@@ -315,5 +336,5 @@ func unresolvedDNS(d decision, pr *profile, id string, magic bool) bool {
 	// A private-only policy on a simulated network cannot assume that the
 	// unknown DHCP resolvers are either public or private.
 	return isDirect(id) && d.Resolver == "" && d.denied(id, "").name == "" ||
-		isDirect(d.dnsBackup(pr)) && d.denied(pr.DNSFallback, "").name == ""
+		isDirect(d.dnsBackup(pr)) && pr.BackupResolver == "" && d.denied(pr.DNSFallback, "").name == ""
 }

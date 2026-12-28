@@ -46,7 +46,7 @@ internal class AutomationScreenTest {
         ui.runOnIdle {
             app.settings.value = cfg
             app.environment.value = mobile
-            app.appliedProfile.value = profile
+            app.applyTestProfile(profile)
             app.automation.publish(AutomationSession().evaluate(cfg, mobile, 0))
             app.phase.value = Phase.ON
         }

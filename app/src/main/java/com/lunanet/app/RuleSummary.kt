@@ -7,8 +7,12 @@ internal fun Doc.ruleStopSummary() = when (text("stop")) {
 }
 
 private fun Doc.ruleAction(rule: Doc) = when (val target = rule.text("route")) {
-    "" -> if (rule.localAnswer) LOCAL_ANSWER_LABEL else "Change DNS only"
-    "default" -> if (deviceTargets(rule).isEmpty()) "Use the default connection" else DEVICE_ROUTES
+    "" -> when {
+        rule.localAnswer -> LOCAL_ANSWER_LABEL
+        rule.hasBandwidth() -> "Manage bandwidth"
+        else -> "Change DNS only"
+    }
+    "default" -> if (deviceTargets(rule).isEmpty()) DEFAULT_CONNECTION_LABEL else DEVICE_ROUTES
     "direct" -> "Use internet without VPN"
     "block" -> "Block"
     "lan" -> "Allow local network only"
@@ -27,6 +31,7 @@ internal fun Doc.ruleConditions(profile: Doc, cfg: Doc): String = buildList {
     if (text("phase").isNotBlank()) add(rulePhases[text("phase")] ?: text("phase"))
     if (text("hours").isNotBlank()) add(text("hours"))
     sharedConditions(profile).takeIf { it.isNotEmpty() }?.let(::add)
+    usageConditionSummary(profile).takeIf { it.isNotEmpty() }?.let(::add)
     stateConditionSummary(cfg).takeIf { it.isNotEmpty() }?.let(::add)
 }.joinToString(" · ")
 
@@ -40,7 +45,7 @@ internal fun Doc.dnsSummary(cfg: Doc): String {
             if (addresses.size > 1) "+${addresses.size - 1} more" else "")
     }
     val path = cfg.lookupChoices()[route.ifBlank { "route" }] ?: "Unavailable"
-    return joinFields("DNS", resolver, path, if (optBoolean("dnsNoFallback")) "No DNS backup" else "")
+    return joinFields(resolver.resolverLabel().ifEmpty { "DNS" }, path, if (optBoolean("dnsNoFallback")) "No DNS backup" else "")
 }
 
 private fun Doc.siteSummary(): String {
@@ -88,9 +93,14 @@ internal fun Doc.rulePreview(rule: Doc, appNames: String, p: Doc): String {
             }
         }
         "default" -> "${ruleAction(rule)} for $traffic."
-        "" -> if (rule.localAnswer) "Resolve $destination locally for $from" +
-            (if (scope.isEmpty()) "." else ", limited to $scope.")
-            else "Change only DNS lookups for $traffic."
+        "" -> when {
+            rule.localAnswer -> "Resolve $destination locally for $from" +
+                (if (scope.isEmpty()) "." else ", limited to $scope.")
+            rule.hasBandwidth() && (rule.text("dns").isNotBlank() || rule.text("resolver").isNotBlank()) ->
+                "Manage bandwidth and change DNS lookups for $traffic."
+            rule.hasBandwidth() -> "Manage bandwidth for $traffic."
+            else -> "Change only DNS lookups for $traffic."
+        }
         else -> "Use ${routeName(route)} for $traffic."
     }
 }

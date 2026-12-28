@@ -1,6 +1,5 @@
 package com.lunanet.app
 
-import java.util.UUID
 import org.json.JSONArray
 
 private const val VIEWS = "activityViews"
@@ -9,26 +8,13 @@ private const val DEVICES = "devices"
 private const val RETIRED = "retiredVirtual"
 private const val NETWORK = "network"
 private const val ITEMS = "items"
+private const val CHAINS = "wireChains"
 internal const val COLORS = "colors"
 internal const val SIZE = "size"
 private val allParts = setOf(NETWORK, COLORS, SIZE, VIEWS, PROTECTIONS, DEVICES, TRUSTED)
 private val colorKeys = appearanceKeys - "uiScale"
-private val targetFields = listOf("route", "fallback", "dns", "dnsFallback", "via", "lastVpn", "tunnelId")
 
-internal fun Doc.linkedIds(): Set<String> = buildSet {
-    fun targets(item: Doc) {
-        addAll(item.activeIds)
-        addAll(item.values("lastTails"))
-        for (key in targetFields) if (item.has(key)) add(item.text(key))
-    }
-    targets(this@linkedIds)
-    addAll(onDemandIds())
-    optJSONObject("customPlan")?.let(::targets)
-    rows("rules").forEach(::targets)
-    rows("lists").forEach(::targets)
-}
-
-// Each profile travels with its rules, lists and the clients those policies use.
+// Each profile travels with its rules, budgets, lists and the clients those policies use.
 // Provider and folder routes can only use clients enabled in that profile.
 internal class TransferCatalog private constructor(val data: Doc, private val parts: Set<String>) {
     constructor(settings: Doc) : this(settings, allParts)
@@ -70,6 +56,8 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
         for (id in selection) addAll(dependencies[id].orEmpty())
         // A rule can require a device that in turn requires its own tunnel.
         for (device in devices) if (device.id in this) addAll(dependencies[device.id].orEmpty())
+        for (chain in links) if (chain.isChain && (chain.id in selection || chain.id in this))
+            addAll(chain.values("hops"))
         if (complete(selection + this)) data.rows(AUTOMATIONS).forEach { item ->
             if (item.text("trigger") == "unknownWifi") trusted.forEach { add(it.id) }
             item.text("trustedNetwork").takeIf { it.isNotEmpty() }?.let(::add)
@@ -79,7 +67,8 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
     fun complete(selection: Set<String>) = NETWORK in parts && selection.containsAll(setup)
 
     private fun validateBackup() {
-        require(all.isNotEmpty() && (allParts + ITEMS).containsAll(parts))
+        require(all.isNotEmpty() && (allParts + ITEMS + CHAINS).containsAll(parts))
+        require((CHAINS in parts) == links.any { it.isChain })
         require((VIEWS in parts) == views.isNotEmpty())
         require((PROTECTIONS in parts) == protections.isNotEmpty())
         require((TRUSTED in parts) == trusted.isNotEmpty())
@@ -90,26 +79,28 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
         require(data.optJSONArray("profiles") != null && data.optJSONArray("connections") != null)
         data.checkAppearance()
         data.checkStructure()
-        if (protections.isNotEmpty() || devices.isNotEmpty() || data.has(RETIRED)) Native.request("validate", doc("settings" to
-            doc("profile" to doc().withProtections(data))))
-        for (c in links) if (c.isVpn) Native.request("parse", doc("text" to c.text("config")))
+        if (protections.isNotEmpty() || devices.isNotEmpty() || data.has(RETIRED))
+            Native.validateProfile(doc().withProtections(data))
+        for (c in links) if (c.isWireServer) Native.request("parse", doc("text" to c.text("config")))
     }
 
     fun selected(selection: Set<String>): Doc {
         require(selection.isNotEmpty() && all.containsAll(selection))
         val chosen = selection + required(selection)
         val full = complete(chosen)
-        val savedProfiles = profiles.filter { it.id in chosen }.map { it.change("learning" to null) }
+        val savedProfiles = profiles.filter { it.id in chosen }.map { it.withLocalBudgetResets().change("learning" to null) }
         val savedLinks = links.filter { it.id in chosen }
         val selected = data.text("selected").takeIf { it in chosen } ?: savedProfiles.firstOrNull()?.id
         val folders = if (full) data.values("vpnFolders") else {
             val used = savedLinks.mapTo(mutableSetOf()) { it.vpnGroup }
-            for (p in savedProfiles) for (target in p.linkedIds()) {
+            for (p in savedProfiles) for (target in p.linkedIds() + p.poolSelections.keys) {
                 if (target.startsWith("group:")) used.add(target.removePrefix("group:"))
             }
             data.values("vpnFolders").filter { it in used }
         }
         val included = appearance.intersect(chosen).toMutableSet()
+        // Readers that don't understand chains must reject this backup instead of connecting to exits directly.
+        if (savedLinks.any { it.isChain }) included.add(CHAINS)
         val profileIds = savedProfiles.associate { it.id to it.id }
         val savedViews = views.filter { it.id in chosen }.map { it.mapAppGroup(profileIds).encode() }
         if (savedViews.isNotEmpty()) included.add(VIEWS)
@@ -159,7 +150,7 @@ internal fun Doc.restoreSettings(file: TransferCatalog, selection: Set<String>, 
     val merged = when {
         replace -> {
             require(NETWORK in incoming.values("backupParts"))
-            val setup = incoming.freshIdentities(renew = changedPinnedVpns(incoming))
+            val setup = incoming.freshIdentities(renew = changedPinnedVpns(incoming), local = profiles.associateBy { it.id })
             base.change(*listOf("profiles", "connections", "vpnFolders", "selected", "manualProfile", "automatic", AUTOMATIONS)
                 .map { it to setup.opt(it) }.toTypedArray())
         }
@@ -195,8 +186,9 @@ internal fun Doc.changedPinnedVpns(incoming: Doc): Set<String> {
     val pinned = rows(PROTECTIONS).mapTo(hashSetOf()) { it.text("requirement") }
     rows(DEVICES).forEach { device -> device.devicePaths().mapTo(pinned) { it.text("route") } }
     if (pinned.isEmpty()) return emptySet()
-    val trusted = connections.filter { it.isVpn }.associate { it.id to it.text("config") }
-    return incoming.connections.filter { it.isVpn && it.id in pinned && trusted[it.id] != it.text("config") }
+    val trusted = connections.associateBy { it.id }
+    val restored = incoming.connections.associateBy { it.id }
+    return restored.values.filter { it.isVpn && it.id in pinned && !trusted.sameWireRoute(restored, it.id) }
         .mapTo(hashSetOf()) { it.id }
 }
 
@@ -216,62 +208,6 @@ private fun Doc.addProtections(incoming: Doc, ids: Map<String, String>): Doc {
         else copy.change("id" to newId(), "name" to names.take(item.name))
     }
     return if (copies.isEmpty()) this else change(PROTECTIONS to JSONArray(local + copies))
-}
-
-// Ambiguous identities or missing folders can hide an active rule or send it
-// to the wrong client. Check them before allocating replacement tailnet IDs.
-internal fun Doc.checkStructure() {
-    val ids = mutableSetOf<String>()
-    fun checkId(id: String) = require(UUID.fromString(id).toString() == id && ids.add(id))
-    activityViews().forEach { checkId(it.id) }
-    checkTrustedNetworks()
-    checkAutomations()
-    checkOnDemand()
-    rows(TRUSTED).forEach { checkId(it.id) }
-    rows(AUTOMATIONS).forEach { checkId(it.id) }
-    if (has(DEVICES)) require(optJSONArray(DEVICES) != null)
-    if (has(RETIRED)) require(optJSONArray(RETIRED) != null)
-    rows(DEVICES).forEach { device ->
-        checkId(device.id)
-        device.checkDeviceFields()
-    }
-    rows(PROTECTIONS).forEach {
-        checkId(it.id)
-        require(it.opt("enabled") is Boolean && it.name.isNotBlank() && it.name == it.name.trim())
-    }
-    val folders = checkedFolders("vpnFolders")
-    for (c in connections) {
-        checkId(c.id)
-        require(c.isVpn || c.isTail)
-        require(c.vpnGroup.isEmpty() || c.vpnGroup in folders)
-    }
-    require(profiles.isEmpty() || profiles.any { it.id == text("selected") })
-    for (profile in profiles) {
-        // The native JSON decoder also recognizes case variants.
-        require(profile.keys().asSequence().none { key ->
-            key.equals(TRUSTED, true) || key.equals(PROTECTIONS, true) || key.equals(DEVICES, true) || key.equals(RETIRED, true) ||
-                key.equals("serverSelection", true) && key != "serverSelection" ||
-                key.equals(ON_DEMAND, true) && key != ON_DEMAND
-        })
-        checkId(profile.id)
-        require(profile.text("hours").validHours())
-        profile.checkSharedGroups()
-        profile.checkServerSelection()
-        val groups = profile.checkedFolders("ruleFolders")
-        val rules = profile.rows("rules")
-        require(rules.all { it.ruleGroup.isEmpty() || it.ruleGroup in groups })
-        require(rules.distinctBy { it.id }.size == rules.size)
-    }
-}
-
-private fun Doc.checkedFolders(field: String): Set<String> {
-    val names = values(field)
-    val unique = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
-    for (name in names) {
-        require(name == name.trim() && name.isNotEmpty() && !name.equals("Ungrouped", true))
-        require(unique.add(name))
-    }
-    return names.toSet()
 }
 
 private class ImportNames(names: List<String>) {
@@ -305,7 +241,7 @@ private fun Doc.addCopies(incoming: Doc): Doc {
 }
 
 private fun Doc.freshIdentities(copyAll: Boolean = false, folders: Map<String, String> = emptyMap(),
-    reserved: Set<String> = emptySet(), renew: Set<String> = emptySet()): Doc {
+    reserved: Set<String> = emptySet(), renew: Set<String> = emptySet(), local: Map<String, Doc> = emptyMap()): Doc {
     val clients = connections
     val ids = clients.associateTo(mutableMapOf()) { it.id to if (copyAll || it.isTail || it.id in renew) newId() else it.id }
     // Removed VPNs deliberately remain as unavailable rule targets. Keep them
@@ -313,43 +249,14 @@ private fun Doc.freshIdentities(copyAll: Boolean = false, folders: Map<String, S
     for (id in reserved) if (id !in ids) ids[id] = newId()
     val vpnIds = clients.filter { it.isVpn }.associate { it.id to ids.getValue(it.id) }
     val links = clients.map { c ->
-        var next = c.change("id" to ids.getValue(c.id))
+        var next = c.remapWireHops(ids).change("id" to ids.getValue(c.id))
         folders[c.vpnGroup]?.let { next = next.change("group" to it) }
         if (c.isTail) next.change("exit" to "") else next
     }
     val remapped = profiles.map { p ->
-        val profile = p.remapProfileTargets(ids, vpnIds, folders)
+        val profile = p.remapProfileTargets(ids, vpnIds, folders).withLocalBudgetResets(local[p.id])
         profile.change("learning" to null, "lastTails" to JSONArray(),
             "lists" to JSONArray(profile.rows("lists").map { it.change("auto" to false) }))
     }
     return remapAutomations(ids).change("connections" to JSONArray(links), "profiles" to JSONArray(remapped))
-}
-
-// A target can remain selected for a rule even when its connection must
-// start disabled, for example when a retired tailnet needs a fresh sign-in.
-internal fun Doc.remapProfileTargets(
-    ids: Map<String, String>, enabled: Map<String, String>, folders: Map<String, String> = emptyMap(),
-): Doc {
-    fun mapTargets(item: Doc): Doc {
-        var result = item
-        for (field in targetFields) {
-            val key = item.text(field)
-            val target = if (key.startsWith("group:")) folders[key.removePrefix("group:")]?.let { "group:$it" }
-                else ids[key]
-            if (target != null && target != key) result = result.change(field to target)
-        }
-        if (item.has("enabled") && item.optJSONArray("enabled") != null) {
-            result = result.change("enabled" to JSONArray(item.activeIds.mapNotNull(enabled::get)))
-        }
-        return result
-    }
-    return mapTargets(this).change(
-        ON_DEMAND to optJSONObject(ON_DEMAND)?.let { timers ->
-            Doc().apply { for (id in timers.keys()) put(ids[id] ?: id, timers.get(id)) }
-        },
-        "lastTails" to optJSONArray("lastTails")?.let { JSONArray(values("lastTails").mapNotNull(enabled::get)) },
-        "customPlan" to optJSONObject("customPlan")?.let(::mapTargets),
-        "rules" to optJSONArray("rules")?.let { JSONArray(rows("rules").map(::mapTargets)) },
-        "lists" to optJSONArray("lists")?.let { JSONArray(rows("lists").map(::mapTargets)) },
-    )
 }

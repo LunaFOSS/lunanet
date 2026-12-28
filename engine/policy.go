@@ -4,46 +4,62 @@ import (
 	"errors"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-type connection struct{ ID, Name, Kind, Host, Config, Exit, Provider, Group string }
+type connection struct {
+	ID, Name, Kind, Host, Config, Exit, Provider, Group string
+	Hops                                                []string `json:"hops,omitempty"`
+}
 
 type profile struct {
-	OnDemand                                          map[string]int       `json:"onDemand,omitempty"`
-	ServerSelection                                   selectionPreferences `json:"serverSelection,omitzero"`
-	TrustedNetworks                                   []trustedNetwork     `json:"trustedNetworks,omitempty"`
-	Devices                                           []savedDevice        `json:"devices,omitempty"`
-	RetiredVirtual                                    []netip.Addr         `json:"retiredVirtual,omitempty"`
-	devices                                           deviceIndex
-	localNames                                        localNames
-	usesSchedule                                      bool
-	usesDevice                                        bool
-	stateTunnels                                      map[string]bool
-	ID                                                string
-	Interactive                                       interactiveConfig
-	AppGroups                                         []appGroup     `json:"appGroups,omitempty"`
-	ServiceGroups                                     []serviceGroup `json:"serviceGroups,omitempty"`
-	NetworkGroups                                     []networkGroup `json:"networkGroups,omitempty"`
-	Schedules                                         []schedule     `json:"schedules,omitempty"`
-	shared                                            groupIndex
-	DestinationGroups                                 []destinationGroup `json:"destinationGroups,omitempty"`
-	groups                                            map[string]*destinationGroup
-	usesOperator                                      bool
-	Name, Route, Fallback, DNS, Resolver, DNSFallback string
-	Enabled                                           []string
-	TailRoutes, NoDirect, RequireOwner                bool
-	Rules                                             []rule
-	Protections                                       []protection
-	Lists                                             []filterList
-	index                                             *ruleIndex
-	catalog                                           *domainCatalog
-	websites                                          websiteScope
-	usesPhase, usesCountry                            bool
+	wirePaths wirePaths
+	dnsProtection
+	Budgets                                                           []dataBudget `json:"budgets,omitempty"`
+	budgetIndex                                                       map[string]*dataBudget
+	watches                                                           map[usageWindow]map[string]bool
+	PoolSelections                                                    map[string]selectionPreferences `json:"poolSelections,omitempty"`
+	ruleSelections                                                    map[string]selectionPreferences
+	OnDemand                                                          map[string]int       `json:"onDemand,omitempty"`
+	ServerSelection                                                   selectionPreferences `json:"serverSelection,omitzero"`
+	TrustedNetworks                                                   []trustedNetwork     `json:"trustedNetworks,omitempty"`
+	Devices                                                           []savedDevice        `json:"devices,omitempty"`
+	RetiredVirtual                                                    []netip.Addr         `json:"retiredVirtual,omitempty"`
+	devices                                                           deviceIndex
+	localNames                                                        localNames
+	usesSchedule                                                      bool
+	usesDevice                                                        bool
+	stateTunnels                                                      map[string]bool
+	ID                                                                string
+	IsolateDNS                                                        bool `json:"isolateDns,omitempty"`
+	Interactive                                                       interactiveConfig
+	AppGroups                                                         []appGroup     `json:"appGroups,omitempty"`
+	ServiceGroups                                                     []serviceGroup `json:"serviceGroups,omitempty"`
+	NetworkGroups                                                     []networkGroup `json:"networkGroups,omitempty"`
+	Schedules                                                         []schedule     `json:"schedules,omitempty"`
+	shared                                                            groupIndex
+	DestinationGroups                                                 []destinationGroup `json:"destinationGroups,omitempty"`
+	groups                                                            map[string]*destinationGroup
+	usesOperator                                                      bool
+	Name, Route, Fallback, DNS, Resolver, DNSFallback, BackupResolver string
+	Enabled                                                           []string
+	TailRoutes, NoDirect, RequireOwner                                bool
+	Rules                                                             []rule
+	Protections                                                       []protection
+	Lists                                                             []filterList
+	index                                                             *ruleIndex
+	catalog                                                           *domainCatalog
+	websites                                                          websiteScope
+	usesPhase, usesCountry                                            bool
 }
 
 type rule struct {
+	ServerSelection *selectionPreferences `json:"serverSelection,omitempty"`
+	bandwidthAction
+	band *bandwidthRule
+	trafficCondition
 	TrustedNetwork       string `json:"trustedNetwork,omitempty"`
 	ExceptTrustedNetwork bool   `json:"exceptTrustedNetwork,omitempty"`
 	stateCondition
@@ -106,11 +122,16 @@ type owner struct {
 }
 
 type packet struct {
-	mapped         *savedDevice
-	FollowPort     int
-	FollowProtocol string
-	TunnelStates   map[string]bool
-	operator, asn  string
+	TestAliases, TestAddresses       string
+	testDNS                          *dnsChain
+	TrafficValue, TrafficConnections string
+	BudgetSpent                      *bool
+	usage                            *trafficSample
+	mapped                           *savedDevice
+	FollowPort                       int
+	FollowProtocol                   string
+	TunnelStates                     map[string]bool
+	operator, asn                    string
 	owner
 	network
 	source        netip.Addr // app-side address, never read from rule test input
@@ -126,6 +147,9 @@ type packet struct {
 }
 
 type decision struct {
+	selectionRule                                      string
+	dnsChecks                                          []dnsFinding
+	bandwidth                                          []*bandwidthRule
 	device                                             *savedDevice
 	plan                                               *devicePlan
 	deviceBackup                                       bool
@@ -139,6 +163,7 @@ type decision struct {
 	log                                                ruleLog
 	automatic, tailBlock                               string
 	pinned                                             bool
+	defaultBackup                                      bool
 	DNSRule                                            string
 	Route, Fallback, DNS, Resolver, Rule, List, Reason string
 	Bypass                                             bool
@@ -167,6 +192,12 @@ func validWindow(s string) (int, int, bool) {
 }
 
 func (r *rule) compile() error {
+	if err := r.validateBandwidth(); err != nil {
+		return err
+	}
+	if err := r.validateTraffic(); err != nil {
+		return err
+	}
 	if err := r.compileState(); err != nil {
 		return err
 	}
@@ -175,10 +206,10 @@ func (r *rule) compile() error {
 	}
 	if r.Stop == "miss" && r.Protocol == "" && r.Network == "" && strings.TrimSpace(r.SSID) == "" &&
 		r.Phase == "" && r.Hours == "" && r.Ports == "" && r.ServiceGroup == "" &&
-		r.NetworkGroup == "" && r.TrustedNetwork == "" && r.Schedule == "" && !r.hasState() {
+		r.NetworkGroup == "" && r.TrustedNetwork == "" && r.Schedule == "" && !r.hasState() && !r.present() {
 		return errors.New("Add a condition before skipping later rules when it fails")
 	}
-	if r.Fallback == matchingTail && r.Route != "direct" && r.Route != "lan" {
+	if r.Fallback == matchingTail && !isDirect(r.Route) {
 		return errors.New("Matching Tailscale backup needs a direct rule")
 	}
 	if r.Category != "" && !catalog().categories[r.Category] {
@@ -190,7 +221,7 @@ func (r *rule) compile() error {
 	if r.ExceptDomains != "" && r.Category == "" && r.Company == "" {
 		return errors.New("Domain exceptions need a category or company")
 	}
-	if r.Countries != "" && (r.Route == "" || r.DNS != "" || r.Resolver != "") {
+	if r.Countries != "" && (r.Route == "" && !r.bandwidthAction.enabled() || r.DNS != "" || r.Resolver != "") {
 		return errors.New("Country rules cannot change DNS lookups")
 	}
 	// Index pasted lists once. Matching a flow should not parse every name again.
@@ -263,7 +294,7 @@ func (r *rule) conditions(p *packet, at time.Time) bool {
 			return false
 		}
 	}
-	return (len(r.ports) == 0 || r.ports.contains(p.Port)) && r.groupConditions(p, at) && (!r.hasState() || r.stateMatches(p))
+	return (len(r.ports) == 0 || r.ports.contains(p.Port)) && r.groupConditions(p, at) && r.matchesTraffic(p) && (!r.hasState() || r.stateMatches(p))
 }
 
 func (l *filterList) compile() error {
@@ -313,10 +344,29 @@ func (pr *profile) compile() error {
 }
 
 func (pr *profile) compileRules() error {
+	if err := pr.wirePaths.validate(); err != nil {
+		return err
+	}
+	if err := pr.compileDNSProtection(); err != nil {
+		return err
+	}
+	for pool, prefs := range pr.PoolSelections {
+		_, name, _ := strings.Cut(pool, ":")
+		if !pooled(pool) || strings.TrimSpace(name) == "" {
+			return errors.New("invalid server selection group")
+		}
+		if err := prefs.validate(); err != nil {
+			return err
+		}
+	}
 	if err := pr.ServerSelection.validate(); err != nil {
 		return err
 	}
+	pr.ruleSelections = nil
 	if err := pr.shared.compile(pr); err != nil {
+		return err
+	}
+	if err := pr.compileBudgets(); err != nil {
 		return err
 	}
 	if err := pr.compileDevices(); err != nil {
@@ -341,6 +391,9 @@ func (pr *profile) compileRules() error {
 	if pr.Fallback == matchingTail || pr.DNSFallback == matchingTail {
 		return errors.New("Matching Tailscale backup is available in direct rules only")
 	}
+	if !validResolver(pr.BackupResolver) || pr.BackupResolver != "" && (pr.DNSFallback == "" || pr.DNSFallback == "block") {
+		return errors.New("Invalid backup resolver or route")
+	}
 	if !validResolver(pr.Resolver) {
 		return errors.New("Invalid resolver")
 	}
@@ -353,12 +406,36 @@ func (pr *profile) compileRules() error {
 		if err := r.compile(); err != nil {
 			return err
 		}
+		if r.ServerSelection != nil {
+			if err := r.ServerSelection.validate(); err != nil {
+				return err
+			}
+			if _, duplicate := pr.ruleSelections[r.ID]; r.ID == "" || duplicate {
+				return errors.New("server selection requires a unique rule ID")
+			}
+			if pr.ruleSelections == nil {
+				pr.ruleSelections = make(map[string]selectionPreferences)
+			}
+			pr.ruleSelections[r.ID] = *r.ServerSelection
+		}
+		r.band = nil
+		if r.bandwidthAction.enabled() {
+			id := r.ID
+			if id == "" {
+				id = "#" + strconv.Itoa(i)
+			}
+			r.band = &bandwidthRule{r.bandwidthAction, pr.ID, id, eventLabel(r.Name)}
+		}
+		if r.BudgetID != "" && pr.budgetIndex[r.BudgetID] == nil {
+			return errors.New("Choose an existing data budget")
+		}
 		if err := pr.shared.bind(r); err != nil {
 			return err
 		}
 		if !r.Enabled {
 			continue
 		}
+		pr.watchTraffic(r)
 		if r.DNS == localAnswer {
 			pr.reserveNames(r)
 		}
@@ -444,7 +521,7 @@ func (pr *profile) decideBound(p packet, at time.Time, privateRoute string, mode
 			}
 		}
 		d.List = list
-		if block && d.Route != "block" {
+		if block && d.Route != "block" && pr.queryBlocked(p, &d, at) {
 			d.Route = "block"
 			d.Reason = "Filter"
 		}

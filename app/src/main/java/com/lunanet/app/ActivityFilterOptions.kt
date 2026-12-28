@@ -47,6 +47,8 @@ internal fun HistoryQuery.toggle(filter: HistoryFilter): HistoryQuery {
     val active = filter in filters
     return when (filter) {
         HistoryFilter.DNS, HistoryFilter.CONNECTIONS -> withKind(if (active) null else filter)
+        HistoryFilter.DNS_WARNING, HistoryFilter.DNS_REFUSAL, HistoryFilter.DNS_EXCEPTION ->
+            copy(filters = if (active) filters - filter else filters - HistoryFilter.CONNECTIONS + filter)
         HistoryFilter.DIRECT, HistoryFilter.DIRECT_PUBLIC -> copy(filters = filters - HistoryFilter.DIRECT -
             HistoryFilter.DIRECT_PUBLIC + listOfNotNull(filter.takeUnless { active }))
         else -> copy(filters = if (active) filters - filter else filters + filter)

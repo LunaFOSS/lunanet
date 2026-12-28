@@ -18,9 +18,12 @@ import (
 // These are explicit, independent checks. Neither preview nor lookup writes to
 // the passive name cache, the activity ledger or the original connection.
 type lookupRoute struct {
-	ID, Name     string
-	Servers      []string
-	Registration bool
+	ID, Name                                       string
+	Servers                                        []string
+	Registration                                   bool
+	Custom                                         bool
+	PrimaryServers, BackupServers, RegistryServers []string
+	PeerOnly                                       bool
 }
 
 type lookupMenu struct {
@@ -34,24 +37,59 @@ const peerDirectory = "MagicDNS"
 
 var errLookupChanged = errors.New("This route or its DNS changed. Reload routes and DNS servers.")
 
-// A configured resolver (including DNS over TLS) stays on its own route.
-// This applies to both the independent DNS check and the registry hostnames.
-func (pr *profile) diagnosticServers(id string, defaults []string) []string {
-	dns := pr.DNS
-	if dns == "" || dns == "route" {
-		dns = pr.Route
+func (pr *profile) primaryDNS() string {
+	if pr.DNS == "" || pr.DNS == "route" {
+		return pr.Route
 	}
-	if pr.Resolver != "" && dns == id {
-		return []string{pr.Resolver}
-	}
-	return defaults
+	return pr.DNS
 }
 
-func (pr *profile) exitResolvers(id string) []string {
-	if pr.Resolver != "" && (pr.DNS == id || pr.DNS == "route" || pr.DNS == "") {
-		return []string{pr.Resolver}
+type routeResolvers struct {
+	primary, backup, preferred []string
+}
+
+// Diagnostics and downloads use one route's selected servers. A comparison
+// can explicitly pick its backup, even when both roles use the same VPN.
+func (pr *profile) resolversFor(c connection, defaults []string) routeResolvers {
+	out := routeResolvers{preferred: defaults}
+	primary := pr.primaryDNS()
+	if c.ID == pr.DNSFallback || c.inPool(pr.DNSFallback) {
+		out.backup = defaults
+		if pr.BackupResolver != "" {
+			out.backup = []string{pr.BackupResolver}
+		}
+		out.preferred = out.backup
 	}
-	return nil
+	if c.ID == primary || c.inPool(primary) {
+		out.primary = defaults
+		if pr.Resolver != "" {
+			out.primary = []string{pr.Resolver}
+		}
+		out.preferred = out.primary
+	} else if c.Kind == "tail" && len(out.preferred) == 0 && pr.Resolver != "" && (pr.DNS == "route" || pr.DNS == "") {
+		out.preferred = []string{pr.Resolver}
+	}
+	return out
+}
+
+func (r *router) resolverReachable(id string, ip netip.Addr, status *tailnet.Status) bool {
+	if _, reserved := r.conf.Profile.devices.virtual[ip]; reserved {
+		return false
+	}
+	if id == "lan" {
+		return local(ip)
+	}
+	if status == nil {
+		return r.links[id].covers(ip)
+	}
+	if status.ExitReady && ip.IsGlobalUnicast() && !ip.IsPrivate() && !isTailIP(ip) {
+		return true
+	}
+	if history := r.claims[id]; history != nil {
+		ok, _ := history.observe(status).match(packet{IP: ip}, false)
+		return ok
+	}
+	return false
 }
 
 func (r *router) diagnosticRoute(id string) (downloadRoute, error) {
@@ -65,11 +103,10 @@ func (r *router) diagnosticRoute(id string) (downloadRoute, error) {
 		return downloadRoute{}, errOffline
 	}
 	f.open = r.opener(socketOrigin{reason: "check"})
-	f.servers = r.conf.Profile.diagnosticServers(id, f.servers)
 	return f, nil
 }
 
-func (r *router) lookupOptions(value string) lookupMenu {
+func (r *router) lookupOptions(value string, custom bool) lookupMenu {
 	target, _ := registrationTarget(value)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -84,28 +121,51 @@ func (r *router) lookupOptions(value string) lookupMenu {
 	// Manual checks also respect private identities while another account's
 	// first map is pending and when automatic routing is disabled.
 	match, _ := r.matchTail(p, false)
-	private := match != ""
-	if private {
+	pr := &r.conf.Profile
+	if _, reserved := pr.devices.lookup(p); reserved || pr.localNames.reserved(name, time.Now()) {
+		menu.Registration = ""
+		return menu
+	}
+	if match != "" {
 		menu.Registration = ""
 	}
-	pr := &r.conf.Profile
-	add := func(id, label string, servers []string, magic bool) {
-		route := lookupRoute{ID: id, Name: label}
-		if magic && pr.allowsTool(packet{Domain: name, Query: true}, id, peerDirectory) {
+	if custom {
+		menu.Default = pr.primaryDNS()
+	}
+	question := packet{Domain: name, Query: true}
+	add := func(c connection, defaults []string, tail *tailnet.Status) {
+		id := c.ID
+		route := lookupRoute{ID: id, Name: c.Name, PeerOnly: tail != nil && !tail.ExitReady}
+		if tail != nil && pr.allowsTool(question, id, peerDirectory) {
 			route.Servers = append(route.Servers, peerDirectory)
 		}
-		if len(servers) > 0 {
-			if !private {
-				for _, server := range servers {
-					if server != "" && validResolver(server) && !slices.Contains(route.Servers, server) &&
-						pr.allowsTool(packet{Domain: name, Query: true}, id, server) {
+		if match == "" {
+			route.Custom = custom && pr.allowsTool(question, id, "")
+			servers := pr.resolversFor(c, defaults)
+			internet := id != "lan" && (tail == nil || tail.ExitReady)
+			include := func(candidates []string, role *[]string) {
+				for _, server := range candidates {
+					endpoint, ok := parseResolver(server, "udp")
+					if !ok || !r.resolverReachable(id, endpoint.addr.Addr(), tail) || !pr.allowsTool(question, id, server) {
+						continue
+					}
+					if !slices.Contains(route.Servers, server) {
 						route.Servers = append(route.Servers, server)
+					}
+					if !slices.Contains(*role, server) {
+						*role = append(*role, server)
 					}
 				}
 			}
-			route.Registration = menu.Registration != "" && pr.allowsTool(p, id, "")
+			include(servers.primary, &route.PrimaryServers)
+			include(servers.backup, &route.BackupServers)
+			include(servers.preferred, &route.RegistryServers)
+			route.Registration = internet && len(route.RegistryServers) > 0 && menu.Registration != "" && pr.allowsTool(p, id, "")
+			if !route.Registration {
+				route.RegistryServers = nil
+			}
 		}
-		if len(route.Servers) > 0 || route.Registration {
+		if len(route.Servers) > 0 || route.Registration || route.Custom {
 			menu.Routes = append(menu.Routes, route)
 		}
 	}
@@ -117,21 +177,20 @@ func (r *router) lookupOptions(value string) lookupMenu {
 		l.mu.RLock()
 		switch {
 		case c.Kind == "wg" && (l.wire != nil || l.onDemand()):
-			add(c.ID, c.Name, pr.diagnosticServers(c.ID, l.conf.DNS), false)
+			add(c, l.conf.DNS, nil)
 		case c.Kind == "tail" && l.node != nil:
 			status := l.node.Status()
 			if status.State == "Running" {
-				var servers []string
-				if status.ExitReady {
-					servers = pr.exitResolvers(c.ID)
-				}
-				add(c.ID, c.Name, servers, true)
+				add(c, nil, &status)
 			}
 		}
 		l.mu.RUnlock()
 	}
 	if !pr.NoDirect {
-		add("direct", "Regular internet · no VPN", pr.diagnosticServers("direct", r.conf.Env.Servers), false)
+		add(connection{ID: "direct", Name: "Regular internet · no VPN"}, r.conf.Env.Servers, nil)
+		if pr.primaryDNS() == "lan" || pr.DNSFallback == "lan" {
+			add(connection{ID: "lan", Name: "Local network only · no VPN"}, r.conf.Env.Servers, nil)
+		}
 	}
 	return menu
 }
@@ -139,7 +198,7 @@ func (r *router) lookupOptions(value string) lookupMenu {
 // A tailnet can claim a name or subnet without changing the session epoch.
 // Check the original input (including the address for PTR) on the chosen route.
 func (r *router) lookupChoice(id, value string, epoch uint64) lookupRoute {
-	menu := r.lookupOptions(value)
+	menu := r.lookupOptions(value, true)
 	if menu.Epoch == epoch {
 		for _, route := range menu.Routes {
 			if route.ID == id {
@@ -191,13 +250,24 @@ type lookupResponse struct {
 	Truncated                       bool
 }
 
-func (r *router) lookupDNS(id, value, record, server string, epoch uint64) (any, error) {
+func (r *router) lookupDNS(id, value, record, server string, epoch uint64, custom bool) (any, error) {
 	name, err := lookupName(value, record)
 	if err != nil {
 		return nil, err
 	}
 	allowed := func() bool {
-		return slices.Contains(r.lookupChoice(id, value, epoch).Servers, server)
+		choice := r.lookupChoice(id, value, epoch)
+		if !custom {
+			return slices.Contains(choice.Servers, server)
+		}
+		endpoint, valid := parseResolver(server, "udp")
+		if !choice.Custom || !valid {
+			return false
+		}
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.epoch == epoch && r.resolverReachable(id, endpoint.addr.Addr(), r.tailStatus(id)) &&
+			r.conf.Profile.allowsTool(packet{Domain: name, Query: true}, id, server)
 	}
 	if !allowed() {
 		return nil, errLookupChanged
@@ -210,10 +280,15 @@ func (r *router) lookupDNS(id, value, record, server string, epoch uint64) (any,
 		}
 		return peerLookup(r.tailStatus(id), value, record)
 	}
-	route, err := r.diagnosticRoute(id)
-	if err != nil || route.epoch != epoch || !slices.Contains(route.servers, server) {
+	// A peer DNS server or LAN resolver needs no internet exit. Use the
+	// chosen route for this one question only, never for registration.
+	r.mu.RLock()
+	ctx, version := r.sessionLocked()
+	r.mu.RUnlock()
+	if version != epoch || !allowed() {
 		return nil, errLookupChanged
 	}
+	route := downloadRoute{id: id, dnsSession: dnsSession{r, ctx, epoch, r.opener(socketOrigin{reason: "check"})}}
 	return route.manualDNS(name, record, server, allowed)
 }
 
@@ -307,17 +382,23 @@ func (f downloadRoute) queryResolver(ctx context.Context, server string, q dnsme
 	if len(q.Questions) != 1 || !f.allowsTool(packet{Domain: q.Questions[0].Name.String(), Query: true}, server) {
 		return dnsmessage.Message{}, "", errOffline
 	}
-	transport := "UDP"
-	if strings.Contains(server, "#") {
-		transport = "TLS"
+	return f.dnsSession.queryEndpoint(ctx, f.id, server, q, wire, allowed)
+}
+
+func (s dnsSession) queryEndpoint(ctx context.Context, id, server string, q dnsmessage.Message, wire []byte, allowed func() bool) (dnsmessage.Message, string, error) {
+	endpoint, valid := parseResolver(server, "udp")
+	if !valid {
+		return dnsmessage.Message{}, "", errOffline
 	}
-	reply, err := f.exchange(ctx, f.id, "udp", server, wire, allowed)
+	transport := strings.ToUpper(endpoint.transport)
+	reply, err := s.exchange(ctx, id, endpoint, wire, allowed, nil)
 	if err != nil || !validReply(q, reply) {
 		return dnsmessage.Message{}, transport, errOffline
 	}
 	if transport == "UDP" && reply[2]&2 != 0 && (allowed == nil || allowed()) {
+		endpoint.transport = "tcp"
 		transport = "TCP"
-		reply, err = f.exchange(ctx, f.id, "tcp", server, wire, allowed)
+		reply, err = s.exchange(ctx, id, endpoint, wire, allowed, nil)
 		if err != nil || !validReply(q, reply) {
 			return dnsmessage.Message{}, transport, errOffline
 		}
@@ -340,7 +421,14 @@ func (f downloadRoute) recordLookup(ctx context.Context, name, kind, server stri
 	if err != nil {
 		return result, err
 	}
-	result.Code = dnsCode(msg.RCode)
+	code := msg.RCode
+	for i := range msg.Additionals {
+		if h := &msg.Additionals[i].Header; h.Type == dnsmessage.TypeOPT {
+			code = h.ExtendedRCode(code)
+			break
+		}
+	}
+	result.Code = dnsCode(code)
 	for _, rr := range msg.Answers {
 		if len(result.Records) >= 64 {
 			result.Truncated = true

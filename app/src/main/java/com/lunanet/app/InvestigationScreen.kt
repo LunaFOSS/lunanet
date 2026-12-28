@@ -385,7 +385,7 @@ private fun BookmarkPages(
                     if (row == null) LaunchedEffect(page) { previous() }
                     else HistoryDetail(row, HistorySource.EVENTS, library, profile, page.visit, ::previous,
                         related = { field, value -> pages.add(BookmarkPage.Related(groupSelector(field, value))) },
-                        inspect = { pages.add(BookmarkPage.Detail(it)) }, delete = null, onRule = { onRule(RuleDraft(it, row.copy(payload = null))) })
+                        inspect = { pages.add(BookmarkPage.Detail(it)) }, delete = null, onRule = { onRule(RuleDraft(it, row.id)) })
                 }
                 is BookmarkPage.Related -> {
                     val archive by library.state.collectAsStateWithLifecycle()

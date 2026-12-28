@@ -33,6 +33,7 @@ private fun Doc.connectionChoices() = routes().filterKeys { it !in builtInRoutes
 
 internal fun Doc.accessChoices() = builtInRoutes + connectionChoices()
 internal fun Doc.failureChoices() = mapOf("" to "Block until available") + (accessChoices() - "block")
+internal const val DEFAULT_CONNECTION_LABEL = "Use the default connection"
 internal const val TAIL_BACKUP = "tail:auto"
 internal const val TAIL_BACKUP_LABEL = "Auto-match a Tailscale network"
 internal val String.directRoute get() = this == "direct" || this == "lan"
@@ -48,6 +49,7 @@ internal fun Doc.ruleFailureChoices(route: String, current: String) = buildMap {
     if (route.directRoute && (current == TAIL_BACKUP || connections.any { it.isTail })) {
         put(TAIL_BACKUP, TAIL_BACKUP_LABEL)
     }
+    if (route != "default") put("default", DEFAULT_CONNECTION_LABEL)
     putAll(accessChoices() - "block" - route)
 }
 
@@ -73,8 +75,28 @@ internal fun TailBackupAdvice(cfg: Doc, p: Doc, backup: String) {
     }
 }
 
-internal fun Doc.ruleChoices() = mapOf("default" to "Use the default connection") + builtInRoutes +
-    ("" to "Change DNS only") + connectionChoices()
+internal fun Doc.ruleChoices() = mapOf("default" to DEFAULT_CONNECTION_LABEL) + builtInRoutes +
+    ("" to "Keep existing routing rules") + connectionChoices()
+
+internal fun Doc.defaultBackupDescription(p: Doc): String = when {
+    p.awaitingMode() -> "Set in Network → Default connection"
+    p.internet == "block" -> if (p.optBoolean("tailRoutes")) "Tailscale devices and shared networks only" else "Block"
+    p.internet == "direct" && !p.optBoolean("noDirect") -> "Regular internet · no VPN"
+    else -> defaultDescription(p, includeFailure = false)
+}
+
+internal fun Doc.backupPathLabel(path: String) =
+    if (optBoolean("defaultBackup")) joinFields("Default connection", path) else path
+
+// For warnings, include local paths when the rule explicitly targets saved devices.
+internal fun Doc.directRuleBackup(p: Doc, rule: Doc): String? {
+    val backup = rule.text("fallback")
+    if (backup != "default") return backup.takeIf { it.directRoute }
+    if (rule.text("route").directRoute) return null
+    val targets = deviceTargets(rule)
+    if (targets.isEmpty()) return p.internet.takeIf { it.directRoute }
+    return "lan".takeIf { targets.any { device -> device.devicePaths().any { it.text("route") == "lan" } } }
+}
 
 internal fun Doc.accessDescription(p: Doc): String {
     val fallback = p.text("fallback")
@@ -106,10 +128,13 @@ internal fun RuleWarning(message: String) {
 }
 
 @Composable
-internal fun RouteAdvice(cfg: Doc, p: Doc, route: String, dns: Boolean = false) {
+internal fun RouteAdvice(
+    cfg: Doc, p: Doc, route: String, dns: Boolean = false, resolver: String = "", selection: ServerSelection? = null,
+) {
     when {
         route in listOf("direct", "lan") && p.optBoolean("noDirect") ->
             RuleWarning("This profile blocks traffic outside the VPN.")
+        route == "direct" && dns && '#' in resolver -> Caption("Encrypted lookups go outside the VPN.")
         route == "direct" -> Caption(if (dns) "Your network may see the names you look up."
             else "Your network may see which sites you visit.")
         route == "lan" -> Caption("Local traffic goes outside the VPN.")
@@ -117,7 +142,7 @@ internal fun RouteAdvice(cfg: Doc, p: Doc, route: String, dns: Boolean = false) 
             val enabled = p.activeIds.toSet()
             val count = cfg.connections.count { it.id in enabled && it.matchesConnection(route) }
             if (count == 0) RuleWarning("Select a server in this group under Network.")
-            else Caption(if (count == 1) "Automatic · 1 server selected" else "Automatic · $count servers · ${p.serverSelection.summary}")
+            else Caption(if (count == 1) "Automatic · 1 server selected" else "Automatic · $count servers · ${(selection ?: p.selectionFor(route)).summary}")
         }
         else -> {
             val c = cfg.connection(route) ?: return
@@ -164,19 +189,4 @@ internal fun Doc.connectChosen(requested: Map<String, Int>, targets: List<String
         if (id != internet) result = result.withIdleMinutes(id, minutes)
     }
     return result
-}
-
-@Composable
-internal fun ResolverFields(value: String, edit: (String) -> Unit) {
-    val encrypted = '#' in value
-    val ip = value.substringBefore('#')
-    val host = value.substringAfter('#', "")
-    Field("DNS server IP address", ip) { edit(it.trim() + if (encrypted) "#$host" else "") }
-    Toggle("Encrypt lookups with DNS over TLS", if (encrypted) "Requires port 853." else "", encrypted) {
-        edit(if (it) "$ip#" else ip)
-    }
-    if (encrypted) {
-        Field("Server hostname", host) { edit("$ip#${it.trim()}") }
-        Caption("Use the name on the server’s certificate.")
-    } else if (ip.isEmpty()) Caption("Leave blank for the connection’s own DNS.")
 }

@@ -108,6 +108,7 @@ internal fun RulesPage(
     var folderAction by remember { mutableStateOf<FolderAction?>(null) }
     var rename by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf("") }
+    var removingRule by rememberMenuState<Doc?>(null, profile.id)
     val groups = remember(profile) { profile.ruleFolderNames() }
     val live = app.liveProfile(cfg, profile)
     val controls = app.automationControls(profile)
@@ -176,6 +177,8 @@ internal fun RulesPage(
                     val actions: @Composable () -> Unit = {
                         Switch(rule.optBoolean("enabled"), toggle, enabled = control == null)
                         RuleMenu(rule.name.ifBlank { "rule ${index + 1}" }, edit = { edit(rules[index]) },
+                            duplicate = { edit(rules[index].duplicateRule()) },
+                            delete = { removingRule = rules[index] },
                             move = { folderAction = FolderAction.MoveOne(rules[index]) },
                             priority = if (rules.size > 1) ({ setting = index }) else null)
                     }
@@ -242,6 +245,9 @@ internal fun RulesPage(
             }) { it.removeRuleFolder(name) }
         }
     }
+    removingRule?.let { rule ->
+        RemoveRuleDialog(app, cfg, profile, rule, dismiss = { removingRule = null })
+    }
     setting?.let { from ->
         SetPriority(app, cfg, profile, rules, from, { setting = null })
     }
@@ -249,7 +255,9 @@ internal fun RulesPage(
 }
 
 @Composable
-private fun RuleMenu(label: String, edit: () -> Unit, move: () -> Unit, priority: (() -> Unit)?) {
+private fun RuleMenu(
+    label: String, edit: () -> Unit, duplicate: () -> Unit, move: () -> Unit, priority: (() -> Unit)?, delete: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         CompactAction("Options for $label", Icons.Outlined.MoreVert) { open = true }
@@ -257,12 +265,16 @@ private fun RuleMenu(label: String, edit: () -> Unit, move: () -> Unit, priority
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem(text = { Text("Edit rule") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                 onClick = { open = false; edit() })
+            DropdownMenuItem(text = { Text("Duplicate rule") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                onClick = { open = false; duplicate() })
             DropdownMenuItem(text = { Text("Move to folder") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
                 onClick = { open = false; move() })
             if (priority != null) DropdownMenuItem(text = { Text("Set priority") },
                 leadingIcon = { Icon(Icons.Outlined.SwapVert, null) },
                 onClick = { open = false; priority() })
+            DropdownMenuItem(text = { Text("Delete rule") }, leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
+                onClick = { open = false; delete() })
         }
     }
 }
@@ -327,6 +339,8 @@ internal fun RuleLine(
         val backup = rule.text("fallback")
         if (backup.isNotBlank()) {
             val route = when {
+                backup == "default" -> if (cfg.deviceTargets(rule).isNotEmpty()) DEVICE_ROUTES
+                    else joinFields("Default connection", cfg.defaultBackupDescription(profile))
                 backup == TAIL_BACKUP -> TAIL_BACKUP_LABEL
                 backup.directRoute && profile.optBoolean("noDirect") -> "Blocked by profile"
                 cfg.connection(backup)?.isTail == true -> "Tailscale · ${cfg.routeName(backup)}"
@@ -339,6 +353,8 @@ internal fun RuleLine(
                 rule.ruleConditions(profile, cfg).takeIf(String::isNotBlank)?.let(::add)
             rule.dnsSummary(cfg).takeIf(String::isNotBlank)?.let(::add)
         }
+        rule.bandwidthSummary(cfg).takeIf(String::isNotBlank)?.let(::add)
+        rule.selectionOverride?.let { add("Server selection · ${it.summary}") }
         rule.ruleStopSummary().takeIf(String::isNotBlank)?.let { add(it) }
         if (rule.optLong("expires") in 1..System.currentTimeMillis()) add("Expired")
     }.joinToString(" · ")

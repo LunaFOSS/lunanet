@@ -14,16 +14,6 @@ import org.json.JSONArray
 
 internal enum class Phase { OFF, STARTING, ON, STOPPING, ERROR }
 
-// Observation windows only select local history. A shallow profile edit preserves
-// the exact nested objects used by the router, including rules and permissions.
-internal fun Doc.sameNetworkPolicy(other: Doc?): Boolean {
-    if (this === other) return true
-    if (other == null) return false
-    val fields = keys().asSequence().filter { it != "learning" }.toSet()
-    return fields.size == other.length() - (if (other.has("learning")) 1 else 0) &&
-        fields.all { other.has(it) && opt(it) == other.opt(it) }
-}
-
 // Record the cause with the blocking policy. By the time History drains the
 // event, the service can already be forwarding through a different profile.
 internal enum class ServiceProtection(val reason: String) {
@@ -87,7 +77,7 @@ internal class NetService : VpnService() {
         app.systemPolicyKnown.value = false
         app.updateRecovery.started()
         loop = app.control.launch {
-            app.login?.cancelAndJoin()
+            app.signIn.cancelAndJoin()
             val monitor = launch(Dispatchers.IO) { app.firewall.monitor() }
             try { Session(coroutineContext.job).run() } finally { monitor.cancelAndJoin() }
         }
@@ -165,16 +155,18 @@ internal class NetService : VpnService() {
             val routing = env.routingEnvironment()
             val fingerprint = if (routing === env) observation else routing.toString()
             val connections = cfg.optJSONArray("connections")
-            val protections = cfg.optJSONArray("protections")
             val effective = profile.withProtections(cfg)
-            if (lastEnv != fingerprint || !effective.sameNetworkPolicy(installed) || installedLinks !== connections ||
-                protections !== app.appliedProtections.value) {
-                val revision = ruleRevisions.next(effective)
-                val payload = cfg.payload(profile, routing).put("dir", app.identities.directory.absolutePath)
-                    .put("ruleRevision", revision)
+            if (lastEnv != fingerprint || !effective.sameNetworkPolicy(installed) || installedLinks !== connections) {
+                val active = profile.activeIds.toSet()
+                val paths = Doc()
+                for (c in cfg.connections) if (c.isChain && c.id in active) paths.put(c.id, c.get("hops"))
+                val tracked = effective.change("chainPaths" to paths)
+                val revision = ruleRevisions.next(tracked)
+                val payload = cfg.payload(effective, routing).put("dir", app.identities.directory.absolutePath)
+                    .put("ruleRevision", revision).put("usage", app.traffic.seed(profile, installed?.id))
                 running.ensureActive()
                 app.configureEngine(payload, preview = doc("limitKiB" to size))
-                ruleRevisions.applied(cfg, effective, revision)
+                ruleRevisions.applied(cfg, tracked, revision)
                 app.firewall.wake()
                 lastEnv = fingerprint
                 installedLinks = connections
@@ -186,10 +178,8 @@ internal class NetService : VpnService() {
             running.ensureActive()
             // The new policy is already forwarding. Publish it before History
             // queues its first alerts or waits on a long batch of writes.
-            app.appliedProtections.value = protections
-            app.appliedTrustedNetworks.value = cfg.optJSONArray(TRUSTED)
             app.automation.publish(decision)
-            app.appliedProfile.value = decision.base
+            app.publishPolicy(cfg, decision.base)
             val result = poll()
             if (installed == null) return // The poll belongs to the lost interface.
 
@@ -204,7 +194,7 @@ internal class NetService : VpnService() {
         }
 
         private suspend fun protectAfterFailure(error: Exception) {
-            reportFault(if (error is InvalidSettings) error.message.orEmpty() else "Service unavailable")
+            reportFault(if (error is InvalidSettings) policyError(error.message.orEmpty()) else "Service unavailable")
             try {
                 if (established) {
                     if (installed != null || protection != ServiceProtection.ERROR) {
@@ -235,10 +225,7 @@ internal class NetService : VpnService() {
         private fun reportFault(message: String) {
             app.serviceFault.value = message
             app.links.value = emptyList()
-            app.appliedProfile.value = null
-            app.automation.result.value = null
-            app.appliedProtections.value = null
-            app.appliedTrustedNetworks.value = null
+            app.clearPolicy()
             publish(Phase.ERROR)
         }
 
@@ -300,7 +287,7 @@ internal class NetService : VpnService() {
             try {
                 if (result.optBoolean("interrupted")) replaceLostInterface()
             } finally {
-                writingHistory { app.history.drain(result) }
+                try { app.traffic.accept(result) } finally { writingHistory { app.history.drain(result) } }
             }
             running.ensureActive()
             return result
@@ -309,7 +296,7 @@ internal class NetService : VpnService() {
 
     private fun connectionStatus(cfg: Doc, profile: Doc, env: Doc, links: List<Doc>): String {
         if (env.text("network") == "offline") return "Offline"
-        when (profile.linkHealth(links)) {
+        when (profile.linkHealth(cfg.currentLinks(links))) {
             LinkHealth.ATTENTION -> return "A connection needs attention"
             LinkHealth.CONNECTING -> return "Connecting…"
             LinkHealth.NORMAL -> Unit
@@ -354,13 +341,11 @@ internal class NetService : VpnService() {
                 // Never let stop consume a page from that poll or end its session early.
                 running.join()
                 val last = app.stopEngine()
-                app.history.drain(last)
+                try { app.traffic.accept(last, stopping = true) } finally { app.history.drain(last) }
             } finally {
                 app.links.value = emptyList()
-                app.appliedProfile.value = null
+                app.clearPolicy()
                 app.automation.reset()
-                app.appliedProtections.value = null
-                app.appliedTrustedNetworks.value = null
                 app.systemPolicyKnown.value = false
                 app.history.endSession()
                 cleared.join()

@@ -86,7 +86,7 @@ internal fun Doc.recordedDevice(event: HistoryEntry? = null): RecordedDevice? {
     val attempted = optBoolean("devicePathAttempted", optInt("attempts") > 0)
     // A local DNS answer describes the alias. It doesn't use the first path.
     // A rule can also reject a virtual destination before picking a path.
-    val selected = event == null || !event.dns && event.status != "blocked" && (event.status != "failed" || attempted)
+    val selected = event == null || !event.dns && (event.status != "blocked" || event.stoppedByBudget) && (event.status != "failed" || attempted)
     val routeId = if (selected) text("deviceRoute") else ""
     val routeName = text("deviceRouteName")
     val route = when {
@@ -109,7 +109,7 @@ internal enum class DeviceObservation(val title: String) {
 // UDP socket creation and a DNS answer from Luna give no evidence that
 // the device responded. A failed attempt alone can't prove it was offline.
 internal val HistoryEntry.deviceObservation: DeviceObservation? get() = when {
-    device == null || dns || status == "blocked" -> null
+    device == null || dns || status == "blocked" && !stoppedByBudget -> null
     down > 0 -> DeviceObservation.REPLY
     protocol == "tcp" && device.openMs >= 0 -> DeviceObservation.TCP
     status == "failed" && device.attempted -> DeviceObservation.FAILURE

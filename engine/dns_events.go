@@ -1,7 +1,7 @@
 package main
 
 import (
-	"strings"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -9,9 +9,19 @@ import (
 // Keep the app-facing wire code separate from the outcome of the lookup.
 // A timeout and a resolver's own SERVFAIL can give the app the same reply.
 type dnsReply struct {
+	interrupted bool
+	profileID   string
+	elapsed     *int64
+	retryTCP    bool
 	dnsRecords
+	proof                 *dnsEvidence
+	checks                []dnsFinding
 	result, code, failure string
 	server                string
+}
+
+func bandwidthTimeout() dnsReply {
+	return dnsReply{interrupted: true, result: "TIMEOUT", failure: "The DNS lookup timed out waiting for bandwidth."}
 }
 
 type resolverMiss struct {
@@ -20,6 +30,7 @@ type resolverMiss struct {
 	Server  string `json:"server"`
 	Result  string `json:"result"`
 	Elapsed int64  `json:"ms"`
+	Backup  bool   `json:"backup"`
 }
 
 // A lookup may span more than one activity poll or resolver attempt. Only
@@ -44,16 +55,17 @@ func (e *event) beginLookup(kind string, attempt int, target resolver, previous 
 			e.details["directResolverMiss"] = true
 		}
 	}
-	if target.fallback {
+	if attempt > 1 || target.backupRoute {
 		e.details["dnsBackupRoute"] = target.backupRoute
 	}
 	e.routed(target.c, target.backupRoute && e.details["backupUsed"] != true)
-	e.noteResolver(target.server)
+	e.limiter.apply(e.d.ratesFor(target.c))
+	e.noteResolver(target)
 }
 
 // Classify the same decoded response used by the address cache. The capture
 // limit can be much smaller than the message, so do this before trimming it.
-func (reply *dnsReply) inspect(e *event, wire []byte, question dnsmessage.Question, cache *associations) {
+func (reply *dnsReply) inspect(e *event, wire []byte, question dnsmessage.Question, cache *associations, upstream *profile) bool {
 	var msg dnsmessage.Message
 	if msg.Unpack(wire) != nil {
 		reply.result = "UNKNOWN"
@@ -63,7 +75,16 @@ func (reply *dnsReply) inspect(e *event, wire []byte, question dnsmessage.Questi
 				reply.result = "TRUNCATED"
 			}
 		}
-		return
+		if upstream == nil {
+			return false
+		}
+		if reply.result == "TRUNCATED" {
+			// Preserve the TCP retry signal without exposing unchecked
+			// partial records under a blocking policy.
+			reply.retryTCP = upstream.RebindPolicy == "block" || !e.d.Bypass && upstream.CNAMEPolicy == "block"
+			return false
+		}
+		return reply.check(e, upstream, dnsChain{invalid: true})
 	}
 	code := msg.RCode
 	for i := range msg.Additionals {
@@ -74,6 +95,7 @@ func (reply *dnsReply) inspect(e *event, wire []byte, question dnsmessage.Questi
 		}
 	}
 	reply.code = dnsCode(code)
+	chain := answerChain(&msg, question)
 	switch {
 	case msg.Truncated:
 		reply.result = "TRUNCATED"
@@ -82,45 +104,41 @@ func (reply *dnsReply) inspect(e *event, wire []byte, question dnsmessage.Questi
 	case code != dnsmessage.RCodeSuccess:
 		reply.result = reply.code
 	default:
-		reply.result = successfulDNSResult(&msg, question)
+		reply.result = successfulDNSResult(&msg, chain.answered)
 	}
-	reply.dnsRecords = cache.save(e, &msg, question)
+	if upstream != nil && reply.check(e, upstream, chain) {
+		return true
+	}
+	if !msg.Truncated && code == dnsmessage.RCodeSuccess && msg.OpCode == 0 && !chain.invalid {
+		reply.dnsRecords = cache.saveChain(e, chain)
+	}
+	return false
+}
+
+func (reply *dnsReply) check(e *event, pr *profile, chain dnsChain) bool {
+	proof := chain.evidence(time.Now())
+	// Replay only the evidence we retained, never the result of a new lookup.
+	proof.Incomplete = len(chain.aliases) > dnsAliasLimit
+	reply.proof = &proof
+	d := e.d
+	pr.checkAnswer(e.p, &d, chain.aliases, proof)
+	reply.checks = d.dnsChecks
+	reply.aliases = chain.aliases[:min(len(chain.aliases), dnsAliasLimit)]
+	if !d.refusedAnswer() {
+		return false
+	}
+	reply.code, reply.result = "REFUSED", "REFUSED"
+	return true
 }
 
 // RFC 2308 §2.2. The cache contains only addresses and PTR names, so it
 // cannot tell a valid TXT, HTTPS or other answer from an empty response.
-func successfulDNSResult(msg *dnsmessage.Message, q dnsmessage.Question) string {
+func successfulDNSResult(msg *dnsmessage.Message, answered bool) string {
 	if msg.OpCode != 0 {
 		return "OTHER_RESPONSE"
 	}
-	// RRsets can arrive out of order. Index aliases and terminal records
-	// by owner, then follow only this question's chain, bounded on cycles.
-	owners := map[string]string{}
-	for i := range msg.Answers {
-		rr := &msg.Answers[i]
-		h := &rr.Header
-		if h.Class != q.Class && q.Class != dnsmessage.ClassANY {
-			continue
-		}
-		if h.Type == q.Type || q.Type == dnsmessage.TypeALL {
-			if h.Name == q.Name {
-				return "NOERROR"
-			}
-			owners[strings.ToLower(h.Name.String())] = ""
-		} else if alias, ok := rr.Body.(*dnsmessage.CNAMEResource); ok {
-			owners[strings.ToLower(h.Name.String())] = strings.ToLower(alias.CNAME.String())
-		}
-	}
-	name := strings.ToLower(q.Name.String())
-	for range len(owners) {
-		next, ok := owners[name]
-		if !ok {
-			break
-		}
-		if next == "" {
-			return "NOERROR"
-		}
-		name = next
+	if answered {
+		return "NOERROR"
 	}
 	ns := false
 	for i := range msg.Authorities {
@@ -147,11 +165,42 @@ func (e *event) endDNS(status, kind string, reply dnsReply, response []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.lookups, e)
+	if reply.interrupted {
+		e.details["dnsInterrupted"] = true
+	}
+	if reply.elapsed != nil {
+		e.details["dnsElapsedMs"] = *reply.elapsed
+	}
 	e.received, e.down, e.failure = received, int64(len(response)), reply.failure
+	if reply.proof != nil {
+		e.details["dnsEvidence"] = reply.proof
+	}
+	if len(reply.checks) != 0 {
+		e.d.dnsChecks = reply.checks
+	}
+	if len(e.d.dnsChecks) != 0 {
+		e.details["dnsChecks"] = e.d.dnsChecks
+		e.details["dnsProfile"] = reply.profileID
+		if e.d.dnsChecks[0].Kind == "query" && e.d.dnsChecks[0].Action == "block" {
+			e.reason = "Filter"
+		}
+		if e.d.refusedAnswer() {
+			e.reason = "DNS answer protection"
+			for _, check := range e.d.dnsChecks {
+				if check.Kind == "alias" && check.Action == "block" {
+					e.d.List = check.List
+					break
+				}
+			}
+		}
+	}
 	if reply.server != "" {
 		e.reason += " · DNS " + reply.server
 	}
 	e.noteReply(status, response)
+	if reply.retryTCP {
+		e.details["dnsLocalReply"] = true
+	}
 	if len(reply.aliases) != 0 {
 		e.details["dnsAliases"] = reply.aliases
 	}

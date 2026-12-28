@@ -10,6 +10,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class RuleEditorTest {
+    @Test fun speedInputsKeepExactBytesAndRejectFractionalBytesAndOverflow() {
+        assertEquals(187_500L, speedBytes("1.5", "Mbps"))
+        assertEquals(1_500_000L, speedBytes("1,5", "MB/s"))
+        assertEquals(1L, speedBytes("0.000008", "Mbps"))
+        assertEquals(MAX_BANDWIDTH_RATE, speedBytes("8000000", "Mbps"))
+        assertNull(speedBytes("0.000001", "Mbps"))
+        assertNull(speedBytes("8000000.000008", "Mbps"))
+        assertNull(speedBytes("9999999999999999999", "MB/s"))
+        assertNull(speedBytes("1e6", "B/s"))
+        assertNull(speedBytes("0", "B/s"))
+    }
+
     @Test fun automaticIconsFollowTheFirstAppAndManualIconsAreIndependentOfRuleScope() {
         val apps = doc("id" to newId(), "name" to "Readers", "apps" to "example.three, example.four")
         val profile = initial().profiles.single().saveSharedGroup(SharedGroup.APPS, null, apps)
@@ -59,6 +71,18 @@ class RuleEditorTest {
         assertEquals("block", updated.internet)
     }
 
+    @Test fun changingRoutesKeepsOnlyCompatibleBackupsAndClearsBypassWithoutAnAction() {
+        val local = newRule().change("route" to "lan", "fallback" to TAIL_BACKUP, "bypass" to true)
+        assertEquals(TAIL_BACKUP, local.withRuleRoute("direct").text("fallback"))
+        assertEquals("", local.withRuleRoute("vpn").text("fallback"))
+        val named = local.change("fallback" to "home")
+        assertEquals("home", named.withRuleRoute("vpn").text("fallback"))
+        for (route in listOf("home", "default", "block", "")) {
+            assertEquals("", named.withRuleRoute(route).text("fallback"))
+        }
+        assertFalse(named.withRuleRoute("").optBoolean("bypass"))
+    }
+
     @Test fun switchingBetweenCustomAndLocalDnsClearsTheIncompatibleFields() {
         val remote = newRule().change("route" to "", "domains" to "=nas.home", "dns" to "route",
             "resolver" to "192.168.1.1", "dnsNoFallback" to true)
@@ -89,7 +113,7 @@ class RuleEditorTest {
             exampleServer().change("id" to "vpn$index", "name" to "Server $index", "group" to "Europe")
         }))
         assertEquals(listOf("default", "direct", "lan", "block", ""), cfg.ruleChoices().keys.take(5))
-        assertEquals("Change DNS only", cfg.ruleChoices()[""])
+        assertEquals("Keep existing routing rules", cfg.ruleChoices()[""])
         assertEquals("Regular internet · no VPN", cfg.ruleChoices()["direct"])
         assertEquals(listOf("route", "direct", "lan", "block"), cfg.lookupChoices().keys.take(4))
         assertEquals(listOf("", "direct", "lan"), cfg.failureChoices().keys.take(3))

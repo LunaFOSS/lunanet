@@ -17,9 +17,7 @@ internal fun ProtectionAudit(
     app: NetApplication, cfg: Doc, p: Doc, policy: AndroidVpnProtection? = null, close: () -> Unit,
 ) {
     val phase by app.phase.collectAsStateWithLifecycle()
-    val applied by app.appliedProfile.collectAsStateWithLifecycle()
-    val protections by app.appliedProtections.collectAsStateWithLifecycle()
-    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
+    val applied by app.appliedPolicy.collectAsStateWithLifecycle()
     val android = policy ?: androidVpnProtection(app, phase)
     val live = app.liveProfile(cfg, p)
     var result by remember(cfg, live) { mutableStateOf<ProtectionAuditResult?>(null) }
@@ -36,8 +34,7 @@ internal fun ProtectionAudit(
         Phase.STARTING -> "Starting…"
         Phase.STOPPING -> "Stopping…"
         Phase.ERROR -> "Connection error"
-        Phase.ON -> if (applied === p && protections === cfg.optJSONArray("protections") &&
-            trusted === cfg.optJSONArray(TRUSTED))
+        Phase.ON -> if (applied?.matches(cfg, p) == true)
             "Active profile" else "Applying changes…"
     }
     Sheet("Protection audit", close, titleAction = { AuditHelp() }) {
@@ -46,7 +43,7 @@ internal fun ProtectionAudit(
             AutomationSummary(app, cfg, p)
             AuditRoutes(app, cfg, p, phase, android, result)
         }, second = {
-            AuditRules(app, cfg, p, result)
+            AuditRules(app, cfg, p, live, result)
             AuditReports(app, p)
         })
     }
@@ -115,13 +112,14 @@ private fun AuditRoutes(
     Panel {
         NetworkRow("DNS lookups", cfg.auditDns(live)) { setting = NetworkSetting.DNS }
         NetworkRow("If DNS fails", cfg.auditDnsBackup(live)) { setting = NetworkSetting.DNS }
+        DnsProtectionLine(app, p)
     }
     if (defaults) AccessSettings(app, cfg, p) { defaults = false }
     setting?.let { NetworkSettingSheet(it, app, cfg, p) { setting = null } }
 }
 
 @Composable
-private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: ProtectionAuditResult?) {
+private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, live: Doc, result: ProtectionAuditResult?) {
     var group by rememberMenuState<AuditGroup?>(null, p.id)
     var review by rememberMenuState(false, p.id)
     var edit by rememberMenuState<Doc?>(null, p.id)
@@ -147,7 +145,6 @@ private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: Protection
             }
         }
         if (result.subscriptions.isNotEmpty()) {
-            val live = app.liveProfile(cfg, p)
             Section("Automatic list updates")
             Panel {
                 for (list in result.subscriptions) {
@@ -172,9 +169,9 @@ private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: Protection
                 else -> SheetList {
                     items(choices, key = { it.rule.id }) { item ->
                         Panel {
-                            val note = item.auditNote(cfg, p)
+                            val note = item.auditNote(cfg, live)
                             if (note.isNotEmpty()) Caption(note)
-                            RuleLine(cfg, p, item.rule, item.index + 1, { edit = p.rows("rules").find { it.id == item.rule.id } })
+                            RuleLine(cfg, live, item.rule, item.index + 1, { edit = p.rows("rules").find { it.id == item.rule.id } })
                         }
                         Spacer(Modifier.height(10.dp))
                     }
@@ -191,7 +188,7 @@ private fun AuditRules(app: NetApplication, cfg: Doc, p: Doc, result: Protection
 
 private fun AuditedRule.auditNote(cfg: Doc, p: Doc) = buildList {
     addAll(direct)
-    if (backup.isNotEmpty() && !backup.directRoute) {
+    if (backup.isNotEmpty() && backup != "default" && !backup.directRoute) {
         if (p.optBoolean("noDirect") && rule.text("route").directRoute) add("Backup skipped")
         else {
             val name = if (backup == TAIL_BACKUP) "Matching Tailscale network" else cfg.routeName(backup)
@@ -200,12 +197,13 @@ private fun AuditedRule.auditNote(cfg: Doc, p: Doc) = buildList {
     }
     if (direct.isNotEmpty() && p.optBoolean("noDirect")) add("This profile blocks traffic outside the VPN")
     for (finding in findings) when (finding.check) {
-        RuleCheck.SKIPPED, RuleCheck.DUPLICATE, RuleCheck.ROUTES, RuleCheck.DNS -> {
+        RuleCheck.SKIPPED, RuleCheck.DUPLICATE, RuleCheck.ROUTES, RuleCheck.DNS, RuleCheck.PRIORITY -> {
             val earlier = finding.earlier ?: continue
             val action = when (finding.check) {
                 RuleCheck.SKIPPED -> "Skipped by"
                 RuleCheck.DUPLICATE -> "Same as"
                 RuleCheck.ROUTES -> "Route conflicts with"
+                RuleCheck.PRIORITY -> "Traffic priority conflicts with"
                 else -> "DNS conflicts with"
             }
             add("$action rule ${earlier + 1}")

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,7 +36,7 @@ func countWireFailure(w wirePath, addr string, err error) bool {
 		return false
 	}
 	target, parseErr := netip.ParseAddrPort(addr)
-	return parseErr == nil && wireAllows(w, target.Addr())
+	return parseErr == nil && w.Allows(target.Addr())
 }
 
 const qualityInterval = 10 * time.Second
@@ -44,6 +45,46 @@ type qualityWindow struct {
 	mu            sync.Mutex
 	start, latest time.Time
 	buckets       [30]qualityBucket
+	opened        atomic.Int64
+	down, up      int64
+	recent        [5]struct{ second, bytes int64 }
+}
+
+type wireLoad struct {
+	Busy     int
+	Opened   int64
+	Down, Up int64
+	Bps      int64
+}
+
+func (l *link) loadAt(now time.Time) (busy int, bps int64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	load := l.loadLocked(now)
+	return load.Busy, load.Bps
+}
+
+// Caller holds l.mu. Include idle seconds and every byte in the load,
+// even when a transfer is too small to measure the link's capacity.
+func (l *link) loadLocked(now time.Time) wireLoad {
+	w := &l.quality
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	load := wireLoad{Opened: w.opened.Load(), Down: w.down, Up: w.up}
+	if l.life != nil {
+		load.Busy = l.life.users
+	}
+	if !w.start.IsZero() {
+		second := int64(max(now.Sub(w.start), w.latest.Sub(w.start)) / time.Second)
+		var bytes int64
+		for _, b := range w.recent {
+			if second-b.second < int64(len(w.recent)) {
+				bytes += b.bytes
+			}
+		}
+		load.Bps = bytes / int64(len(w.recent))
+	}
+	return load
 }
 
 type qualityBucket struct {
@@ -107,16 +148,24 @@ func (w *qualityWindow) record(now, started time.Time, success bool) {
 }
 
 func (w *qualityWindow) transfer(n int, upload bool) {
-	if w == nil || n <= 0 {
+	if n <= 0 {
 		return
 	}
 	w.mu.Lock()
 	b := w.bucket(time.Now())
-	traffic := &b.down
-	if upload {
-		traffic = &b.up
+	second := int64(w.latest.Sub(w.start) / time.Second)
+	slot := &w.recent[second%int64(len(w.recent))]
+	if slot.second != second {
+		slot.second, slot.bytes = second, 0
 	}
-	traffic.add(int64(w.latest.Sub(w.start)/time.Second), n)
+	slot.bytes += int64(n)
+	if upload {
+		w.up += int64(n)
+		b.up.add(second, n)
+	} else {
+		w.down += int64(n)
+		b.down.add(second, n)
+	}
 	w.mu.Unlock()
 }
 

@@ -2,7 +2,9 @@ package main
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +23,7 @@ type association struct {
 	replyMs     int64
 	ttl         uint32
 	shared      bool
+	sequence    uint64
 }
 
 type cacheKey struct {
@@ -29,8 +32,17 @@ type cacheKey struct {
 }
 
 type associations struct {
-	mu    sync.Mutex
-	table map[cacheKey]association
+	mu       sync.Mutex
+	table    map[cacheKey]association
+	isolate  bool
+	sequence uint64
+}
+
+func (a *associations) configure(isolate bool) {
+	a.mu.Lock()
+	a.isolate = isolate
+	a.table = nil
+	a.mu.Unlock()
 }
 
 func (a *associations) clear() {
@@ -43,7 +55,10 @@ func (a *associations) lookup(p packet) association {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, app := range []string{p.App, ""} {
-		if v := a.table[cacheKey{p.IP, app}]; time.Now().Before(v.expires) {
+		if app == "" && a.isolate {
+			break
+		}
+		if v := a.table[cacheKey{p.IP.Unmap(), app}]; time.Now().Before(v.expires) {
 			return v
 		}
 	}
@@ -55,8 +70,40 @@ type dnsRecords struct {
 }
 
 func (a *associations) save(e *event, msg *dnsmessage.Message, q dnsmessage.Question) dnsRecords {
-	if msg.Truncated || !msg.Response || msg.RCode != 0 || len(msg.Questions) != 1 || msg.Questions[0] != q {
+	if msg.Truncated || !msg.Response || msg.OpCode != 0 || msg.RCode != 0 || len(msg.Questions) != 1 {
 		return dnsRecords{}
+	}
+	got := msg.Questions[0]
+	if got.Class != q.Class || got.Type != q.Type || !strings.EqualFold(got.Name.String(), q.Name.String()) {
+		return dnsRecords{}
+	}
+	for _, rr := range msg.Additionals {
+		if h := rr.Header; h.Type == dnsmessage.TypeOPT && h.ExtendedRCode(msg.RCode) != 0 {
+			return dnsRecords{}
+		}
+	}
+	return a.saveChain(e, answerChain(msg, q))
+}
+
+func (a *associations) saveChain(e *event, chain dnsChain) dnsRecords {
+	if chain.invalid {
+		return dnsRecords{}
+	}
+	out := dnsRecords{
+		aliases: slices.Clone(chain.aliases[:min(dnsAliasLimit, len(chain.aliases))]),
+		answers: chain.ptr,
+	}
+	if len(chain.addresses) == 0 {
+		return out
+	}
+	for _, ip := range chain.addresses {
+		if len(out.answers) == 16 {
+			break
+		}
+		address := ip.String()
+		ttl := strconv.FormatUint(uint64(chain.ttls[ip.Unmap()]), 10)
+		out.answers = append(out.answers, address)
+		out.records = append(out.records, address+" · TTL "+ttl+" s")
 	}
 	p := e.p
 	app := p.attributedApp()
@@ -65,45 +112,18 @@ func (a *associations) save(e *event, msg *dnsmessage.Message, q dnsmessage.Ques
 	if a.table == nil || len(a.table) >= 8192 {
 		a.table = map[cacheKey]association{}
 	}
-	name := q.Name
-	var answers, aliases, records []string
 	now := time.Now()
-	for _, ans := range msg.Answers {
-		if ans.Header.Name != name {
-			continue
-		}
-		var ip netip.Addr
-		switch body := ans.Body.(type) {
-		case *dnsmessage.CNAMEResource:
-			name = body.CNAME
-			if len(aliases) < 8 {
-				aliases = append(aliases, hostname(name.String()))
-			}
-			continue
-		case *dnsmessage.AResource:
-			ip = netip.AddrFrom4(body.A)
-		case *dnsmessage.AAAAResource:
-			ip = netip.AddrFrom16(body.AAAA)
-		case *dnsmessage.PTRResource:
-			// Display the answer without turning a reverse lookup into
-			// evidence that an app connected to this hostname.
-			if len(answers) < 16 {
-				answers = append(answers, hostname(body.PTR.String()))
-			}
-			continue
-		default:
-			continue
-		}
-		if len(answers) < 16 {
-			address := ip.String()
-			answers = append(answers, address)
-			records = append(records, address+" · TTL "+strconv.FormatUint(uint64(ans.Header.TTL), 10)+" s")
-		}
+	for ip, ttl := range chain.ttls {
 		k := cacheKey{ip, app}
+		// Keep the address's advertised TTL for Activity. Routing evidence
+		// expires as soon as any link from the original name expires.
+		lifetime := time.Duration(min(ttl, chain.aliasTTL, 300)) * time.Second
+		a.sequence++
 		v := association{
-			ticket: e.ticket,
-			domain: p.Domain, expires: now.Add(time.Duration(min(ans.Header.TTL, 300)) * time.Second),
-			id: e.id, replyMs: now.UnixMilli(), ttl: ans.Header.TTL, shared: app == "",
+			sequence: a.sequence,
+			ticket:   e.ticket,
+			domain:   p.Domain, expires: now.Add(lifetime),
+			id: e.id, replyMs: now.UnixMilli(), ttl: ttl, shared: app == "",
 		}
 		if old := a.table[k]; old.domain != v.domain && now.Before(old.expires) {
 			v.hint, v.hintExpires = v.domain, v.expires
@@ -114,5 +134,5 @@ func (a *associations) save(e *event, msg *dnsmessage.Message, q dnsmessage.Ques
 		}
 		a.table[k] = v
 	}
-	return dnsRecords{answers, aliases, records}
+	return out
 }

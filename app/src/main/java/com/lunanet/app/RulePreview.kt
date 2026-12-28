@@ -14,17 +14,19 @@ private const val PREVIEW_DETAIL_CHARS = 256 * 1024
 
 // A folder or provider can still have the same route ID after every
 // enabled server in it has changed. Index the two selections once per plan.
-private fun Doc.eligibleServers(profile: Doc): Map<String, List<Doc>> {
+private fun Doc.eligibleServers(profile: Doc): Map<String, List<List<Doc>>> {
     val enabled = profile.activeIds.toSet()
-    val routes = mutableMapOf<String, MutableList<Doc>>()
-    fun add(route: String, server: Doc) { routes.getOrPut(route) { mutableListOf() }.add(server) }
+    val servers = connections.associateBy { it.id }
+    val routes = mutableMapOf<String, MutableList<List<Doc>>>()
     for (c in connections) {
         if (c.id !in enabled) continue
-        add(c.id, c)
-        if (c.isTail) add(TAIL_BACKUP, c)
+        val path = listOf(c) + c.values("hops").mapNotNull { servers[it] }
+        fun add(route: String) { routes.getOrPut(route) { mutableListOf() }.add(path) }
+        add(c.id)
+        if (c.isTail) add(TAIL_BACKUP)
         if (c.isVpn) for (key in listOf("group", "provider")) {
             val value = c.text(key)
-            if (value.isNotBlank()) add("$key:$value", c)
+            if (value.isNotBlank()) add("$key:$value")
         }
     }
     return routes
@@ -57,7 +59,9 @@ internal class RulePreviewPlan(
             val before = cfg.eligibleServers(profile)
             val after = proposed.eligibleServers(draft)
             (before.keys + after.keys).filterTo(mutableSetOf()) { route ->
-                !before[route].orEmpty().sameServers(after[route].orEmpty())
+                val a = before[route].orEmpty()
+                val b = after[route].orEmpty()
+                a.size != b.size || a.indices.any { !a[it].sameServers(b[it]) }
             }
         }
     }

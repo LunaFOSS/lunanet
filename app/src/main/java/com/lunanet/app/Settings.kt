@@ -187,9 +187,7 @@ internal fun androidVpnProtection(app: NetApplication, phase: Phase): AndroidVpn
 @Composable
 private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
     val phase by app.phase.collectAsStateWithLifecycle()
-    val applied by app.appliedProfile.collectAsStateWithLifecycle()
-    val protections by app.appliedProtections.collectAsStateWithLifecycle()
-    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
+    val applied by app.appliedPolicy.collectAsStateWithLifecycle()
     val policy = androidVpnProtection(app, phase)
     val (verified, alwaysOn, lockdown) = policy
     var audit by rememberMenuState(false, p.id)
@@ -225,10 +223,8 @@ private fun ProtectionSettings(app: NetApplication, cfg: Doc, p: Doc) {
         Phase.ERROR -> "Connection error. Retrying…"
         Phase.ON -> "Applying changes…"
     }
-    val profile = applied?.takeIf {
-        phase == Phase.ON && it in cfg.profiles && protections === cfg.optJSONArray("protections") &&
-            trusted === cfg.optJSONArray(TRUSTED)
-    }?.let { app.liveProfile(cfg, it) }
+    val profile = applied?.takeIf { phase == Phase.ON && it.matchesSettings(cfg) }
+        ?.profile?.takeIf { it in cfg.profiles }?.let { app.liveProfile(cfg, it) }
     if (profile == null) {
         Caption(progress)
     } else {
@@ -316,7 +312,7 @@ private fun Permissions(app: NetApplication, cfg: Doc, save: (String, Any) -> Un
     Panel {
         if (Build.VERSION.SDK_INT >= 37) LocalNetworkAccess(app, inSettings = true)
         WifiPermissionSettings(app, cfg.optBoolean("readWifi")) { save("readWifi", it) }
-        Toggle("App state access", "Uses Android usage access for background rules and logs.", cfg.optBoolean("importance")) {
+        Toggle("App state access", "Uses Android usage access to estimate foreground and background activity for rules, automation and History.", cfg.optBoolean("importance")) {
             save("importance", it)
             if (it && !usage) app.openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         }

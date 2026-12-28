@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"maps"
@@ -16,20 +17,25 @@ import (
 )
 
 type ledger struct {
-	mu         sync.Mutex
-	active     map[*tracked]bool
-	lookups    map[*event]string
-	finished   []map[string]any
-	traces     []finishedTrace
-	count      uint64
-	limitKiB   atomic.Int32
-	chunkQueue chan *chunkWrite
-	queued     int
-	drained    chan struct{}
+	uploads, downloads rateQueue
+	mu                 sync.Mutex
+	active             map[*tracked]bool
+	lookups            map[*event]string
+	finished           []map[string]any
+	traces             []finishedTrace
+	count              uint64
+	limitKiB           atomic.Int32
+	chunkQueue         chan *chunkWrite
+	queued             int
+	drained            chan struct{}
 }
 type event struct {
-	quality        *qualityWindow
+	wirePaths      map[string][]wireHop
+	limiter        flowLimiter
+	meter          *trafficMeter
+	pendingServer  func()
 	udpAssignments *serverAssignments
+	endSession     func()
 	flowPreview
 	sentPart, receivedPart streamPart
 	trace                  *packetTrace
@@ -52,16 +58,19 @@ type event struct {
 type tracked struct {
 	net.Conn
 	*event
+	closing       bool
 	once          sync.Once
 	ioMu          sync.RWMutex
 	operator, asn string
 	country       string // only the serialized control loop updates the cached match
+	usageRevision uint64
+	openingUsage  *trafficSample
 }
 
 // Report only recognized socket errors. A private address inside a VPN
 // isn't a local network request by Luna Net on the underlying network.
 func (env network) directFailure(route string, dst netip.Addr, err error) string {
-	if route != "direct" && route != "lan" {
+	if !isDirect(route) {
 		return ""
 	}
 	var detail string
@@ -87,7 +96,7 @@ func (env network) directFailure(route string, dst netip.Addr, err error) string
 // Record a stable reason, never an upstream error string that could contain
 // credentials, internal paths or details about an unrelated peer.
 func (p packet) dialFailure(c connection, err error) string {
-	if c.ID == "direct" || c.ID == "lan" {
+	if isDirect(c.ID) {
 		if why := p.directFailure(c.ID, p.destination(), err); why != "" {
 			return why
 		}
@@ -136,9 +145,14 @@ func (b *ledger) start(p packet, src uint16, d decision) *event {
 }
 
 func (e *event) routed(c connection, fallback bool) {
-	e.tunnel = connection{ID: c.ID, Name: c.Name, Provider: c.Provider}
+	e.tunnel = connection{ID: c.ID, Name: c.Name, Provider: c.Provider, Kind: c.Kind, Group: c.Group}
+	if hops := e.wirePaths[c.ID]; len(hops) > 0 {
+		e.details["wireHops"] = hops
+	} else {
+		delete(e.details, "wireHops")
+	}
 	kind := c.Kind
-	if c.ID == "direct" || c.ID == "lan" {
+	if isDirect(c.ID) {
 		kind = c.ID
 	}
 	if kind != "" {
@@ -152,8 +166,11 @@ func (e *event) routed(c connection, fallback bool) {
 	}
 }
 func (e *event) track(c net.Conn) *tracked {
+	e.limiter.apply(e.d.ratesFor(e.tunnel))
 	e.details["openMs"] = time.Since(e.since).Milliseconds()
 	t := &tracked{Conn: c, event: e, country: e.d.log.country, operator: e.d.log.operator, asn: e.d.log.asn}
+	t.usageRevision, _ = e.details["ruleRevision"].(uint64)
+	t.openingUsage = e.p.usage
 	if t.operator == "" {
 		t.operator, t.asn = e.p.operator, e.p.asn
 	}
@@ -197,6 +214,7 @@ func (e *event) record(status string) map[string]any {
 	} else {
 		row["details"] = e.details
 	}
+	e.limiter.snapshot(row["details"].(map[string]any))
 	e.streamSnapshot(row["details"].(map[string]any))
 	if len(e.sent)+len(e.received) != 0 {
 		row["hasPayload"] = true
@@ -222,6 +240,13 @@ func (e *event) finish(status string) map[string]any {
 	e.book.enqueue(row, size)
 	return row
 }
+func (e *event) releaseServer() {
+	if e.pendingServer != nil {
+		e.pendingServer()
+		e.pendingServer = nil
+	}
+}
+
 func (e *event) end(status string) {
 	e.book.mu.Lock()
 	defer e.book.mu.Unlock()
@@ -230,16 +255,36 @@ func (e *event) end(status string) {
 func (t *tracked) Read(p []byte) (int, error) {
 	t.ioMu.RLock()
 	defer t.ioMu.RUnlock()
+	if f := t.limiter.current.Load(); f != nil && len(f.down) > 0 && t.p.Protocol == "tcp" {
+		p = p[:rateQuantum(f.down, len(p))]
+	}
 	n, err := t.Conn.Read(p)
-	t.quality.transfer(n, false)
+	if n > 0 {
+		if _, paceErr := t.pace(context.Background(), false, n, true); paceErr != nil {
+			return 0, paceErr
+		}
+	}
+	var limit budgetFact
+	if n > 0 && t.meter != nil && t.meter.active.Load() {
+		a := t.reserveBytes(n, t.p.Protocol == "udp")
+		n = a.bytes
+		limit = t.charge(a, n, false)
+		if limit.blocked {
+			err = errBudget
+		}
+	}
 	t.book.mu.Lock()
 	if t.book.active[t] {
+		if limit.blocked {
+			t.noteLimit(limit)
+		}
 		if n > 0 && t.down == 0 {
 			t.details["firstReceivedMs"] = time.Since(t.since).Milliseconds()
 			if t.udpAssignments != nil {
 				choice, _ := t.details["serverChoice"].(*serverChoice)
-				t.udpAssignments.record(t.p, t.tunnel.ID, choice, time.Now())
+				t.endSession = t.udpAssignments.record(t.p, t.tunnel.ID, choice, time.Now())
 				t.udpAssignments = nil
+				t.releaseServer()
 			}
 		}
 		t.captureStream(p[:n], false)
@@ -252,10 +297,38 @@ func (t *tracked) Read(p []byte) (int, error) {
 func (t *tracked) Write(p []byte) (int, error) {
 	t.ioMu.RLock()
 	defer t.ioMu.RUnlock()
-	n, err := t.Conn.Write(p)
-	t.quality.transfer(n, true)
+	for sent := 0; ; {
+		size, err := t.pace(context.Background(), true, len(p)-sent, t.p.Protocol != "tcp")
+		if err != nil {
+			return sent, err
+		}
+		n, err := t.writeChunk(p[sent : sent+size])
+		sent += n
+		if err != nil || sent == len(p) {
+			return sent, err
+		}
+		if n != size {
+			return sent, io.ErrShortWrite
+		}
+	}
+}
+
+func (t *tracked) writeChunk(p []byte) (int, error) {
+	a := t.reserveBytes(len(p), t.p.Protocol == "udp")
+	var n int
+	var err error
+	if a.bytes > 0 || len(p) == 0 {
+		n, err = t.Conn.Write(p[:a.bytes])
+	}
+	limit := t.charge(a, n, true)
+	if limit.blocked {
+		err = errBudget
+	}
 	t.book.mu.Lock()
 	if t.book.active[t] {
+		if limit.blocked {
+			t.noteLimit(limit)
+		}
 		if n > 0 && t.up == 0 {
 			t.details["firstSentMs"] = time.Since(t.since).Milliseconds()
 		}
@@ -290,12 +363,24 @@ func (t *tracked) Close() error {
 	t.once.Do(func() {
 		// Unblock the relay first, then include the final in-flight reads
 		// and writes in the record before handing its buffers to Android.
+		t.book.mu.Lock()
+		t.closing = true
+		if f := t.limiter.current.Load(); f != nil {
+			close(f.changed)
+		}
+		t.book.mu.Unlock()
 		err = t.Conn.Close()
 		t.ioMu.Lock()
 		defer t.ioMu.Unlock()
 		t.book.mu.Lock()
+		t.releaseServer()
+		if t.endSession != nil {
+			t.endSession()
+		}
 		delete(t.book.active, t)
-		if t.failure != "" {
+		if t.details["budgetBlocked"] == true {
+			t.finish("blocked")
+		} else if t.failure != "" {
 			t.finish("failed")
 		} else {
 			t.finish("closed")
@@ -372,6 +457,14 @@ func (b *ledger) recheck(r *router, all bool) {
 		// A change to conditions or priority can make the opening message
 		// necessary even if the website rules themselves haven't changed.
 		now := time.Now()
+		// Ordinary threshold rules decide new flows. Rechecking a different
+		// condition must not move a stream because of its own bytes.
+		p.usage = t.openingUsage
+		if p.usage == nil || p.usage.profile != r.conf.Profile.ID || t.usageRevision != r.conf.RuleRevision {
+			r.meter.sample(&p, &r.conf.Profile, now)
+			t.usageRevision = r.conf.RuleRevision
+			t.openingUsage = p.usage
+		}
 		if !p.inspected && r.conf.Profile.needsWebsite(&p, now) {
 			r.mu.RUnlock()
 			t.Close()
@@ -397,7 +490,23 @@ func (b *ledger) recheck(r *router, all bool) {
 				}
 			}
 		}
+		if allowed && (len(d.bandwidth) != 0 || t.limiter.current.Load() != nil) {
+			next := d.ratesFor(r.metadata(t.tunnel.ID))
+			b.mu.Lock()
+			if !t.closing {
+				t.limiter.apply(next)
+			}
+			b.mu.Unlock()
+		}
 		r.mu.RUnlock()
+		if f := r.meter.open(p.App, t.tunnel.ID, false); f.blocked {
+			b.mu.Lock()
+			if b.active[t] {
+				t.noteLimit(f)
+			}
+			b.mu.Unlock()
+			allowed = false
+		}
 		if !allowed {
 			t.Close()
 		}

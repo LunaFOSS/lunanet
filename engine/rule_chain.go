@@ -19,6 +19,7 @@ const matchLabelBudget = 64 << 10
 // Keep the common zero/one-match case allocation-free. Both the simulator
 // and live events use this record, including a stop on a failed condition.
 type ruleLog struct {
+	usage           *trafficEvidence
 	operator, asn   string
 	first           string
 	multiple        []string
@@ -49,6 +50,7 @@ func (l *ruleLog) match(name string, mode decisionMode) {
 }
 
 func (l ruleLog) write(out map[string]any, history bool) {
+	l.usage.write(out)
 	if l.operator != "" {
 		out["operator"], out["asn"] = l.operator, l.asn
 	}
@@ -179,6 +181,12 @@ func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisio
 		}
 		if match {
 			d.log.match(r.Name, mode)
+			if r.band != nil {
+				d.bandwidth = append(d.bandwidth, r.band)
+			}
+			if mode != recheckFlow {
+				d.log.noteTraffic(r, p)
+			}
 			// Only one connection and resolver can carry a request. Priority
 			// breaks ties, but any explicit denial beats a permitted route.
 			if r.Route != "" && route == nil {
@@ -216,7 +224,12 @@ func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisio
 		d.Rule, d.Reason = route.Name, "Rule"
 		if route.Route != "default" {
 			d.pinned = true
-			d.Route, d.Fallback = route.Route, route.Fallback
+			d.Fallback = route.Fallback
+			if route.Fallback == "default" {
+				d.defaultBackup = d.device == nil && !p.Query
+				d.Fallback = pr.defaultForRetry(p, d, route.Route)
+			}
+			d.Route = route.Route
 		}
 	}
 	if dns != nil {
@@ -225,9 +238,34 @@ func (pr *profile) applyRules(d *decision, p *packet, at time.Time, mode decisio
 			d.answers, d.dnsNoFallback = dns.answers, dns.DNSNoFallback
 		}
 	}
+	// DNS following the connection shares its assignment. An explicit DNS
+	// route instead uses the preferences of the rule that chose it.
+	selector := route
+	if p.Query && d.DNS != "" && d.DNS != "route" {
+		selector = dns
+	}
+	if selector != nil && selector.ServerSelection != nil {
+		d.selectionRule = selector.ID
+	}
 	if reserved && dns == nil && d.device == nil && d.Route != "block" && d.DNS != "block" {
 		d.Route, d.Fallback, d.Reason = "block", "", "Local DNS name"
 	}
+}
+
+// Resolve once against the destination's default before replacing it with
+// the pinned primary. The profile's own backup is a separate choice.
+func (pr *profile) defaultForRetry(p *packet, d *decision, primary string) string {
+	if d.device != nil && !p.Query {
+		// bindDevice admits only approved paths, each with its own policy.
+		return d.device.Route
+	}
+	// A local-only route and ordinary direct access use the same socket
+	// for an eligible LAN address.
+	if d.Route == "block" || d.Route == primary || isDirect(d.Route) && (pr.NoDirect || isDirect(primary)) ||
+		d.Route == "lan" && !local(p.destination()) {
+		return ""
+	}
+	return d.Route
 }
 
 func (r *rule) permitsLocal(p *packet, device *savedDevice, autoBackup string) bool {
@@ -236,5 +274,6 @@ func (r *rule) permitsLocal(p *packet, device *savedDevice, autoBackup string) b
 	}
 	// A saved LAN service may have a distinct Tailscale address outside
 	// RFC 1918. Only an explicit backup may use that address.
-	return device != nil && device.hasRoute("lan") && (r.Fallback == device.Route || r.Fallback == matchingTail && autoBackup == device.Route)
+	return device != nil && device.hasRoute("lan") && (r.Fallback == "default" || r.Fallback == device.Route ||
+		r.Fallback == matchingTail && autoBackup == device.Route)
 }

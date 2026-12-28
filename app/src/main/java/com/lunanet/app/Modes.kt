@@ -58,7 +58,7 @@ internal fun Doc.homeChoice(p: Doc): ModeChoice {
 
 internal fun Doc.routingChoices() = doc(
     "route" to internet, "enabled" to JSONArray(activeIds), "tailRoutes" to optBoolean("tailRoutes"),
-    "dns" to text("dns", "route"), "resolver" to text("resolver"),
+    "dns" to text("dns", "route"), "resolver" to text("resolver"), "backupResolver" to text("backupResolver"),
     "fallback" to text("fallback"), "dnsFallback" to text("dnsFallback"),
 )
 
@@ -81,7 +81,7 @@ internal fun Doc.planFor(p: Doc, choice: ModeChoice): Doc {
     val enabled = listOfNotNull(vpn) + tails
     var next = p.change(
         "route" to route, "explicitRoute" to true, "enabled" to JSONArray(enabled),
-        "dns" to "route", "resolver" to "", "fallback" to "", "dnsFallback" to "",
+        "dns" to "route", "resolver" to "", "fallback" to "", "dnsFallback" to "", "backupResolver" to null,
         // Keep known private destinations guarded after disconnecting the last tailnet.
         "tailRoutes" to (mode.tailscale || p.optBoolean("tailRoutes")),
     )
@@ -112,7 +112,9 @@ internal fun Doc.modeEffects(before: Doc, after: Doc): List<String> = buildList 
     if (disabled.isNotEmpty()) {
         val names = disabled.take(3).joinToString { it.name } +
             if (disabled.size > 3) " and ${disabled.size - 3} more" else ""
-        add("This mode won’t use $names.")
+        if (disabled.any { isWireHop(it.id) })
+            add("This mode turns off $names as separate routes. WireGuard chains can still use them as hops.")
+        else add("This mode won’t use $names.")
         if (disabled.any { hasDeviceOn(it.id) }) add("Saved devices need another enabled path to stay reachable.")
     }
     if (modeOf(before) == NetMode.CUSTOM && !before.awaitingMode() && modeOf(after) != NetMode.CUSTOM)

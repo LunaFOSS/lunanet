@@ -43,7 +43,7 @@ func indexWebsites(rules []rule, lists bool) websiteScope {
 
 func (r *rule) affectsWebsite() bool {
 	return r.needsName() &&
-		(r.Route != "" || r.Bypass || r.Stop != "")
+		(r.Route != "" || r.bandwidthAction.enabled() || r.Bypass || r.Stop != "")
 }
 
 func (pr *profile) needsWebsite(p *packet, at time.Time) bool {

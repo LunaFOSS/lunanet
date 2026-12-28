@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-internal enum class NetworkSetting { DEFAULT, DNS, BACKUP, SELECTION, PRIVATE_DEVICES, DEVICES, PROTECTION }
+internal enum class NetworkSetting { DEFAULT, DNS, DNS_PROTECTION, BACKUP, SELECTION, CHAINS, PRIVATE_DEVICES, DEVICES, PROTECTION }
 
 @Composable
 internal fun NetworkDefaults(
@@ -32,8 +32,16 @@ internal fun NetworkDefaults(
         }
         val exit = LocalExitLabels.current[p.internet]
         DefaultConnectionLine(if (exit == null) connection else "$connection · $exit", defaults, switchVpn)
-        remember(cfg, p) { cfg.serverSelectionLabel(p) }?.let { label ->
-            NetworkRow("Server selection", label, icon = Icons.Outlined.Speed) { open(NetworkSetting.SELECTION) }
+        val selection = remember(cfg, p) { cfg.serverSelectionLabel(p) }
+        NetworkRow("Server selection", selection, icon = Icons.Outlined.Speed) { open(NetworkSetting.SELECTION) }
+        if (remember(cfg) { cfg.connections.count { it.isVpn } >= 2 }) {
+            val chains = cfg.connections.filter { it.isChain }
+            val label = when (chains.size) {
+                0 -> "Use two or more VPNs in order"
+                1 -> cfg.wireServerLabel(chains.single())
+                else -> "${chains.size} paths"
+            }
+            NetworkRow(WIRE_CHAINS, label, icon = Icons.Outlined.Route) { open(NetworkSetting.CHAINS) }
         }
         HorizontalDivider()
         val backup = cfg.defaultFailure(p)
@@ -92,6 +100,8 @@ internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, c
     when (setting) {
         NetworkSetting.DEFAULT -> AccessSettings(app, cfg, p, close = close)
         NetworkSetting.DNS -> DnsSettings(app, cfg, p, close)
+        NetworkSetting.DNS_PROTECTION -> DnsProtectionSettings(app, p, close)
+        NetworkSetting.CHAINS -> WireChains(app, cfg, p, close)
         NetworkSetting.SELECTION -> ServerSelectionSheet(app, cfg, p, close)
         NetworkSetting.DEVICES -> SavedDevices(app, cfg, p, close)
         NetworkSetting.BACKUP -> {
@@ -99,7 +109,7 @@ internal fun NetworkSettingSheet(setting: NetworkSetting, app: NetApplication, c
             var choice by remember(p.id, p.internet) { mutableStateOf<String?>(null) }
             if (choice == null) {
                 RoutePickerSheet(cfg, "If the default connection fails", p.text("fallback"),
-                    cfg.failureChoices() - p.internet, close = close) { choice = it }
+                    cfg.failureChoices() - p.internet, profile = p, close = close) { choice = it }
             } else {
                 AccessSettings(app, cfg, p, initialBackup = choice, close = close)
             }
@@ -164,7 +174,7 @@ internal fun AccessSettings(
     val routeChanged = route != p.text("route")
     val activate = routeChanged && cfg.connections.any { it.id == route } && route !in p.activeIds
     val previous = cfg.connection(p.internet)?.takeIf { routeChanged && it.id in p.activeIds }
-    var keep by remember(route) { mutableStateOf(true) }
+    var keep by remember(route) { mutableStateOf(previous?.conflictsWithWireRoute(cfg.connection(route)) != true) }
     val phase by app.phase.collectAsStateWithLifecycle()
     Sheet("Internet access", close) {
         val control = app.automationControls(p)["default"]
@@ -175,10 +185,10 @@ internal fun AccessSettings(
         })
         else Line("Default set by $control", "You’re editing the saved default for ${p.name}. It takes effect when the automation ends.", Icons.Outlined.Bolt)
         Panel {
-            RoutePick(cfg, "Default connection", route, cfg.accessChoices()) {
+            RoutePick(cfg, "Default connection", route, cfg.accessChoices(), profile = p) {
                 draft = draft.withDefault(it)
             }
-            if (route != "block") RoutePick(cfg, "If that fails", fallback, cfg.failureChoices() - route) {
+            if (route != "block") RoutePick(cfg, "If that fails", fallback, cfg.failureChoices() - route, profile = p) {
                 draft = draft.change("fallback" to it)
             }
         }

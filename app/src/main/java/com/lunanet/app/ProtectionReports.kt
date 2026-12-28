@@ -30,7 +30,7 @@ internal fun StandaloneReport(app: NetApplication, profile: Doc, request: Report
     var draft by rememberMenuState<RuleDraft?>(null, profile.id)
     var deleting by rememberMenuState<String?>(null)
     NetworkReports(app, request, state, profile, trackers, { draft = it }, { deleting = it }, close)
-    draft?.let { RuleEditor(app, cfg, profile, it.rule, source = it.source) { draft = null } }
+    draft?.let { RuleEditor(app, cfg, profile, it.rule, sourceId = it.sourceId) { draft = null } }
     deleting?.let { id ->
         HistoryConfirm("Delete this event and its captured data?", "Delete", { deleting = null }) {
             app.history.delete(setOf(id))

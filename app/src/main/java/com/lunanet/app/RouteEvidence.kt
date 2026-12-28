@@ -33,17 +33,20 @@ internal fun dnsSourceLabel(source: String) = when (source) {
     "block" -> "DNS blocked"
     "denied" -> "Traffic blocked"
     "protection" -> "Global protection"
+    "budget" -> "Data budget"
     else -> ""
 }
 
 internal fun HistoryEntry.dnsSource(info: Doc): String {
     val source = info.text("dnsSource")
-    return if (status == "blocked" && source == "route") "denied" else source
+    return if (status == "blocked" && source == "route" && !info.has("dnsResolver")) "denied" else source
 }
 
 internal fun dnsTransportLabel(transport: String) = when (transport) {
     LOCAL_ANSWER -> "On device"
     "tls" -> "DNS over TLS"
+    "https" -> "DNS over HTTPS"
+    "quic" -> "DNS over QUIC"
     "magic" -> "Tailscale MagicDNS"
     "local" -> "Luna Net"
     else -> transport.uppercase()
@@ -63,17 +66,22 @@ internal fun Doc.dnsAttempt() = when {
 private val HistoryEntry.direct get() = route == "direct" || route == "lan"
 
 internal val HistoryEntry.routedByDevice get() =
-    device != null && !dns && reason.substringBefore(" · ") == "Saved device"
+    device != null && !dns && (primaryReason == "Saved device" ||
+        stoppedByBudget && detailFields("routeBeforeBudget")?.text("routeBeforeBudget") == "Saved device")
 
 // Most records need no JSON parsing to decide whether to include them.
 // A locally generated DNS error can still follow a real resolver attempt.
 private fun HistoryEntry.directState(info: () -> Doc): DirectState? {
     // Approval for a backup can be denied after a real LAN attempt failed.
-    if (status == "blocked" || status == "failed" && device?.attempted == false) {
+    if (status == "blocked" && !stoppedByBudget || status == "failed" && device?.attempted == false) {
+        if (dns && (reason == "Data budget" || refusedAnswer)) {
+            if (direct && (refusedAnswer || info().optBoolean("budgetQuerySent"))) return DirectState.USED
+            if (info().optBoolean("directResolverMiss")) return DirectState.ATTEMPT
+        }
         return if ("deviceDirectIP" in details && info().text("deviceDirectIP").isNotEmpty())
             DirectState.ATTEMPT else null
     }
-    if (direct && (status == "active" || status == "closed")) {
+    if (direct && (status == "active" || status == "closed" || stoppedByBudget)) {
         if (!dns) return DirectState.USED
         if (info().text("dnsResolver").isNotBlank()) {
             return if (status == "closed") DirectState.USED else DirectState.ATTEMPT
@@ -184,7 +192,7 @@ internal fun HistoryEntry.routeNote(): String {
         val path = if (missedDirect) joinFields(via, route) else joinFields(route, via)
         return joinFields(path, "Saved device", rule)
     }
-    if (!dns) return joinFields(via, route, rule.ifBlank { reason.substringBefore(" · ") })
+    if (!dns) return joinFields(via, route, rule.ifBlank { primaryReason })
     val dnsRule = info.text("dnsRule")
     val source = when {
         info.text("dnsSource") == LOCAL_ANSWER -> dnsRule

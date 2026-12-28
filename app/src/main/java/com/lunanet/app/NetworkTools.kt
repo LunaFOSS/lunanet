@@ -15,6 +15,10 @@ internal enum class NetworkTool(val title: String, val detail: String, val icon:
         "leak exit internet address udp tcp ipv4 ipv6 lookup"),
     LOOKUP("Domain & IP lookup", "DNS, WHOIS, locations and trackers", Icons.AutoMirrored.Outlined.ManageSearch,
         "website search reverse hostname country asn organization registration rdap"),
+    RESOLVERS("Compare DNS servers", "Answers, response times and past attempts", Icons.Outlined.BarChart,
+        "resolver comparison performance latency timeouts encrypted dns over https quic tls doh doq dot backup"),
+    DNS_CACHE("DNS cache", "Inspect and clear matches or isolate them by app", Icons.Outlined.Dns,
+        "dns lookup ttl lifetime addresses associations isolation privacy shared android"),
     RULE("Test a rule", "Preview a route or simulate a failure", Icons.Outlined.Science,
         "routing simulation policy dns check backup what if trace"),
     PROTECTION("Protection audit", "Traffic outside the VPN, DNS and backups", Icons.Outlined.Security,
@@ -68,7 +72,8 @@ internal fun NetworkTools(
     }
     Page {
         PageColumns(first = {
-            group("Network details", NetworkTool.CURRENT, NetworkTool.ADDRESS, NetworkTool.LOOKUP)
+            group("Network details", NetworkTool.CURRENT, NetworkTool.ADDRESS)
+            group("DNS and domains", NetworkTool.LOOKUP, NetworkTool.RESOLVERS, NetworkTool.DNS_CACHE)
         }, second = {
             group("Routes and protection", NetworkTool.RULE, NetworkTool.PROTECTION)
             group("Packet capture", NetworkTool.RECORD, NetworkTool.FILES)
@@ -90,6 +95,8 @@ internal fun NetworkTools(
     }
     val close = { tool = null }
     when (tool) {
+        NetworkTool.RESOLVERS -> ResolverComparison(app, close)
+        NetworkTool.DNS_CACHE -> DnsCacheScreen(app, close)
         NetworkTool.RULE -> Trace(app, cfg, p, env, close)
         NetworkTool.ADDRESS -> CheckConnectivity(cfg, app.liveProfile(cfg, p), env.text("handle"), running, close, home)
         NetworkTool.PROTECTION -> ProtectionAudit(app, cfg, p, close = close)

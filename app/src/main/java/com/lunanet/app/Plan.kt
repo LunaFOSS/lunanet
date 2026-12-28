@@ -16,7 +16,7 @@ internal fun Doc.hasProviderDns() = values("dns").any { ip ->
     values("addresses").any { (':' in it) == (':' in ip) }
 }
 internal val Doc.readyForQuickConnect get() = isVpn && canCarryInternet() && hasProviderDns()
-internal fun Doc.untouched() = awaitingMode() && rows("rules").isEmpty() && rows("lists").isEmpty()
+internal fun Doc.untouched() = awaitingMode() && rows("rules").isEmpty() && rows("lists").isEmpty() && rows(BUDGETS).isEmpty()
 
 internal fun Doc.afterImport(p: Doc, added: List<Doc>, stopped: Boolean): Doc {
     val next = change("connections" to org.json.JSONArray(connections + added))
@@ -58,8 +58,10 @@ internal fun Doc.hasSelectedServer(p: Doc, route: String): Boolean {
     return connections.any { it.id in ids && it.matchesConnection(route) }
 }
 
-internal fun Doc.routeWithStartup(profile: Doc, id: String): String =
-    if (profile.onDemandMinutes(id) > 0) "${routeName(id)} · On demand" else routeName(id)
+internal fun Doc.routeWithStartup(profile: Doc, id: String): String {
+    val path = connection(id)?.takeIf { it.isChain }?.let { wireServerLabel(it) } ?: routeName(id)
+    return if (profile.onDemandMinutes(id) > 0) "$path · On demand" else path
+}
 
 internal fun Doc.defaultFailure(p: Doc): String = when (val backup = p.text("fallback")) {
     "", "block" -> "Block affected traffic"
@@ -79,7 +81,7 @@ internal fun Doc.defaultDescription(p: Doc, includeFailure: Boolean = true): Str
         val label = if (c != null) "${c.name} is off" else "${routeName(p.internet)} · No servers on"
         return if (includeFailure) "$label · ${defaultFailure(p)}" else label
     }
-    return if (c?.isVpn == true) c.displayServer() else routeDescription(p)
+    return if (c?.isVpn == true) wireServerLabel(c) else routeDescription(p)
 }
 
 internal fun Doc.routeDescription(p: Doc): String = when (val route = p.internet) {
@@ -102,7 +104,7 @@ internal fun Doc.dnsDescription(p: Doc): String {
     return when {
         id == "block" && usesMagicDns(p) -> "Tailscale device names only"
         id == "block" -> "Only where a rule allows it"
-        p.text("resolver").isNotBlank() -> if ('#' in p.text("resolver")) "Custom encrypted DNS" else "Custom DNS server"
+        p.text("resolver").isNotBlank() -> p.text("resolver").resolverLabel()
         id == "direct" || id == "lan" -> "Your network’s DNS servers"
         c?.isTail == true -> "Tailscale device names"
         c?.isVpn == true -> if (c.values("dns").isEmpty()) "No DNS server in this file" else "Provided by ${c.text("provider").ifBlank { c.name }}"

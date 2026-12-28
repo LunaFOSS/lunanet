@@ -50,6 +50,43 @@ internal class RuleFolderScreenTest {
         assertEquals(original.map { it.toString() }, saved.map { it.withRuleGroup("").toString() })
     }
 
+    @Test fun optionsMenuMakesAnEditableCopyAndConfirmsRemoval() {
+        val original = newRule().change("name" to "Reports", "domains" to "reports.example",
+            "description" to "Private dashboards", "route" to "direct").withRuleGroup("Work")
+        openRules(listOf(original))
+        ui.onNodeWithText("Work").performClick()
+        ui.onNodeWithContentDescription("Options for Reports").performClick()
+        ui.onNodeWithText("Duplicate rule").performClick()
+        ui.onNodeWithText("Rule name (optional)").performTextReplacement("Analytics")
+        ui.onNodeWithText("Website names").performScrollTo().performTextReplacement("analytics.example")
+        ui.onNodeWithText("If that fails").performScrollTo().performClick()
+        ui.onNodeWithText("Use the default connection").performClick()
+        ui.onNodeWithText("Save rule").performScrollTo().performClick()
+        val saved = savedProfile().rows("rules")
+        assertEquals(2, saved.size)
+        assertTrue(sameContent(original, saved.last()))
+        val copy = saved.first()
+        assertTrue(copy.id.isNotBlank() && copy.id != original.id)
+        assertEquals("analytics.example", copy.text("domains"))
+        assertEquals("Work", copy.ruleGroup)
+        assertEquals("Private dashboards", copy.text("description"))
+        assertEquals("default", copy.text("fallback"))
+
+        fun removeCopy() {
+            ui.onNodeWithContentDescription("Options for Analytics").performScrollTo().performClick()
+            ui.onNodeWithText("Delete rule").performClick()
+            ui.onNodeWithText("Remove Analytics?").assertIsDisplayed()
+            ui.onNodeWithText("Preview removal").assertIsDisplayed()
+        }
+        removeCopy()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.awaitDialogsClosed()
+        removeCopy()
+        ui.onNodeWithText("Remove").performClick()
+        ui.waitUntil(10_000) { app.settings.value!!.profiles.single().rows("rules").size == 1 }
+        assertEquals(original.id, savedProfile().rows("rules").single().id)
+    }
+
     @Test fun makeFolderBeforeFirstRuleAndKeepItAfterDeletingItsLastRule() {
         openRules()
         ui.onNodeWithText("No rules yet").assertIsDisplayed()

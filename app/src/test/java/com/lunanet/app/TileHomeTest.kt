@@ -45,7 +45,7 @@ internal class TileHomeTest {
         val cfg = initial()
         val active = cfg.commitMode(cfg.profiles.single(), ModeChoice(NetMode.FIREWALL))
         app.settings.value = active
-        app.appliedProfile.value = active.profiles.single()
+        app.applyTestProfile(active.profiles.single())
         app.environment.value = doc("network" to "mobile")
         app.phase.value = Phase.ON
         ui.onNodeWithText("Activity").performClick()

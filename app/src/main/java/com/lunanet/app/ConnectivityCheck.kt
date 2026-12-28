@@ -49,7 +49,7 @@ internal fun CheckConnectivity(
     val active = remember { mutableStateOf("") }
     var reports by retain(profile, network, running) { mutableStateOf(emptyMap<String, Observations>()) }
     Sheet("Check public IP", close) {
-        RoutePick(cfg, "Connection", id, routes) { if (active.value.isEmpty()) id = it }
+        RoutePick(cfg, "Connection", id, routes, profile = profile) { if (active.value.isEmpty()) id = it }
         Field("Custom IP website (optional)", url, placeholder = "https://…") {
             if (active.value.isEmpty()) url = it.trim()
         }

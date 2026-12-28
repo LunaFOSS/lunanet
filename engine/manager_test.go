@@ -25,12 +25,19 @@ type testPath struct {
 	closed atomic.Bool
 }
 
-func (p *testPath) Status() tailnet.Status             { return p.status }
-func (p *testPath) Endpoints() []string                { return nil }
-func (p *testPath) NetworkChanged()                    {}
-func (p *testPath) Close()                             { p.closed.Store(true) }
-func (p *testPath) HasRecentHandshake(netip.Addr) bool { return p.ready }
-func (p *testPath) LastHandshake() time.Time           { return p.last }
+func (p *testPath) Status() tailnet.Status      { return p.status }
+func (p *testPath) Endpoints() []string         { return nil }
+func (p *testPath) NetworkChanged()             {}
+func (p *testPath) Close()                      { p.closed.Store(true) }
+func (p *testPath) Allows(netip.Addr) bool      { return true }
+func (p *testPath) RequestHandshake(netip.Addr) {}
+func (p *testPath) PeerHandshake(netip.Addr) (time.Time, netip.Addr) {
+	if p.ready {
+		return time.Now(), target.Addr()
+	}
+	return time.Time{}, netip.Addr{}
+}
+func (p *testPath) LastHandshake() time.Time { return p.last }
 func (p *testPath) Dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	if p.dial == nil {
 		return nil, errOffline

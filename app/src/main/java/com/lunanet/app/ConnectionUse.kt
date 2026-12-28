@@ -25,11 +25,15 @@ private class ConnectionUse(p: Doc, c: Doc) {
         it.optBoolean("enabled") && it.text("via") == c.id && it.text("url").startsWith("https://")
     }
     private val now = System.currentTimeMillis()
-    val rules = p.rows("rules").filter { rule ->
+    val budgets = p.rows(BUDGETS).count { it.optBoolean("enabled") && c.matchesConnection(it.text("route")) }
+    private val activeRules = p.rows("rules").filter { rule ->
         val expiry = rule.optLong("expires")
-        rule.optBoolean("enabled") && (expiry == 0L || expiry > now) &&
-            (c.matchesConnection(rule.text("route")) || c.matchesConnection(rule.text("dns")) ||
-                c.matchesConnection(rule.text("fallback")) || c.id == rule.text("tunnelId"))
+        rule.optBoolean("enabled") && (expiry == 0L || expiry > now)
+    }
+    val bandwidth = activeRules.any { c.matchesConnection(it.text("bandwidthRoute")) }
+    val rules = activeRules.filter { rule ->
+        c.matchesConnection(rule.text("route")) || c.matchesConnection(rule.text("dns")) ||
+            c.matchesConnection(rule.text("fallback")) || c.id == rule.text("tunnelId")
     }
     val ruleCount get() = if (rules.size == 1) "1 rule" else "${rules.size} rules"
 }
@@ -37,12 +41,15 @@ private class ConnectionUse(p: Doc, c: Doc) {
 internal fun Doc.connectionUse(p: Doc, c: Doc): String = with(ConnectionUse(p, c)) {
     buildList {
         if (default) add(if (p.internet == c.id) "Default" else "Default group")
+        if (isWireHop(c.id)) add("Chain hop")
         if (privateDevices) add("Private devices")
         if (hasDeviceOn(c.id)) add("Saved devices")
         if (dns) add("DNS")
         if (backup) add("Backup")
         if (dnsBackup) add("DNS backup")
         if (rules.isNotEmpty()) add(ruleCount)
+        if (bandwidth) add("Bandwidth controls")
+        if (budgets > 0) add(if (budgets == 1) "1 budget" else "$budgets budgets")
         if (updates) add("List updates")
     }.joinToString(" · ")
 }
@@ -63,6 +70,8 @@ internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
     val effects = buildList {
         if (rows("protections").any { it.optBoolean("enabled") && it.text("requirement") == c.id })
             add("Global protections that require this network will keep matching traffic blocked while it’s off.")
+        if (isWireHop(c.id))
+            add("This VPN can still start as a hop in a WireGuard chain. Turning it off only disables it as a separate route.")
         if (use.default) add(when {
             !lostDefault -> "Luna will try another selected server in the default group."
             !available(fallback) -> "Internet access will be blocked unless a rule allows it."
@@ -93,7 +102,7 @@ internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
         if (use.backup || use.dnsBackup) add("This connection won’t be available as a backup.")
         if (use.rules.isNotEmpty()) {
             val direct = !p.optBoolean("noDirect") && use.rules.any {
-                c.matchesConnection(it.text("route")) && it.text("fallback") in listOf("direct", "lan")
+                c.matchesConnection(it.text("route")) && directRuleBackup(p, it) != null
             }
             val effect = if (direct) "Some traffic may go outside the VPN."
                 else "Affected traffic may stop or use a backup."
@@ -112,16 +121,21 @@ internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signi
         else -> "Remove this ${if (c.isTail) "network" else "VPN"}"
     }
     val scope = if (profiles.size > 1) "from all profiles" else "from Luna Net"
-    val data = if (c.isTail) "This deletes its Tailscale sign-in from this phone."
+    val data = if (c.isChain) "The individual VPNs will stay in your library."
+        else if (c.isTail) "This deletes its Tailscale sign-in from this phone."
         else "Saved configuration snapshots and backups can still contain its WireGuard keys."
     val impact = if (c.id in profile.activeIds) disconnectWarning(profile, c, running = disconnect) else null
     val status = profiles.any { p -> p.rows("rules").any { it.text("tunnelId") == c.id } }
+    val bandwidth = profiles.any { p -> p.rows("rules").any { it.text("bandwidthRoute") == c.id } }
+    val budget = profiles.any { p -> p.rows(BUDGETS).any { it.text("route") == c.id } }
     return listOfNotNull("$action $scope? $data", impact,
         if (impact == null && hasDeviceOn(c.id))
             "Saved devices lose this path. Devices with no other path stay blocked." else null,
         if (rows("protections").any { it.text("requirement") == c.id })
             "Global protections keep this requirement. Choose a replacement in Rules → Firewall → Global protections." else null,
         if (status) "Rules that check its status will block matching traffic until you change or remove the condition." else null,
+        if (bandwidth) "Bandwidth controls for this connection will stop applying. Choose a replacement in Rules." else null,
+        if (budget) "Data budgets for this connection will stop counting new traffic. Choose a replacement in the budget settings." else null,
         if (impact == null && profiles.any { c.matchesConnection(it.internet) || it.refersTo(c) })
             "Routes that need it will use their configured backup or block traffic." else null
     ).joinToString("\n\n")
@@ -131,6 +145,7 @@ internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signi
 // fallback targets so the engine continues enforcing the user's failure policy.
 internal fun Doc.removeConnection(c: Doc): Doc {
     if (connection(c.id) !== c) throw InvalidSettings("This entry changed. Reopen it and try again.")
+    wireRemovalProblem(c.id)?.let { throw InvalidSettings(it) }
     val updated = profiles.map { p ->
         var next = if (c.id in p.activeIds) p.toggleLink(c.id, false) else p
         p.optJSONObject("customPlan")?.takeIf { c.id in it.activeIds }?.let {
@@ -140,5 +155,5 @@ internal fun Doc.removeConnection(c: Doc): Doc {
         if (c.id in p.values("lastTails")) next = next.change("lastTails" to JSONArray(p.values("lastTails") - c.id))
         next.withIdleMinutes(c.id, 0)
     }
-    return without("connections", c.id).change("profiles" to JSONArray(updated))
+    return without("connections", c.id).change("profiles" to JSONArray(updated)).pruneServerWeights()
 }

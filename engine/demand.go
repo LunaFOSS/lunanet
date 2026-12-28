@@ -61,11 +61,11 @@ func (l *link) onDemand() bool {
 	return l.life != nil && l.life.idle > 0
 }
 
-func (l *link) updateWire(name string, idle time.Duration) {
+func (l *link) updateWire(route connection, idle time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	d := l.life
-	l.cfg.Name = name
+	l.cfg = route
 	if d.idle == idle {
 		return
 	}
@@ -218,6 +218,20 @@ type wireLease struct {
 	reason string
 }
 
+// Meter a socket at the tunnel boundary so DNS, downloads and checks
+// contribute to the same load as forwarded app connections.
+func (c *wireLease) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.l.quality.transfer(n, false)
+	return n, err
+}
+
+func (c *wireLease) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.l.quality.transfer(n, true)
+	return n, err
+}
+
 func (c *wireLease) CloseWrite() error {
 	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return half.CloseWrite()
@@ -230,7 +244,9 @@ func (c *wireLease) Close() (err error) {
 		if c.Conn != nil {
 			err = c.Conn.Close()
 		}
-		c.l.release(c.reason)
+		if c.l.life != nil {
+			c.l.release(c.reason)
+		}
 	})
 	return err
 }
@@ -265,7 +281,9 @@ func (l *link) reserve(ctx context.Context, ip netip.Addr, origin socketOrigin) 
 	}
 	w := l.wire
 	demand := d.idle > 0
-	if l.ctx.Err() != nil || ctx.Err() != nil || w == nil && (!demand || time.Now().Before(d.retryAt) || !l.configuredFor(ip)) {
+	// A chain reserves its parent before resolving the next endpoint.
+	// It can wait for an always-on client that is still starting.
+	if l.ctx.Err() != nil || ctx.Err() != nil || w == nil && (time.Now().Before(d.retryAt) || ip.IsValid() && (!demand || !l.configuredFor(ip))) {
 		l.mu.Unlock()
 		return nil, nil, false
 	}
@@ -315,16 +333,14 @@ func (l *link) configuredFor(ip netip.Addr) bool {
 
 // Opening an unconnected UDP path does not prove that the peer can receive
 // it. Wait inside the original attempt budget, before sending any app data.
-func waitForPeer(ctx context.Context, w wirePath, ip netip.Addr) error {
-	if !wireAllows(w, ip) {
+func (l *link) waitForPeer(ctx context.Context, w wirePath, ip netip.Addr) error {
+	if !w.Allows(ip) {
 		return errOffline
 	}
-	if w.HasRecentHandshake(ip) {
+	if l.wireReady(w, ip) {
 		return nil
 	}
-	if tunnel, ok := w.(*wg.Tunnel); ok {
-		tunnel.RequestHandshake(ip)
-	}
+	w.RequestHandshake(ip)
 	timer := time.NewTicker(50 * time.Millisecond)
 	defer timer.Stop()
 	for {
@@ -332,7 +348,7 @@ func waitForPeer(ctx context.Context, w wirePath, ip netip.Addr) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			if w.HasRecentHandshake(ip) {
+			if l.wireReady(w, ip) {
 				return nil
 			}
 		}

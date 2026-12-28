@@ -11,6 +11,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ModelTest {
+    @Test fun appliedPolicyTracksSharedNetworkEditsEvenWhenTheSelectedProfileIsUnchanged() {
+        val cfg = initial()
+        val profile = cfg.profiles.single()
+        val policy = AppliedPolicy(cfg, profile)
+        assertTrue(policy.matches(cfg.change("theme" to "DARK"), profile))
+        assertFalse(policy.matches(cfg, profile.withDefault("direct")))
+        val updated = cfg.replace("devices", doc("id" to newId()))
+        assertFalse(policy.matches(updated, profile))
+        assertFalse(policy.matches(cfg.replace("connections", exampleServer()), profile))
+        assertFalse(policy.matches(cfg.change("retiredVirtual" to JSONArray(listOf("198.18.0.2"))), profile))
+    }
+
     @Test fun profilesSwitchAcrossMidnightAndRestoreManualSelection() {
         val start = initial()
         val p = start.profiles.single()

@@ -84,7 +84,7 @@ internal class VpnStartupTest {
     @Test fun sleepingAndActiveDemandAreVisibleWithoutOpeningARule() {
         val p = profile.toggleLink(extra.id, true).withIdleMinutes(extra.id, 15)
         app.settings.value = requireNotNull(app.settings.value).withProfile(p)
-        app.appliedProfile.value = p
+        app.applyTestProfile(p)
         val history = JSONArray().put(doc("Time" to 1_000L, "Action" to "sleep", "Minutes" to 15))
         val demand = doc("History" to history)
         val link = doc("ID" to extra.id, "State" to "Sleeping", "Demand" to demand)

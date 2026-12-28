@@ -24,8 +24,14 @@ import androidx.compose.ui.unit.dp
 
 // Providers may use the same code for a country, state or other region.
 private fun Doc.location() = listOf(text("country"), text("city")).filter(String::isNotBlank).joinToString(" · ")
-internal fun Doc.infoLine() = listOf(if (isTail) "Saved Tailscale network" else text("provider", "WireGuard").ifBlank { "WireGuard" },
-    location(), text("group")).filter(String::isNotBlank).joinToString(" · ")
+internal fun Doc.infoLine(): String {
+    val label = when {
+        isTail -> "Saved Tailscale network"
+        isChain -> joinFields("WireGuard chain", text("provider"))
+        else -> text("provider").ifBlank { "WireGuard" }
+    }
+    return listOf(label, location(), vpnGroup).filter(String::isNotBlank).joinToString(" · ")
+}
 
 internal fun String.vpnSearchTerms() = trim().split(Regex("\\s+")).filter(String::isNotEmpty)
 
@@ -97,6 +103,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
     val live = app.liveProfile(cfg, p)
     val controls = app.automationControls(p)
     val ids = remember(live) { live.activeIds.toSet() }
+    val hops = remember(cfg, live) { cfg.activeWireHops(live) }
     val hasOnDemand = remember(live) { live.onDemandIds().any { it in ids && it != live.internet } }
     val first = p.awaitingMode()
     val library = rememberLazyListState()
@@ -129,11 +136,14 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
         Sheet(c.name, { manage = "" }) {
             Caption(c.infoLine())
             Panel {
-                Line(if (c.isTail) "Tailscale settings" else "VPN details", if (c.isTail)
-                    "Sign-in, devices and exit node" else "Name, folder and WireGuard settings", Icons.Outlined.Settings, {
+                Line(if (c.isTail) "Tailscale settings" else if (c.isChain) "Chain details" else "VPN details", if (c.isTail)
+                    "Sign-in, devices and exit node" else if (c.isChain) "Name, folder and hop order" else "Name, folder and WireGuard settings", Icons.Outlined.Settings, {
                     edit(c)
                 })
-                if (c.isVpn) VpnStartupRow(app, cfg, p, live, c, phase) { manage = "" }
+                if (c.isVpn) {
+                    VpnStartupRow(app, cfg, p, live, c, phase) { manage = "" }
+                    WireChainRow(app, cfg, p, c)
+                }
                 Line("Move to folder", c.vpnGroup.ifEmpty { "No folder" }, Icons.AutoMirrored.Outlined.DriveFileMove,
                     { folderAction = FolderAction.MoveOne(c) })
                 Line("Route apps through ${c.name}", "Choose apps and create a rule", Icons.Outlined.Widgets, { addRule(c) })
@@ -143,7 +153,7 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                     Line("Use as default", "For traffic without a matching rule", Icons.Outlined.Language, { select(c, false) })
             }
             if (c.isVpn && !c.canCarryInternet()) Caption("This VPN only covers some addresses. Choose them in Rules.")
-            else if (c.isVpn && c.values("dns").isEmpty()) Caption("No DNS server in this file. Choose one in Network → DNS.")
+            else if (c.isVpn && c.values("dns").isEmpty()) Caption("No DNS server for this VPN. Choose one in Network → DNS.")
         }
     }
     if (add) Sheet("Add to Network", { add = false }, titleAction = {
@@ -265,7 +275,8 @@ internal fun Servers(app: NetApplication, cfg: Doc, p: Doc, phase: Phase, links:
                     val control = controls["link/${c.id}"]
                     val role = joinFields(cfg.connectionUse(live, c), control?.let { "Automation · $it" }.orEmpty())
                     val startsOnDemand = c.id != live.internet && live.savedIdleMinutes(c.id) > 0
-                    ConnectionCard(c, state, exits[c.id], role, selected, on, startsOnDemand, available && control == null, compact,
+                    val path = remember(c, cfg) { if (c.isChain) cfg.wirePathLabel(c.id).takeUnless { it == c.name } else null }
+                    ConnectionCard(c, state, exits[c.id] ?: path, role, selected, on, c.id in hops, startsOnDemand, available && control == null, compact,
                         edit, favorite, toggle, options = { manage = c.id }) {
                         when {
                             inUse && state?.needsLogin() == true -> FilledTonalButton(onClick = { edit(c) }) { Text("Sign in") }
@@ -319,7 +330,7 @@ private fun VpnSearchField(
 
 @Composable
 private fun ConnectionCard(
-    c: Doc, state: Doc?, exit: String?, use: String, selected: Boolean, on: Boolean, onDemand: Boolean,
+    c: Doc, state: Doc?, exit: String?, use: String, selected: Boolean, on: Boolean, hop: Boolean, onDemand: Boolean,
     available: Boolean, compact: Boolean, edit: (Doc) -> Unit, favorite: (Doc) -> Unit,
     toggle: (Doc, Boolean) -> Unit, options: () -> Unit, action: @Composable () -> Unit,
 ) {
@@ -330,6 +341,7 @@ private fun ConnectionCard(
             if (saved) Icons.Outlined.Star else Icons.Outlined.StarOutline, active = saved) { favorite(c) }
     }
     val label = when {
+        hop && !selected -> "Standalone use off"
         onDemand && !selected -> "Off · On demand when enabled"
         !selected -> "Off"
         onDemand && !on -> "On demand"
@@ -354,13 +366,14 @@ private fun ConnectionCard(
             Switch(checked = selected, enabled = available, onCheckedChange = { toggle(c, it) },
                 modifier = Modifier.semantics {
                     contentDescription = when {
+                        hop -> "Use ${c.name} as a standalone VPN"
                         onDemand -> "Connect ${c.name} on demand"
                         on -> "Connection to ${c.name}"
                         else -> "Connect ${c.name} on start"
                     }
                 })
         }
-        if (exit != null) Caption(exit)
+        if (!exit.isNullOrEmpty()) Caption(exit)
         val latency = if (c.isVpn) state?.optJSONObject("Quality")?.optLong("LatencyMs") else state?.optLong("Latency")
         val timing = latency?.takeIf { inUse && state?.sleeping != true && it > 0 }?.let { " · $it ms" }.orEmpty()
         val role = use.ifEmpty { if (selected) "No traffic assigned" else "" }

@@ -82,7 +82,7 @@ internal fun DatabaseScreen(
                 routes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 choices.isEmpty() -> Line("No available connection with DNS")
                 busy -> Line("Download through", progress?.route ?: choices[id] ?: "Unavailable")
-                else -> RoutePick(cfg, "Download through", id, mapOf("" to "Choose a connection") + choices) {
+                else -> RoutePick(cfg, "Download through", id, mapOf("" to "Choose a connection") + choices, profile = profile) {
                     visit.route = it
                 }
             }

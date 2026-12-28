@@ -20,12 +20,12 @@ private val intervals = linkedMapOf("0" to "Every time", "5" to "5 minutes", "15
     "60" to "1 hour", "360" to "6 hours", "1440" to "1 day", "" to "Custom")
 
 @Composable
-private fun AlertPermission(app: NetApplication) {
+internal fun AlertPermission(app: NetApplication, channel: String = ALERT_CHANNEL) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(true) }
-    LifecycleResumeEffect(Unit) {
+    LifecycleResumeEffect(channel) {
         allowed = context.notificationsAllowed() && context.getSystemService(NotificationManager::class.java)
-            .getNotificationChannel(ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+            .getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
         onPauseOrDispose {}
     }
     if (!allowed) Line("Notifications are off", "Open Android settings", Icons.Outlined.NotificationsOff, {

@@ -170,7 +170,7 @@ private class ActivityWatch(val alert: ActivityAlert, val query: HistoryQuery) {
             val previous = lastAlert[app]
             if (previous != null && inputs.now - previous < alert.cooldownMinutes * 60_000L) continue
             lastAlert[app] = inputs.now
-            out.add(if (row.payload == null) hit else hit.copy(event = row.copy(payload = null)))
+            out.add(if (row.payload == null) hit else hit.copy(event = row.metadataOnly()))
         }
     }
 

@@ -19,8 +19,8 @@ internal enum class RuleStatus(val title: String) { ENABLED("Enabled"), DISABLED
 internal enum class RuleScope(val title: String) {
     APPS("Selected apps"), DOMAINS("Websites"), IPS("IP addresses"), COUNTRIES("Countries"),
     GROUPS("Destination groups"), APP_GROUPS("App groups"), SERVICES("Service groups"), WIFI("Wi-Fi groups"),
-    TRUSTED("Trusted networks"), SCHEDULES("Schedules"), STATE("Device or connection state"), OPERATORS("Operators or AS numbers"),
-    CATALOG("Category or company"), CONDITIONS("Conditions"), ALL("All traffic")
+    TRUSTED("Trusted networks"), SCHEDULES("Schedules"), STATE("App, device or connection state"), OPERATORS("Operators or AS numbers"),
+    CATALOG("Category or company"), USAGE("App traffic or budget"), CONDITIONS("Conditions"), ALL("All traffic")
 }
 
 internal data class RuleQuery(
@@ -52,8 +52,14 @@ internal data class RuleQuery(
             RuleStatus.EXPIRED -> rule.optLong("expires") in 1..now
         }
         if (!matchesStatus || folder != null && folder != rule.ruleGroup) return false
-        if (action == LOCAL_ANSWER && !rule.localAnswer) return false
-        if (action != null && action != LOCAL_ANSWER && action != rule.text("route")) return false
+        val matchesAction = when (action) {
+            null -> true
+            LOCAL_ANSWER -> rule.localAnswer
+            "bandwidth" -> rule.hasBandwidth()
+            "" -> rule.text("route").isEmpty() && !rule.hasBandwidth()
+            else -> action == rule.text("route")
+        }
+        if (!matchesAction) return false
         if (app != null && rule.text("appGroup") !in appGroups && app !in rule.packages()) return false
         return when (scope) {
             null -> true
@@ -63,7 +69,8 @@ internal data class RuleQuery(
             RuleScope.WIFI -> rule.text("networkGroup").isNotEmpty()
             RuleScope.TRUSTED -> rule.text("trustedNetwork").isNotEmpty() || rule.text("networkGroup") in trustedGroups
             RuleScope.SCHEDULES -> rule.text("schedule").isNotEmpty()
-            RuleScope.STATE -> stateConditionFields.any { rule.text(it).isNotBlank() }
+            RuleScope.STATE -> rule.text("phase").isNotEmpty() || stateConditionFields.any { rule.text(it).isNotBlank() }
+            RuleScope.USAGE -> rule.text("trafficMetric").isNotBlank() || rule.text("budgetId").isNotBlank()
             RuleScope.DOMAINS -> rule.text("domains").isNotBlank() || !group?.text("domains").isNullOrBlank()
             RuleScope.IPS -> rule.text("ips").isNotBlank() || !group?.text("ips").isNullOrBlank()
             RuleScope.GROUPS -> rule.text("destinationGroup").isNotBlank()
@@ -146,7 +153,9 @@ internal fun RuleFilters(
                                 if (rules.any { it.localAnswer }) put(LOCAL_ANSWER, LOCAL_ANSWER_LABEL)
                                 for (rule in rules) {
                                     val route = rule.text("route")
-                                    put(route, labels[route] ?: "Unavailable")
+                                    if (rule.hasBandwidth()) put("bandwidth", "Bandwidth and priority")
+                                    if (route.isNotEmpty()) put(route, labels[route] ?: "Unavailable")
+                                    else if (!rule.hasBandwidth()) put("", "Change DNS only")
                                 }
                             }
                         }
@@ -227,12 +236,15 @@ private fun <T : Any> RuleChoice(
 }
 
 private val searchableFields = listOf("name", "description", "apps", "domains", "ips", "countries", "operators", "asns", "ruleGroup", "ports",
-    "category", "companyName", "exceptDomains", "protocol", "network", "ssid", "hours", "resolver", "phase", "route", "fallback", "dns", "answer")
+    "category", "companyName", "exceptDomains", "protocol", "network", "ssid", "hours", "resolver", "phase", "observedApp", "observedPhase",
+    "route", "fallback", "dns", "answer")
 
 @Composable
 internal fun matchingRules(cfg: Doc, profile: Doc, indexed: List<IndexedValue<Doc>>, term: String): List<IndexedValue<Doc>> {
     if (term.isBlank()) return indexed
-    val labels = rememberAppNames(remember(indexed, profile) { indexed.flatMap { it.value.selectedPackages(profile) }.toSet() })
+    val labels = rememberAppNames(remember(indexed, profile) {
+        indexed.flatMap { it.value.selectedPackages(profile) + it.value.text("observedApp") }.toSet() - ""
+    })
     val choices = remember(cfg) { cfg.lookupChoices() + cfg.ruleChoices() + (TAIL_BACKUP to TAIL_BACKUP_LABEL) +
         (LOCAL_ANSWER to LOCAL_ANSWER_LABEL) }
     val groups = remember(profile, cfg, term) {
@@ -243,16 +255,20 @@ internal fun matchingRules(cfg: Doc, profile: Doc, indexed: List<IndexedValue<Do
     return remember(indexed, term, labels, choices, groups, cfg, profile) {
         indexed.filter { (_, rule) ->
             searchableFields.any { rule.text(it).contains(term, ignoreCase = true) } ||
+                labels[rule.text("observedApp")]?.contains(term, ignoreCase = true) == true ||
                 rule.selectedPackages(profile).any { labels[it]?.contains(term, ignoreCase = true) == true } ||
                 ruleItems(rule.text("countries")).any { countryName(it).contains(term, ignoreCase = true) } ||
                 groups.any { (field, ids) -> rule.text(field) in ids } || rule.operatorScope().contains(term, true) ||
                 term.startsWith("AS", true) && rule.networkNumbers().any { "AS$it".contains(term, true) } ||
                 rule.domainScope().contains(term, ignoreCase = true) ||
                 rule.ruleConditions(profile, cfg).contains(term, ignoreCase = true) ||
+                rule.hasBandwidth() && ("Bandwidth".contains(term, true) || rule.bandwidthSummary(cfg).contains(term, true)) ||
+                rule.selectionOverride?.let { "Server selection · ${it.summary}".contains(term, true) } == true ||
                 rule.ruleStopSummary().contains(term, ignoreCase = true) ||
                 listOf("route", "fallback", "dns").any { field ->
-                    rule.has(field) && (field == "route" || rule.text(field).isNotBlank()) &&
-                        choices[rule.text(field)]?.contains(term, ignoreCase = true) == true
+                    val value = rule.text(field)
+                    if (field == "route" && value.isEmpty()) !rule.hasBandwidth() && "Change DNS only".contains(term, true)
+                    else value.isNotBlank() && choices[value]?.contains(term, ignoreCase = true) == true
                 }
         }
     }

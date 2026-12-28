@@ -11,6 +11,10 @@ internal object Native {
         return Doc(output).also { if (it.has("error")) throw InvalidSettings(it.text("error")) }
     }
 
+    fun validateProfile(profile: Doc) {
+        request("validate", doc("settings" to doc("profile" to profile)))
+    }
+
     // Large captures cross JNI as raw chunks to avoid two Base64 conversions per chunk.
     @JvmStatic fun captureChunk(id: String, part: String, index: Int, data: ByteArray): Boolean = try {
         app.history.appendChunk(id, part, index, data)

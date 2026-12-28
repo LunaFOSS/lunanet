@@ -6,7 +6,7 @@ import java.util.UUID
 internal enum class SharedGroup(
     val field: String, val collection: String, val title: String, val plural: String, val hint: String,
 ) {
-    APPS("appGroup", "appGroups", "App group", "App groups", "Apps that share rules, decisions or Activity filters"),
+    APPS("appGroup", "appGroups", "App group", "App groups", "Apps that share rules, budgets, decisions or Activity filters"),
     DESTINATIONS("destinationGroup", "destinationGroups", "Destination group", "Destination groups", "Websites, IP addresses and ranges"),
     SERVICES("serviceGroup", "serviceGroups", "Service group", "Service groups", "Ports and protocols"),
     NETWORKS("networkGroup", "networkGroups", "Wi-Fi group", "Wi-Fi groups", "Trusted networks or exact Wi-Fi names"),
@@ -86,7 +86,8 @@ internal fun Doc.sharedConditions(profile: Doc) = buildList {
 
 internal fun Doc.sharedUses(kind: SharedGroup, id: String): List<Doc> {
     val policy = interactive
-    return (rows("rules") + policy.rows("grants") + policy).filter { it.text(kind.field) == id }
+    val budgets = if (kind == SharedGroup.APPS) rows(BUDGETS) else emptyList()
+    return (rows("rules") + policy.rows("grants") + policy + budgets).filter { it.text(kind.field) == id }
 }
 
 internal fun Doc.sharedProblem(kind: SharedGroup, group: Doc): String? {
@@ -150,7 +151,7 @@ private fun Doc.servicePorts(): List<IntRange>? {
 }
 
 internal fun Doc.checkSharedGroups() {
-    val consumers = rows("rules") + interactive.rows("grants") + interactive
+    val consumers = rows("rules") + interactive.rows("grants") + interactive + rows(BUDGETS)
     for (kind in SharedGroup.entries) {
         val groups = rows(kind.collection)
         val ids = groups.mapTo(hashSetOf()) { it.id }
@@ -189,6 +190,8 @@ internal fun Doc.refreshGroupName(kind: SharedGroup, before: Doc, group: Doc): D
 }
 
 internal fun Doc.sharedReferenceProblem(profile: Doc, cfg: Doc? = null): String? {
+    if (text("budgetId").isNotEmpty() && profile.budget(text("budgetId")) == null)
+        return "Choose a data budget in this profile or clear the budget condition."
     for (kind in SharedGroup.entries) {
         val id = text(kind.field)
         if (id.isNotEmpty() && profile.sharedGroup(kind, id) == null) return "Choose an available ${kind.shortTitle}."

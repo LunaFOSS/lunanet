@@ -12,6 +12,17 @@ internal interface ActivityRecords {
     suspend fun loadPayload(id: String, limit: Int = HTTP_PREVIEW_BYTES): CapturedBytes?
 }
 
+internal class CaptureUnavailable : Exception()
+
+// Copy and export must agree about missing data. A readable packet trace
+// alone is insufficient when the record also promises a stream.
+internal suspend fun ActivityRecords.bookmarkCapture(row: HistoryEntry): CaptureParts? {
+    if (!row.hasPayload && !row.hasPackets) return null
+    val parts = captureParts(row) ?: throw CaptureUnavailable()
+    if (row.hasPayload && !parts.hasStream || row.hasPackets && !parts.hasPackets) throw CaptureUnavailable()
+    return parts
+}
+
 internal data class Investigation(val id: String, val name: String, val note: String = "")
 
 internal data class Bookmark(

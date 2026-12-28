@@ -6,10 +6,12 @@ Tap the magnifier on **Home** or in **Settings** to browse by tab or search for 
 
 | I want to… | Where to start |
 | --- | --- |
-| Switch servers, add a tailnet or use an exit node | [Network](#network) · [Tailscale exit nodes](#tailscale-exit-nodes) · [Profiles](#profiles) |
+| Switch servers, add a tailnet or use an exit node | [Network](#network) · [WireGuard chains](#wireguard-chains) · [Tailscale exit nodes](#tailscale-exit-nodes) · [Profiles](#profiles) |
 | Change settings when I move networks or open an app | [Trusted networks](#trusted-networks) · [Automations](#automations) |
 | Route traffic or restrict access | [Rules](#rules) · [Interactive firewall](#interactive-firewall) · [Groups and schedules](#groups-and-schedules) · [Preview a change](#preview-a-rule-change) |
-| Control website lookups and filtering | [DNS and filters](#dns-and-filters) · [Website rules](#website-rules) · [Domain categories](#domain-categories-and-companies) |
+| Limit transfer speeds or favor an app when the connection is busy | [Bandwidth and priority](#bandwidth-and-priority) |
+| Limit data use or change routes after a threshold | [Data budgets](#data-budgets) · [App traffic rules](#app-traffic-rules) |
+| Control website lookups and filtering | [DNS and filters](#dns-and-filters) · [DNS answer protection](#dns-answer-protection) · [Website rules](#website-rules) · [Domain categories](#domain-categories-and-companies) |
 | Investigate traffic or get notified | [Activity](#activity) · [Bookmarks and investigations](#bookmarks-and-investigations) · [Network reports](#network-reports) · [Saved views and alerts](#saved-views-and-alerts) |
 | Identify a destination | [IP locations](#ip-locations) · [Domain reports](#domain-reports) · [Offline databases](#offline-databases) · [Tools](#tools-and-external-requests) |
 | Manage records, backups or app access | [Configuration history](#configuration-history) · [Saving and clearing](#saving-and-clearing) · [Privacy and storage](#privacy-and-storage) · [Permissions](#android-permissions) · [Appearance](#appearance-and-app-information) |
@@ -68,6 +70,21 @@ To use Proton VPN for most traffic and Mullvad for Firefox, set Proton as the de
 - **Add → New folder** creates a folder. Use **⋮ → Move to folder** on one entry or **Folders → Move connections** for a batch. Renaming a folder updates its routes. Choosing a whole provider or group as a destination uses only its selected WireGuard servers. Tailscale networks in a folder can be chosen individually.
 - **Remove VPN** or **Remove Tailscale network** disconnects the selected client, removes it from every profile and removes its current keys. WireGuard keys can remain in [snapshots](#configuration-history) and exported backups. Rules retain their targets so backups and blocking still apply. Remove any unwanted device registration separately in Tailscale.
 
+### WireGuard chains
+
+A chain is a separate VPN in your library. If you have Florida and Georgia, you can keep both servers and save **Florida → Georgia** and **Georgia → Florida** as two more choices.
+
+1. Open **Network → WireGuard chains → Add chain**. Choose Florida as the entry and Georgia as the exit. Sites see the exit.
+2. Optionally enter a name or choose a folder. Under **Provider**, you can include the enabled chain in automatic selection by provider. Leave the name blank to use the hop names. Tap a hop to replace it, use the arrows to move it or choose **Add hop** to extend the path.
+3. Choose **Save chain**. A new chain starts off in every profile. Saving it leaves your current server connected.
+4. Choose the chain in **Switch VPN**, or enable it in **Network** and select it for a rule, DNS, a backup or a saved device. You can set a chain to [connect on demand](#when-to-connect-a-vpn). To save the opposite direction, add another chain and choose the servers in reverse order.
+
+The switches on the individual VPNs control standalone access. The chain starts its own hops as needed. You can use Florida alone alongside Florida → Georgia because both start with Florida. Using Georgia alone alongside that chain would reach Georgia through two paths. With the same client and server keys, you’ll need to switch between those routes or import separate client configurations. See [WireGuard limits](PROTECTIONS.md#wireguard-chains).
+
+Tap the chain to see each handshake. In **Activity**, open a connection or lookup and expand **Routing and firewall** to see the path it used. **Test a rule → Simulate failures** lets you take a hop offline in a simulation.
+
+**Reverse order** changes the chain you’re editing. Saving a different path affects every profile that uses that chain and can interrupt its open connections. **Remove chain** keeps the individual VPNs. Remove a server from all chains before deleting it.
+
 ### When to connect a VPN
 
 Open **Network → ⋮** on a WireGuard server and choose **When to connect**. You can also tap the server name.
@@ -86,22 +103,48 @@ When a rule, backup, DNS setting or saved device points to a VPN that’s off, y
 
 ### WireGuard server selection
 
-**Keep one default server.** Choose a server by name on Home or use **Network → Use as default** on its card. With several VPNs saved, **Network → Server selection** shows **Fixed server**. Turning on more servers doesn’t split traffic between them. Rules can send specific traffic elsewhere without changing the default. Leave **If it fails** set to **Block until available** to stop affected traffic while the server is down. A backup or an automation can change the path if you set one up.
+**Keep one default server.** Choose a server by name on Home or use **Network → Use as default** on its card. Open **Network → Server selection** to check for **Fixed server**. Turning on more servers doesn’t split traffic between them. Rules can send specific traffic elsewhere without changing the default. Leave **If it fails** set to **Block until available** to stop affected traffic while the server is down. A backup or an automation can change the path if you set one up.
 
-**Let Luna choose automatically.** Use a provider or folder as a route. Each route draws only from the enabled WireGuard servers in that provider or folder.
+**Let Luna choose automatically.** Turn on two or more WireGuard servers in one provider or folder. Choose where to use them.
 
-1. Turn on the servers you want Luna to consider in **Network**.
-2. For the default, open **Server selection → Automatic**, pick a provider or folder, then review and save under **Internet access**. To return to one server, select **Fixed server** and pick it by name. For just a rule, backup or DNS route, use **Choose by provider** or **Any VPN in** a folder in that route’s picker.
-3. **Server selection → Automatic selection** shows where the profile uses these preferences. Under **Prefer**, **Balanced** weighs connection time, consistency, successful connections and transfer speeds. **Fast connections** favors shorter TCP setup times. **High transfer speeds** favors faster downloads or uploads. **Reliable connections** favors successful, consistent connections.
-4. Under **Choose a server**, leave **Per connection** selected or choose **Per app**, **Per destination** or **Per app and destination**. For reuse, choose a duration from one minute to one day. Tap **Save changes**.
+- **For one app**, create an app rule and choose **Any VPN in** a folder for its route. You can keep your default server fixed. Apps can share a folder and still use different selection settings.
+- **For the default**, open **Network → Server selection → Automatic** and select a provider or folder. Review and save under **Internet access**. To switch back, select **Fixed server** and choose a name.
+- **For other rules, backups or DNS**, use **Choose by provider** or **Any VPN in** a folder in the route picker.
 
-For example, to keep a browser on one server across websites, choose **Per app**. To let the same browser use different servers for different sites, choose **Per app and destination**. Luna uses the hostname available at routing time, otherwise the destination IP. Unidentified apps and shared Android DNS requests skip app-specific reuse.
+Under **Network → Server selection → Automatic selection**, open **Profile settings**. For an exception, open **Providers and folders**, pick one and turn off **Use profile settings**. Turn **Use profile settings** back on to remove the exception.
 
-The timer starts with a successful TCP connection, a UDP reply or a successful DNS response. Reuse does not extend it. At expiry Luna compares servers again and may choose the same one. Open connections stay on their server. Unavailable servers, repeated failures and network or profile changes can end reuse early.
+**For one rule**, open **Server selection** in the rule editor and turn off **Use provider and folder settings**. Choose how to balance, reuse or rotate servers. Tap **Done**, then save the rule. For example, a browser can rotate every 30 minutes while a video player keeps one server per destination in the same folder.
 
-Compare servers in **Network → Server selection → Performance · Last 5 minutes** or open **Recent performance** on a WireGuard server. These measurements come from actual app traffic. An idle server may have no samples. TCP setup time includes the destination’s response time. Transfer speeds average busy seconds with at least 32 KiB transferred, with at least two such seconds per direction.
+Luna uses the rule’s settings first, then the provider or folder settings, then the profile settings. Each customized rule keeps its own turns and timers for each group. The override applies when the rule chooses a group for its connection, backup or DNS. A fixed VPN stays fixed. DNS has a separate backup policy.
 
-To see why a request used a particular server, open **Activity → the connection or lookup → Routing and firewall → Server selection**. **Tools → Test a rule** can also show the current choice without creating an assignment.
+**Choose servers by** decides which eligible server gets a new connection when Luna needs to make a choice.
+
+| Choice | How it works |
+| --- | --- |
+| Balanced | Weighs connection time, consistency, successful connections and transfer speeds. |
+| Fast connections, High transfer speeds or Reliable connections | Favors the selected performance measure. |
+| Least busy | Prefers the fewest open and pending connections. |
+| Lowest traffic | Prefers the lowest combined upload and download rate over five seconds. |
+| Round robin | Gives each available server a turn. |
+| Weighted | Set **Server weights** from 1 to 100. Weights of 3 and 1 give the first server about three of every four new choices when both are equally available. |
+| Random | Picks from the available servers at random. |
+
+Luna normally favors healthy running servers. With a balancing option, turn on **Include waiting VPNs** to give [on-demand servers](#when-to-connect-a-vpn) a turn too. Only a server Luna tries needs to start.
+
+**Reuse and rotation** controls when Luna makes another choice. Pick a duration from one minute to one day or enter a custom number of minutes. Tap **Save changes**.
+
+- **Per connection** makes a new choice each time.
+- **Per app**, **Per destination** or **Per app and destination** keeps a choice for up to the selected time. Luna can choose the same server again. For a destination it uses the hostname known at routing time or the IP if the name is unavailable.
+- **Rotate per app → At intervals** starts a timer for each app with its first successful connection, UDP reply or successful DNS lookup through the group. After the interval, the app’s next request tries a different server.
+- **Rotate per app → Between sessions** waits for the app’s last connection through the group to close, then counts quiet minutes. A successful lookup through the group can restart that timer. Switching apps alone doesn’t end a session.
+
+For example, choose **Round robin** and **At intervals** with 30 minutes for a browser folder. A download already in progress stays on its server. The first new connection after 30 minutes uses another suitable server if available. Rotation can wake a waiting VPN. If there’s no suitable alternative, Luna keeps the working server and checks again on the next request. Apps Luna can’t identify and shared Android DNS lookups skip per-app reuse and rotation. See [selection limits](PROTECTIONS.md#automatic-wireguard-choices).
+
+**Check the results.** In **Network → Server selection → VPN traffic and performance**, use **Show traffic for** and **Compare** to see traffic shares, connections opened, open or pending connections, current speed or recent performance. Totals include fixed routes, DNS and tools on each VPN. They survive idle shutdown and reset when the VPN is turned off or rebuilt. A few large downloads can account for most bytes even when each server gets equal turns.
+
+**Performance · Last 5 minutes** and **Recent performance** on a server use real traffic. TCP setup time includes the destination’s response time. Transfer speeds average busy seconds with at least 32 KiB transferred and need two such seconds per direction. Current speed includes idle time.
+
+To see why Luna picked a server, open **Activity → the connection or lookup → Routing and firewall → Server selection**. **Tools → Test a rule** previews a choice without taking a turn. Random choices and live conditions can change the actual result.
 
 ### Trusted networks
 
@@ -185,16 +228,20 @@ All selected conditions must match. Combine an app, network, time window, screen
 
 ## Rules
 
-Open **Your rules → Add rule** to choose a routing, blocking or DNS action. **More targets** adds criteria such as a destination group or country. **Conditions** narrows when the rule applies.
+Open **Your rules → Add rule** to choose a routing, blocking, DNS or bandwidth action. **More targets** adds criteria such as a destination group or country. **Conditions** narrows when the rule applies.
 
 Search across folders or tap the sliders to filter by status, action, scope, folder and selected app. Combine filters to find, for example, disabled website blocks for a browser. Results keep their original priority numbers.
 
 A new rule starts at the top. With two or more rules, tap the up/down arrows (**Reorder rules**) to see the full order across folders. Drag a handle to move a rule, or tap it to enter a position or choose **First** or **Last**. From a filtered list, use **⋮ → Set priority** on the rule. Moving a rule leaves its folder unchanged.
 
+Open a rule’s **⋮** menu and choose **Duplicate rule** to edit a copy. Saving adds it at the top with its own priority, in the same folder. **Delete rule** opens the same confirmation as the editor. You can preview the impact before removing it.
+
 Luna applies every matching rule in order. For example, you can send an app outside the VPN and use a later rule to block that app from a specific IP.
 
 - A block wins over a route. **Local network only** blocks nonlocal destinations. A DNS block applies to lookups. Any matching **Skip filter lists** setting skips lists, while firewall blocks still apply.
 - If rules choose different connections, the earliest choice and its backup have priority. The same priority applies separately to DNS. **Use the default connection** chooses the profile route, including automatic Tailscale routing where applicable.
+- To try a specific VPN first and then use whichever default is current, choose **If that fails → Use the default connection**. If you change the default later, this rule follows it. Luna skips routes already tried and stops after this backup. A default that allows regular internet can send traffic outside the VPN. For a saved device, **Follow saved device paths** uses only that device’s other available paths.
+- Each matching [bandwidth limit](#bandwidth-and-priority) applies. The first matching rule that sets traffic priority wins.
 - **More options → Later rules** defaults to **Keep checking**. Choose **Skip when this rule matches** to make an exception to later rules, including later blocks.
 - **Skip when a condition fails** stops before applying this rule if a condition such as a schedule, service or device state fails. Both stop options only affect traffic that matches the selected apps and destinations. Disabled and expired rules never stop processing. Earlier decisions, profile restrictions and filter lists still apply unless lists were explicitly skipped.
 
@@ -217,6 +264,35 @@ For example, use these rules in order to give Firefox a private exception and re
 - Combine network, Wi-Fi name, time, app activity, ports and protocols with [shared groups and schedules](#groups-and-schedules) and [device or VPN conditions](PROTECTIONS.md#device-and-connection-conditions). All selected conditions must match. A rule can also expire.
 - Under **Conditions → Trusted network**, choose a [saved network](#trusted-networks) and **On this network** or **Outside this network**. Outside includes mobile data and Ethernet. If the result is unknown and the rest of the rule matches, Luna blocks the request.
 - **Tools → Test a rule** calculates the decision without sending traffic. Inspect matching rules, stops, lists, route candidates and the effect of a failed connection. Open an event in **Activity** and tap **Rules** to see its matches and why processing stopped. **Routing and firewall** shows the connection attempts. For very large sets of matches, history keeps about 64 KiB of rule labels per event along with the total count and deciding rule. The simulator lists all matches.
+
+### Bandwidth and priority
+
+To keep cloud backups from crowding out a video call, open **Rules → Your rules → Add rule → Bandwidth and priority**.
+
+1. Set an **Upload limit** a little below your usual upload speed. For a connection that reliably uploads at 10 Mbps, try 9 Mbps. Leave **Download limit** blank. Turn on **Apply to all traffic** and save.
+2. Create a second bandwidth rule for the calling app. Choose **High** under **Traffic priority** and leave both speed fields blank. Save the rule.
+3. Start a call and a backup. Open **Activity**. **Waiting for bandwidth** means the transfer is queued. **Speed limited** means it spent time waiting. Open the event to see the limits, priority, rule names and accumulated upload and download waits.
+
+A limit belongs to the rule. All matching apps and connections share it. To limit only the backup app, create just one rule for that app. To share a limit across an entire VPN, choose the VPN under **Apply bandwidth controls on** and select **Apply to all traffic**. You can also select a provider, folder or direct traffic. Luna checks the connection actually used, including a backup. The selector leaves routing and DNS choices alone.
+
+Every matching limit applies. If an app has a 5 Mbps limit within a 9 Mbps shared limit, it can use at most 5 Mbps and competes with other apps for the 9 Mbps. A blank field adds no limit in that direction. **Mbps** and **kbps** measure bits per second. **MB/s**, **kB/s** and **B/s** measure bytes per second. 8 Mbps equals 1 MB/s.
+
+**High**, **Normal** and **Low** give competing apps more or less of a shared limit. **Inherit** lets another rule choose. Without a choice Luna uses Normal. If the limit has room, any one app can use it all. Priority by itself leaves transfer speeds unchanged. The editor warns when the profile has no enabled, unexpired speed limit. You can save anyway and find these rules again under **Rules → Review → Priority without a speed limit**. Make sure the priority rule and the limit cover the same traffic. See [how Luna shares bandwidth](PROTECTIONS.md#bandwidth-and-priority).
+
+Use **Tools → Test a rule** to check which limits and priority would apply. A test sends no traffic and cannot predict wait times. For a daily, weekly or monthly allowance, use [data budgets](#data-budgets).
+
+### App traffic rules
+
+Open a rule and expand **Conditions → App traffic and budgets**. Choose either condition or use both together.
+
+- **Count per app** checks each app separately. Choose uploads, downloads, total data or connections opened. Set the threshold and select **Last minute**, **Last hour**, **Last 24 hours** or **Today**. Today starts at local midnight. TCP and UDP connections count once when opened. DNS lookups contribute bytes only.
+- **Budget exhausted** checks the total for a whole [data budget](#data-budgets). Pick an existing budget or **New budget**. The rule can target different apps and networks from those that used the allowance. A disabled budget never matches.
+
+For example, to block new mobile connections from a backup app once it uploads 100 MB over mobile data today, choose that app and **Block**. Set **Network** to **Mobile data**. Under **Count per app**, choose **Upload**, **100 MB**, **Today** and **Count traffic on → Mobile data**. The first network choice limits where the rule applies. The second limits which transfers count.
+
+Counting starts when Luna monitors that app, period and network in the active profile. Earlier History stays separate. A threshold affects new requests. Existing transfers can continue. To stop a transfer at a limit, use **Block at the limit** on a budget. If an otherwise matching rule needs an unavailable count, Luna blocks the request.
+
+In **Tools → Test a rule → Test conditions → App traffic and budgets**, try values below and at the threshold. A test amount applies across all byte counts, networks and periods. **All enabled budgets** lets you simulate exhaustion across the profile. These tests leave counters unchanged. Check **Activity → the event → Routing and firewall** for the recorded decision.
 
 ### Local DNS answers
 
@@ -306,6 +382,14 @@ For example, select a *Streaming* app group, choose a VPN, then open **Condition
 
 In **Activity**, open the app filter and choose **App group** to show or hide its members. A saved view and its alerts follow the selected group even when you switch profiles. Editing a group shows its uses and lets you preview changes before saving. Remove references before deleting a group. Group edits preserve rule priority.
 
+### Check another app’s activity
+
+To stop downloads while a video calling app is in the foreground, make a block rule for the download app. Under **Conditions → App activity and time → Check another app**, select the calling app and choose **Foreground**. **App making the connection** still refers to the download app. You can use the same condition with routing and DNS actions. To remove the check, choose **Last observed activity → Clear condition**.
+
+Turn on **Settings → Permissions and app lock → App state access** and allow Android usage access. Luna uses the last resume or pause Android reported. A call can continue after you leave the foreground. If the reading is unavailable, Luna blocks otherwise matching traffic. See [limits of app observations](PROTECTIONS.md#observing-another-app).
+
+Try **Foreground**, **Background** and **Unavailable** in **Tools → Test a rule → Test conditions**. A History preview uses only observations recorded with each event.
+
 ### Destination groups and network operators
 
 Put related names, IPs, ranges and subnets together. For example, use **All lists (AND)** with an app and a group of home servers. DNS lookups match a group by the name being queried.
@@ -373,9 +457,54 @@ When only Tailscale has a route to that private address, Luna Net skips the dire
 **Network → DNS → Use the requesting app’s connection** sends ordinary DNS lookups through the app’s selected route, using that connection’s DNS servers. A browser routed through Proton can keep Proton DNS while a private name uses Tailscale MagicDNS. Android sometimes resolves names on behalf of apps and supplies only a system identity.
 
 - Luna Net reads standard DNS questions and replies already crossing its VPN interface. Passive matching adds no lookups. App-managed encrypted DNS and Android Private DNS can limit visibility. IP, port and app rules still work with the available information.
-- TCP and UDP port 53 use the configured resolver. A DNS override can change the resolver or its route independently. Use a numeric server IP for ordinary DNS or add a certificate hostname for DNS over TLS on port 853. If resolution fails, only an explicit DNS backup can change the route. A valid DNS error response goes back to the app.
+- TCP and UDP port 53 use the configured resolver. A DNS override can change the resolver or its route independently. If resolution fails, only an explicit DNS backup can change the route. A valid DNS error response goes back to the app unless an answer check blocks it.
 - **Rules → Lists & groups → Filter lists** accepts hosts files, domains, simple `||domain^` entries, IPs, CIDRs and ranges. An allowlist overrides list blocks. Explicit firewall blocks still apply.
 - To update a list automatically, choose a public HTTPS URL and download route, download once and enable daily updates. The list and profile must be active. Downloads reject redirects and private endpoints, stop at 4 MiB and keep the existing list on failure.
+
+### DNS servers and backup
+
+Open **Network → DNS**. Choose where lookups go, then open **DNS servers and backup**. Leave the address blank to use the selected connection’s servers or enter the numeric IPv4 or IPv6 address your resolver provides. Use **Change DNS only** in a rule to give particular apps or names a different route or server.
+
+| DNS protocol | What to enter alongside the IP | Default port |
+| --- | --- | --- |
+| Plain DNS | No other fields | 53, UDP or TCP |
+| DNS over TLS | Certificate hostname | 853, TCP |
+| DNS over HTTPS | Certificate hostname and HTTPS path, usually `/dns-query` | 443, TCP |
+| DNS over QUIC | Certificate hostname | 853, UDP |
+
+For example, if a provider lists `https://dns.example.org/dns-query`, put `dns.example.org` in **Server hostname** and `/dns-query` in **HTTPS path**. Use the provider’s IP for that service. Luna verifies the hostname on the certificate. Leave **Server port** blank unless the provider specifies a different port. HTTPS uses POST and accepts paths of up to 255 characters with letters, digits, slashes, dots, underscores, hyphens and tildes. Query strings, redirects and sign-in pages are unsupported.
+
+**If the DNS servers fail** is independent of the backup for app traffic. You can choose the same connection with a different DNS server, or another connection with its own server. For example, if your network sometimes blocks UDP, try QUIC first and HTTPS on the same VPN as backup. To keep both attempts encrypted, configure an encrypted protocol for **each** server. A blank backup address uses that connection’s own DNS, which can be plain. A custom server can bypass a VPN provider’s filtering. Turn off **Use profile DNS backup** in a rule to keep private names on its selected servers.
+
+Open a lookup in **Activity → DNS records** to see the actual server, protocol, port, time and earlier attempts. **Routing and firewall** shows the route choice. A valid error such as NXDOMAIN ends the lookup. A connection failure or timeout can trigger another attempt within the [DNS limits](PROTECTIONS.md#dns-protection).
+
+### DNS cache
+
+Open **Tools → DNS cache** or **Network → DNS → DNS cache**. Search the current snapshot by app, name or IP. Tap an entry for the answer lifetime, remaining time, source and original lookup when retained. The countdown updates while open. Refresh for new answers.
+
+Luna remembers associations to help identify new connections. It never serves a cached answer in place of a new lookup. Names expire after the shortest relevant record lifetime or five minutes, whichever comes first. Several names can share an IP. In that case a recent name can appear as a hint, but cannot decide the route.
+
+- **Isolate DNS by app** applies to the displayed profile. By default Luna checks an app’s own answers first, then answers attributed to the Android resolver or an unknown app. Turn isolation on to ignore shared answers for connection matching. Shared entries remain visible. Website rules can miss a name if Android resolved it and the connection doesn’t reveal it.
+- Clear one entry, a displayed name across apps, one app, shared entries or the whole snapshot. Confirm the scope before clearing. Newer replies, existing connections, Activity and caches in Android and other apps are unaffected.
+
+### DNS answer protection
+
+Open **Network → DNS → DNS answer protection** or **Rules → Lists & groups → DNS answer protection**. Both checks start **Off** in each profile. Start with **Warn in Activity** to see which lookups would be affected. **Block** sends a refusal to the app if the answer fails a check. Tap **Save DNS protection** to apply your choices.
+
+- **CNAME aliases** checks the other names a DNS server returns for the name an app requested. For example, a lookup for `images.example` might point to `cdn.example`. If a filter list blocks that target, Activity shows the alias and the matching list. Enable a domain blocklist under **Rules → Lists & groups → Filter lists** first.
+- **Private addresses** checks whether the answer points to a local or private address. This can help prevent DNS rebinding. Home servers, work networks and DNS services that return `0.0.0.0` for unwanted sites can also trigger the check. A warning alone doesn't establish an attack. Luna skips both checks for its own local answers, saved device names and MagicDNS.
+
+In **Activity → All filters → DNS protection**, choose **Warnings**, **Blocked answers** or **Exceptions used**. Open a lookup to see the evidence. A blocked question stays on the phone. A blocked answer means the resolver received the question and Luna withheld the reply.
+
+#### Allow a name temporarily
+
+1. Open the lookup and tap **Add DNS exception** for the app or all apps. You can also open **DNS answer protection → DNS exceptions → Add DNS exception** in the original profile.
+2. Choose the check to skip. A **Requested name** exception covers a filter list block on the exact question. A **CNAME alias** exception also requires the exact target. A **Private address check** exception allows private addresses for that name. Use it only for a service you trust.
+3. Check **Applies to**. A specific app must be identifiable for the exception to work. **All apps** includes unidentified lookups. Choose a duration and tap **Save exception**. The default is 15 minutes. **Never expires** keeps the exception until you remove it.
+
+**DNS exceptions** shows the expiry time. Open an entry to change, renew or remove it. Each new lookup after expiry follows the current profile policy unless another exception still applies. An exception leaves other DNS checks, explicit blocks and connection rules in effect. A previously cached answer or open connection may continue to work.
+
+To test without sending a query, open **Tools → Test a rule → DNS lookup → Simulate a DNS answer**. Enter the aliases and IPs the resolver might return. A History preview reuses recorded evidence and marks missing or incomplete evidence as unknown. See [what the checks cover](PROTECTIONS.md#dns-answer-checks).
 
 ## Activity
 
@@ -423,6 +552,25 @@ Open **Packets → Inspect packets** and pick a packet. Expand **Packet fields**
 
 [Interpreting captures](CAPTURE_COMPARISON.md) explains name evidence, packet and payload totals, HTTP inspection, encryption, and the differences between PCAP, HAR, JSON and raw exports.
 
+### Data budgets
+
+To share a monthly mobile allowance between two streaming apps, open **Activity → Data usage → Data budgets**. Choose the profile to edit, then tap **New budget**.
+
+1. Name it *Streaming*, enter **5** and select **GB**. Under **Reset schedule**, choose **Monthly** and enter your billing day. Resets happen at local midnight. A day missing from a shorter month moves to its last day. You can also reset daily or on a chosen weekday.
+2. Under **Traffic to count**, choose **Selected apps** and pick both apps, then choose **Mobile data**. You can also choose all apps, a single app or a shared app group. Network choices include Wi-Fi, all networks and networks Android marks as metered.
+3. Leave **Route** at **All routes** or narrow it to direct traffic, a VPN, a Tailscale network, a WireGuard provider or a VPN folder. Luna counts the route that actually carries the transfer, including a backup.
+4. Turn on **Warn before the limit** and enter **80** for a warning at 4 GB and a limit notice at 5 GB. Turn on **Block at the limit** to stop matching transfers and block new ones until reset. Other apps and routes remain subject to their own rules. Tap **Save budget**.
+
+For a shortcut, open an individual daily total and tap **Create data budget** to start with its app and Wi-Fi or mobile network. **Use Data usage filters** in a new budget copies compatible app, network and route selections.
+
+**Data budgets** shows used and remaining data, the next reset and a projection based on the average rate since counting began. **View activity** opens retained History for whole days, using current names and app selections. History can’t filter by metering or VPN folder.
+
+**Reset counter** clears this budget’s count and keeps the scheduled date. Changing the schedule clears the count after confirmation. Editing filters or the limit keeps it. Turn off **Enable budget** to pause counting, warnings and blocking.
+
+Warnings apply to each budget’s combined total. A transfer that crosses both thresholds between updates can produce just the limit notice. Turning off warnings silences both notices. Android notification settings affect delivery. Counting and blocking work independently of notifications and [saved view alerts](#saved-views-and-alerts).
+
+**Check your provider’s balance for billing.** Luna counts forwarded app data and upstream DNS while the profile runs. VPN overhead, Luna’s tools and traffic outside Luna can make the provider’s total different. Leave a margin below your allowance. See [what counts and when blocking applies](PROTECTIONS.md#data-budgets-and-app-traffic).
+
 ### Capture files
 
 1. Go to **Tools → Capture files → Open capture**. Choose a PCAP or PCAPNG file. You can use a file from **Record live packets**, a History export or another recorder.
@@ -462,7 +610,7 @@ Tap an **app icon** in Activity for its report. Tap the rest of the row to inspe
 - Open a highlight, app, destination or breakdown to see the contributing events. **Direct internet** counts active or completed direct traffic to public IPs. **Routes** also shows local traffic and unsuccessful attempts. **Matched rules** can count a request under several rules. **Rules and approvals** shows the current profile’s settings for that app.
 - **Companies** and **Services** use domain classifications. **Network operators** and **Autonomous systems** use the network behind a destination IP. A hosting provider can carry many unrelated services. Ghostery and Tracker Radar provide separate company views when installed. **≈** marks results that include names inferred from DNS.
 - **Watch traffic** creates a saved view and alert for future matches. Review the scope and time period before saving. An alert from a recurring pattern watches traffic to that service at any interval.
-- **Create rule** opens an editable draft. Choose the action and review the targets before saving. A tracker directory without a matching rule field supplies the observed names. When you start from an outcome such as a block, choose a destination first. A past result such as upload volume can trigger an alert but cannot determine a route before a connection starts.
+- **Create rule** opens an editable draft. Choose the action and review the targets before saving. A tracker directory without a matching rule field supplies the observed names. When you start from an outcome such as a block, choose a destination first. To change routes after an app uploads a given amount, add an [app traffic condition](#app-traffic-rules).
 
 #### Direct traffic and DNS routes
 
@@ -541,6 +689,7 @@ Use **Filters → Category** to combine categories or include unclassified names
 ### Saving and clearing
 
 - **Save new activity** starts off. You can inspect activity until Luna Net stops. Turn saving on to retain new events, captures and daily totals. Turning it off pauses saving and leaves earlier records available. A connection that spans a pause stays temporary.
+- Enabled [data budgets](#data-budgets) and [app traffic rules](#app-traffic-rules) keep separate encrypted counters on this device. Pausing, clearing or cleaning up History leaves those counters intact.
 - **How much to capture** defaults to 4 KiB for each direction of application data and each direction of IP packets. Choose a preset, **Custom…** in whole KiB, MiB or GiB, or **No limit** for new connections. Unlimited capture can fill storage before cleanup runs.
 - **Automatic cleanup** has separate limits for history and captured data. [Bookmarks](#bookmarks-and-investigations) are stored and deleted separately. **History size** counts event details and daily totals. **Capture storage** counts packet and application bytes. The limits add together. Both default to 128 MiB, for up to 256 MiB of completed activity before database overhead. History defaults to seven calendar days with no event count limit.
 - **Keep captures for** defaults to **Same as history**. Choose a shorter period to keep recent captures alongside a longer record of connections. For example, keep history for 90 days and captures for 7. Older entries still show destinations, rules, DNS information and traffic totals. Deleting an entry always removes its capture.
@@ -580,6 +729,14 @@ In **History**, filter by Ghostery service, company or category and Tracker Rada
 **DNS** and **WHOIS** in Tools and inside a record let you check a name or address. **Reload routes and DNS servers** updates local choices. **Run** and **Repeat** send requests through the displayed route.
 
 DNS checks send the question to the selected resolver. WHOIS uses HTTPS [RDAP](https://www.icann.org/rdap) and the IANA directory to contact the registry for the displayed public address or registrable domain. These tools, database downloads and filter list downloads use their selected route outside ordinary per-app rules. The profile’s direct access restriction and global protections covering Luna Net still apply.
+
+### Compare DNS servers
+
+Open **Tools → Compare DNS servers**, or use the shortcut in **Network → DNS** or a DNS lookup. **Past performance** uses recorded Activity and works with Luna stopped. It groups attempts by server, protocol and route. Expand a row for replies, timeouts, backup use, interruptions and answers blocked by Luna. Average times include connection setup and valid DNS error replies. They exclude other attempts and local bandwidth waits. Refresh to include new activity. Only attempts recorded with server timing contribute to the averages.
+
+To compare live answers, start Luna Net, enter a name and select a record type, or enter an IP for a reverse lookup. Choose **Add DNS server** for each of two to four server and route combinations. A custom server here applies only to this comparison. Review the list, then tap **Compare answers**. Each selected resolver receives the question through the displayed connection. A selected VPN can start on demand. There is no automatic fallback or unselected comparison.
+
+Expand a result for records and lifetimes. Luna compares complete answers without relying on record order or TTL. A timeout or partial reply can leave the comparison incomplete. Different answers can be legitimate, for example when a service sends nearby users to different servers. The comparison does not change DNS settings, populate the DNS cache or add events to Activity.
 
 ### Check public IP
 
@@ -636,7 +793,7 @@ In **Settings → Permissions and app lock**, turn on **Require screen lock** to
 
 Switching apps keeps your place, including when you need to unlock Luna Net on return. If Android has ended the process, restoring the task brings back only the main tabs you visited. Searches, drafts and open records stay in memory.
 
-Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, saved devices, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and required VPNs. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
+Under **Settings → Export and import**, choose **Export settings** to save a password-protected file. Select profiles, individual VPNs, saved devices, global protections, Activity views, theme colors or interface size. A profile includes its rules, filter lists and the connections it uses. You can also select a chain by name. Each selected chain includes all its underlying WireGuard configurations. Selecting just an individual server exports only that server. A view includes its search, filters and alert settings. Imported views are added as copies with alerts off. The file includes the selected WireGuard private keys. Keep the password and original configurations safe.
 
 A selection includes the trusted networks it needs. The full network setup includes automations. An **Unrecognized Wi-Fi** action depends on every trusted network, so the full export includes them all. Imports merge trusted networks. Review the resulting list if you use that action. A conflicting name or different checks for the same identity stop the import.
 
@@ -644,7 +801,7 @@ A saved device includes its services, ordered paths, Wi-Fi name restrictions and
 
 Imported global protections apply alongside existing ones, even when replacing the network setup. Selecting a protection includes its required VPN when available. A local protection that needs a removed VPN stays in effect. Review it under **Rules → Firewall → Global protections** before allowing a replacement.
 
-Profiles include their groups, schedules and VPNs referenced by status conditions. Transfer an Activity view together with its group’s profile to keep the link. If you transfer the view alone, it keeps the current list of apps. Replacing profiles also preserves existing views as fixed lists when their groups are removed.
+Profiles include their groups, schedules, data budgets and VPNs referenced by status conditions. Copies, settings exports and configuration snapshots include budget definitions and rule thresholds. Usage counters stay with the original profile on this device. Transfer an Activity view together with its group’s profile to keep the link. If you transfer the view alone, it keeps the current list of apps. Replacing profiles also preserves existing views as fixed lists when their groups are removed.
 
 **Import settings** opens a review before making changes. A backup must identify which sections it contains. If that list is missing, use a version that can read the file to export a new copy.
 
@@ -660,7 +817,7 @@ Android’s VPN permission lets Luna Net filter and forward traffic. The foregro
 
 | Optional access | What it enables |
 | --- | --- |
-| Notifications | Connection status and speeds, firewall prompts and Activity alerts |
+| Notifications | Connection status and speeds, firewall prompts, Activity alerts and data budget warnings |
 | Nearby devices on Android 17 and later | Direct access to local devices and LAN DNS servers |
 | Precise location | Wi-Fi names and access point identifiers for network details and Wi-Fi matching |
 | Background location | Wi-Fi name matching for rules, profiles and saved devices while other apps are open |

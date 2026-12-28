@@ -141,7 +141,7 @@ internal class SavedDeviceScreenTest {
         ui.onNodeWithText("Save service").assertIsNotEnabled()
         ui.onNodeWithText("Port").performTextReplacement("8096")
         ui.onNodeWithText("Save service").performScrollTo().performClick()
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("Save service").fetchSemanticsNodes().isEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodes(dialogWithText("Service name")).fetchSemanticsNodes().isEmpty() }
         ui.awaitText("Jellyfin")
         ui.preview("saved-device", dialogWithText("Add service"))
         ui.onNodeWithText("Jellyfin").performScrollTo().performClick()

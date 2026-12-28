@@ -4,17 +4,27 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.time.ZoneId
 
-internal val reportFields = linkedMapOf(
-    HistoryField.APP to "Apps",
-    HistoryField.DEVICE to "Saved devices",
-    HistoryField.DEVICE_SERVICE to "Saved services",
-    HistoryField.DEVICE_PATH to "Device paths",
-    HistoryField.COMPANY to "Companies",
-    HistoryField.OPERATOR to "Network operators",
-    HistoryField.ASN to "Autonomous systems",
-    HistoryField.GHOSTERY_OWNER to "Ghostery companies",
-    HistoryField.RADAR_OWNER to "Tracker Radar companies",
+internal val reportBreakdowns = mapOf(
+    HistoryField.APP to "Apps", HistoryField.DESTINATION to "Destinations", HistoryField.DOMAIN to "Domains",
+    HistoryField.IP to "IP addresses", HistoryField.COUNTRY to "Countries", HistoryField.COMPANY to "Companies",
+    HistoryField.SERVICE to "Services", HistoryField.CATEGORY to "Categories",
+    HistoryField.DEVICE to "Saved devices", HistoryField.DEVICE_SERVICE to "Saved services",
+    HistoryField.DEVICE_PATH to "Device paths", HistoryField.DEVICE_IP to "Device IPs", HistoryField.VIRTUAL_IP to "Virtual IPs",
+    HistoryField.DEVICE_RESULT to "Device responses",
+    HistoryField.OPERATOR to "Network operators", HistoryField.ASN to "Autonomous systems",
+    HistoryField.TUNNEL to "Routes", HistoryField.PROVIDER to "VPN providers",
+    HistoryField.NETWORK to "Networks", HistoryField.PHASE to "App activity", HistoryField.DNS_RESPONSE to "DNS responses",
+    HistoryField.GHOSTERY_OWNER to "Ghostery companies", HistoryField.RADAR_OWNER to "Tracker Radar companies",
+    HistoryField.GHOSTERY_CATEGORY to "Ghostery categories", HistoryField.RADAR_CATEGORY to "Tracker Radar categories",
+    HistoryField.PROTECTION to "Global protections", HistoryField.LIST to "Blocklists",
+    HistoryField.PROTOCOL to "Transports", HistoryField.PORT to "Ports",
 )
+
+// Only these breakdowns open a subject report, in the order shown in the index.
+internal val reportFields = listOf(
+    HistoryField.APP, HistoryField.DEVICE, HistoryField.DEVICE_SERVICE, HistoryField.DEVICE_PATH,
+    HistoryField.COMPANY, HistoryField.OPERATOR, HistoryField.ASN, HistoryField.GHOSTERY_OWNER, HistoryField.RADAR_OWNER,
+).associateWith { reportBreakdowns.getValue(it) }
 
 internal data class ReportSubject(val field: HistoryField, val value: String) {
     val query get() = HistoryQuery(exact = mapOf(this.field to value))
@@ -85,7 +95,7 @@ internal suspend fun reportSnapshot(
             segment.highest = maxOf(segment.highest, event.recordingIndex)
             segment.count++
         }
-        if (event.payload == null) event else event.copy(payload = null, storedPayload = event.hasPayload)
+        event.metadataOnly()
     }
     return ReportSnapshot(rows, now, state.sessionStart, segments.filterValues { it.highest > it.count }.keys,
         ZoneId.systemDefault(), databases, trackers, partial = state.restoring)
@@ -134,14 +144,14 @@ internal suspend fun HistoryResult.reportFindings(catalog: DomainCatalog = Domai
             }
         }
         val metadata = if (event.details.contains("\"matches\"") || event.details.contains("\"interactive\""))
-            try { Doc(event.details) } catch (_: org.json.JSONException) { null } else null
+            event.detailFields() else null
         // The deciding rule can be outside a long, truncated list of matches.
         if (event.rule.isNotEmpty()) rules.getOrPut(event.rule) { mutableListOf() }.add(event)
         for (name in metadata?.values("matches")?.distinct().orEmpty()) if (name.isNotEmpty() && name != event.rule)
             rules.getOrPut(name) { mutableListOf() }.add(event)
         val decision = metadata?.text("interactive").orEmpty()
         if (decision.isNotEmpty()) {
-            val action = if (event.status == "blocked") "Blocked" else "Approved"
+            val action = if (event.status == "blocked" && !event.refusedAnswer && event.reason != "Data budget") "Blocked" else "Approved"
             val label = when (decision) {
                 "once" -> "$action once"
                 "temporary" -> "$action temporarily"

@@ -156,7 +156,7 @@ private fun ColumnScope.RecordList(context: ReportContext, subject: ReportSubjec
                 TextButton({
                     val draft = options?.first
                     if (draft == null) chooseTarget = true
-                    else context.edit(RuleDraft(draft, entries.first().copy(payload = null)))
+                    else context.edit(RuleDraft(draft, entries.first().id))
                 }, enabled = options != null) {
                     Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -213,7 +213,7 @@ internal fun ReportDetailPages(
                 delete = if (!state.ready || deleting?.running == true) null else ({ context.delete(row.id) }),
                 report = openReport,
                 openLibrary = { investigating = true },
-                onRule = { context.edit(RuleDraft(it, row.copy(payload = null))) })
+                onRule = { context.edit(RuleDraft(it, row.id)) })
         }
     }
     related?.let { filter ->
@@ -271,7 +271,7 @@ private fun RuleFromDestination(
         LaunchedEffect(target) {
             val draft = query.reportRule(listOf(row), companies, target)
             selected = null
-            if (draft != null) edit(RuleDraft(draft, row.copy(payload = null)))
+            if (draft != null) edit(RuleDraft(draft, row.id))
         }
     }
 }

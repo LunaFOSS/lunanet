@@ -151,7 +151,7 @@ internal fun ModePanel(
             }
             if (showServer || mode.tailscale || plan != null) HorizontalDivider()
             if (showServer) {
-                val detail = selectedVpn?.displayServer() ?: if (hasVpn) "Choose a saved VPN" else "Import a WireGuard file"
+                val detail = selectedVpn?.let { cfg.wireServerLabel(it) } ?: if (hasVpn) "Choose a saved VPN" else "Import a WireGuard file"
                 if (quickSwitch == null) {
                     Line("Default VPN", detail, Icons.Outlined.VpnKey, { if (hasVpn) picker = NetMode.VPN else import() })
                 } else BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -221,7 +221,7 @@ internal fun ModePanel(
     }, belowFirst = session)
     if (help) ImportHelp({ help = false }, import)
     picker?.let { kind ->
-        ModeConnections(cfg, choice, kind, { picker = null }, { updated -> picker = null; change(updated) }) {
+        ModeConnections(cfg, p, choice, kind, { picker = null }, { updated -> picker = null; change(updated) }) {
             if (kind == NetMode.VPN) import() else addTail()
         }
     }
@@ -230,7 +230,7 @@ internal fun ModePanel(
 internal fun Doc.displayServer() = listOf(text("provider"), name).distinct().filter { it.isNotBlank() }.joinToString(" · ")
 
 @Composable
-private fun ModeConnections(cfg: Doc, choice: ModeChoice, kind: NetMode, close: () -> Unit,
+private fun ModeConnections(cfg: Doc, p: Doc, choice: ModeChoice, kind: NetMode, close: () -> Unit,
     select: (ModeChoice) -> Unit, add: () -> Unit) {
     val vpn = kind == NetMode.VPN
     var query by remember { mutableStateOf("") }
@@ -254,7 +254,7 @@ private fun ModeConnections(cfg: Doc, choice: ModeChoice, kind: NetMode, close: 
         SheetList {
             vpnRows(matches, folders, query.isNotBlank(), if (vpn) setOf(choice.vpnId) else selected.toSet()) { c ->
                 val detail = if (vpn && !c.readyForQuickConnect) c.infoLine() + " · Check network or DNS settings" else c.infoLine()
-                Line(c.name, detail, if (c.optBoolean("favorite")) Icons.Outlined.Star else null, {
+                Line(c.name, joinFields(detail, cfg.wirePathLabel(c.id)), if (c.optBoolean("favorite")) Icons.Outlined.Star else null, {
                     if (vpn) select(choice.copy(vpnId = c.id))
                     else selected = if (c.id in selected) selected - c.id else selected + c.id
                 }) {

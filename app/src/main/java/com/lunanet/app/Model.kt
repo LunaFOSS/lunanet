@@ -16,6 +16,17 @@ internal fun Doc.change(vararg pairs: Pair<String, Any?>) = Doc().also { out ->
     pairs.forEach { out.put(it.first, it.second) }
 }
 
+// Most edits share the unmodified objects. Compare changed branches without
+// serializing an entire profile or a multi-megabyte filter list twice.
+internal fun sameContent(a: Any?, b: Any?): Boolean = when {
+    a === b -> true
+    a is Doc && b is Doc -> a.length() == b.length() &&
+        a.keys().asSequence().all { key -> b.has(key) && sameContent(a.opt(key), b.opt(key)) }
+    a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+        (0 until a.length()).all { sameContent(a.opt(it), b.opt(it)) }
+    else -> a == b
+}
+
 internal fun Doc.text(key: String, default: String = "") = if (isNull(key)) default else optString(key, default)
 internal fun Doc.rows(key: String) = optJSONArray(key)?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty()
 internal fun Doc.values(key: String) = optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
@@ -39,19 +50,6 @@ internal fun Doc.replace(key: String, item: Doc, first: Boolean = false): Doc {
 }
 
 internal fun Doc.without(key: String, id: String) = change(key to JSONArray(rows(key).filterNot { it.id == id }))
-// Attach global policy only at the engine boundary. A profile change or
-// snapshot restore must never discard a protected or retired address.
-internal fun Doc.withProtections(cfg: Doc): Doc {
-    val protections = cfg.optJSONArray("protections")
-    val devices = cfg.optJSONArray("devices")
-    val retired = cfg.optJSONArray("retiredVirtual")
-    val networks = cfg.optJSONArray(TRUSTED)
-    return if (opt(TRUSTED) === networks && opt("protections") === protections && opt("devices") === devices && opt("retiredVirtual") === retired) this
-        else change(TRUSTED to networks, "protections" to protections, "devices" to devices, "retiredVirtual" to retired)
-}
-
-internal fun Doc.payload(p: Doc, env: Doc) =
-    doc("profile" to p.withProtections(this), "connections" to get("connections"), "env" to env)
 
 internal fun Doc.protectionLabel(requirement: String) = protectionRequirements[requirement]
     ?: connection(requirement)?.let { "Only ${it.name}" } ?: "Missing VPN · Matches blocked"

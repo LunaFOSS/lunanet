@@ -236,10 +236,8 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
             val live = if (row.status == "active") Native.request("capture", doc("id" to id)) else null
             val tail = if (live != null) CapturedBytes.read(live, MAX_INLINE_CAPTURE_KIB) else store.loadPayload(row)
             val info = live ?: if (row.details.isEmpty()) Doc() else Doc(row.details)
-            val counts = capturePartNames.associateWith { info.optInt(it + "Chunks") }.filterValues { it > 0 }
-            if (counts.isEmpty() && tail == null) return@withContext null
             val n = store.captureId(row)
-            CaptureParts(counts, tail, info.optLong("packetsCaptured")) { part, index ->
+            CaptureParts.fromRecord(info, tail) { part, index ->
                 withContext(dispatcher) {
                     // A delayed read must not follow a reused row number into a new session.
                     val current = book.find(id)?.let(store::captureId)

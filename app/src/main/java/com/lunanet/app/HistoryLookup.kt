@@ -19,11 +19,11 @@ import java.net.IDN
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-private const val MAGIC = "MagicDNS"
+internal const val MAGIC_DNS_SERVER = "MagicDNS"
 private val addressTypes = linkedMapOf(
     "addresses" to "IP addresses (A + AAAA)", "A" to "IPv4 addresses (A)", "AAAA" to "IPv6 addresses (AAAA)",
 )
-private val allTypes = addressTypes + linkedMapOf(
+internal val dnsLookupTypes = addressTypes + linkedMapOf(
     "CNAME" to "Aliases (CNAME)", "NS" to "Name servers (NS)", "MX" to "Mail servers (MX)",
     "TXT" to "Text records (TXT)", "SOA" to "Zone information (SOA)", "SRV" to "Services (SRV)",
 )
@@ -44,11 +44,8 @@ internal fun HistoryEntry.preferredLookupRoute(menu: Doc, available: Set<String>
     return if (default in available && default != "direct") default else ""
 }
 
-internal fun displayResolver(server: String) = when {
-    server == MAGIC -> "Tailscale device list"
-    '#' in server -> server.substringBefore('#') + " · TLS · " + server.substringAfter('#')
-    else -> server
-}
+internal fun displayResolver(server: String) =
+    if (server == MAGIC_DNS_SERVER) "Tailscale device list" else server.resolverLabel()
 
 internal data class LookupTarget(val value: String, val reverse: Boolean)
 
@@ -202,15 +199,15 @@ private fun LookupForm(
             ?: (chosenRoute?.value ?: menu.text("Default")).takeIf { it in routes }.orEmpty())
     }
     val route = routes[id]
-    val servers = route?.values("Servers").orEmpty()
+    val servers = route?.values(if (registration) "RegistryServers" else "Servers").orEmpty()
     var server by rememberSaveable(id) { mutableStateOf(servers.firstOrNull().orEmpty()) }
-    val local = !registration && server == MAGIC
+    val local = !registration && server == MAGIC_DNS_SERVER
     if (registration && registered != target) DetailField("Registry target", registered)
     Panel {
         when {
             menu.optBoolean("unavailable") -> RuleWarning("Couldn’t read the active routes.")
             routes.isEmpty() -> Caption("No available route with DNS.")
-            else -> RoutePick(cfg, "Route", id, mapOf("" to "Choose a route") + names) {
+            else -> RoutePick(cfg, "Route", id, mapOf("" to "Choose a route") + names, profile = profile) {
                 if (!busy) {
                     id = it
                     chosenRoute?.value = it
@@ -219,12 +216,14 @@ private fun LookupForm(
         }
         if (route != null) {
             if (profile != null && profile.onDemandMinutes(id) > 0) Caption("Running a lookup starts this VPN if needed.")
+            val resolver = route.resolverRoute()
+            fun label(server: String) = joinFields(resolver.role(server), displayResolver(server))
             when {
-                registration -> DetailField("Registry DNS", servers.filter { it != MAGIC }.joinToString("\n", transform = ::displayResolver))
-                servers.size > 1 -> Pick("DNS server", server, servers.associateWith(::displayResolver)) {
+                registration -> DetailField("Registry DNS", servers.joinToString("\n", transform = ::displayResolver))
+                servers.size > 1 -> Pick("DNS server", server, servers.associateWith(::label)) {
                     if (!busy) server = it
                 }
-                else -> DetailField(if (local) "Source" else "DNS server", displayResolver(server))
+                else -> DetailField(if (local) "Source" else "DNS server", label(server))
             }
             AddressLocations("DNS server locations", if (registration) servers else listOf(server))
         }
@@ -234,11 +233,17 @@ private fun LookupForm(
             Text("Reload routes and DNS servers")
         }
     }
-    if (route == null) return
     var record by rememberSaveable(id, server) { mutableStateOf(if (reverse) "PTR" else "addresses") }
+    @Composable fun CompareLink() {
+        if (app == null || registration) return
+        var comparing by rememberMenuState(false, target)
+        TextButton({ comparing = true }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compare DNS servers") }
+        if (comparing) ResolverComparison(app, { comparing = false }, target, record)
+    }
+    if (route == null) return CompareLink()
     if (!registration) {
         if (reverse) DetailField("Find", if (local) "Device name" else "Host name (PTR)")
-        else Pick("Records", record, if (local) addressTypes else allTypes) { if (!busy) record = it }
+        else Pick("Records", record, if (local) addressTypes else dnsLookupTypes) { if (!busy) record = it }
     }
     val scope = rememberCoroutineScope()
     // The connection sheet uses its own in-memory registry. Returning to a
@@ -274,6 +279,7 @@ private fun LookupForm(
         }
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    CompareLink()
     if (error.isNotBlank()) RuleWarning(error)
     result?.let { response ->
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -297,7 +303,7 @@ private fun LookupForm(
 }
 
 @Composable
-private fun DnsResult(response: Doc, entry: HistoryEntry?) {
+internal fun DnsResult(response: Doc, entry: HistoryEntry? = null) {
     val answers = response.rows("answers")
     val records = answers.flatMap { it.rows("Records") }
     AddressLocations("Server locations", records.filter { it.text("Type") in listOf("A", "AAAA") }.map { it.text("Value") })
@@ -322,7 +328,7 @@ private fun DnsResult(response: Doc, entry: HistoryEntry?) {
                 "REFUSED" -> "Server refused the lookup"
                 "SERVFAIL" -> "Server couldn’t answer"
                 else -> code
-            }, joinFields(answer.text("Transport"), "${answer.optLong("Duration")} ms", response.text("server")))
+            }, joinFields(answer.text("Transport"), "${answer.optLong("Duration")} ms", response.text("server").substringBefore('#')))
             SelectionContainer { Caption(answer.text("Question")) }
             for (rr in rows) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))

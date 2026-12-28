@@ -36,6 +36,7 @@ internal sealed interface RuleIcon {
         CLOUD("cloud", "Cloud", { Icons.Outlined.Cloud }),
         DEVICES("devices", "Devices", { Icons.Outlined.Devices }),
         CELLULAR("cellular", "Mobile data", { Icons.Outlined.CellTower }),
+        BANDWIDTH("bandwidth", "Bandwidth", { Icons.Outlined.Speed }),
         CODE("code", "Code", { Icons.Outlined.Code }),
         LOCATION("location", "Location", { Icons.Outlined.Place }),
         TIME("time", "Time", { Icons.Outlined.Schedule }),
@@ -64,6 +65,7 @@ internal fun String.customIcon(): RuleIcon? {
 
 private fun Doc.automaticIcon(profile: Doc) =
     (packages().firstOrNull() ?: groupApps(profile).firstOrNull())?.let { RuleIcon.App(it) }
+        ?: RuleIcon.Symbol.BANDWIDTH.takeIf { hasBandwidth() }
 
 internal fun Doc.ruleIcon(profile: Doc): RuleIcon? = text("icon").customIcon() ?: automaticIcon(profile)
 
@@ -107,7 +109,7 @@ internal fun IconField(
     }
     Sheet(title, { open = false }) {
         Panel {
-            Line("Automatic", "First app’s icon, if available",
+            Line("Automatic", (automatic as? RuleIcon.Symbol)?.label ?: "First app’s icon, if available",
                 onClick = { select(null) }, leading = if (automatic == null) null else ({ RuleIconImage(automatic) })) {
                 RadioButton(selected == null, onClick = null)
             }

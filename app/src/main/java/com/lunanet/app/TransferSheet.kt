@@ -86,7 +86,7 @@ internal class TransferVisit {
             review.error = it
         }) { current ->
             if (current !== review.current) throw InvalidSettings("Settings changed. Open the file again to review them.")
-            if (network && (app.serviceStarted || app.enrolling.value.isNotBlank())) {
+            if (network && (app.serviceStarted || app.signIn.busy)) {
                 throw InvalidSettings("Stop Luna Net and finish any Tailscale sign-in first.")
             }
             current.restoreSettings(review.file, chosen, replace)
@@ -189,9 +189,9 @@ private fun ColumnScope.TransferChoices(app: NetApplication, review: TransferRev
     protect: () -> Unit, apply: () -> Unit) {
     var confirm by rememberMenuState(false)
     val phase by app.phase.collectAsStateWithLifecycle()
-    val enrolling by app.enrolling.collectAsStateWithLifecycle()
+    val signIn by app.signIn.state.collectAsStateWithLifecycle()
     val network = review.selected.any { it in review.file.network }
-    val running = review.importing && network && (phase != Phase.OFF || enrolling.isNotEmpty())
+    val running = review.importing && network && (phase != Phase.OFF || signIn is SignInState.Waiting)
     FilterSheetContent(actions = {
         MainButton(when {
             !review.importing -> "Continue"
@@ -209,7 +209,7 @@ private fun ColumnScope.TransferChoices(app: NetApplication, review: TransferRev
     }
     if (confirm) {
         DecisionDialog("Replace network setup?",
-            "This removes this phone’s profiles, rules, saved VPNs and Tailscale sign-ins. Activity stays on this phone.",
+            "This replaces profiles, rules, budgets and saved VPNs. It removes Tailscale sign-ins. Activity stays on this phone.",
             "Replace setup", { confirm = false }) {
             confirm = false
             apply()

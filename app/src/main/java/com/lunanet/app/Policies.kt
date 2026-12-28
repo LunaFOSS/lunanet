@@ -89,7 +89,7 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
             }, close = close)
         } else if (rule != null) {
             RuleEditorPage(app, cfg, p, rule, onSaved = { folder ->
-                if (group != null || rule.ruleGroup != folder) savedRuleId = rule.id
+                if (group != null || rule.optBoolean("duplicate") || rule.ruleGroup != folder) savedRuleId = rule.id
                 editing = null
                 newRuleGroup = null
             }, close = close)
@@ -98,10 +98,12 @@ internal fun Policies(app: NetApplication, cfg: Doc, p: Doc, view: RuleView) {
                 editing = newRule().withRuleGroup(group).change("task" to task, "route" to route)
             }
             PageColumns(first = {
-                Section("Routing")
+                Section("Connections")
                 Panel {
                     Line("Choose a connection", "Use a VPN, Tailscale or regular internet",
                         Icons.AutoMirrored.Outlined.AltRoute, { begin("targets", null) })
+                    Line("Bandwidth and priority", "Limit transfer speeds or favor selected traffic",
+                        Icons.Outlined.Speed, { begin("bandwidth", "") })
                     Line("Custom rule", "Combine apps, destinations and conditions", Icons.Outlined.Tune, { begin("") })
                 }
                 Section("Blocking")
@@ -189,6 +191,7 @@ private fun ListsAndGroups(app: NetApplication, cfg: Doc, p: Doc) {
                 }
             }
         }, second = {
+            Panel { DnsProtectionLine(app, p) }
             Section("Groups and schedules")
             Caption("Reuse these in rules and firewall decisions.")
             Panel {

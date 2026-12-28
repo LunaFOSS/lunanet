@@ -87,7 +87,8 @@ private fun Doc.decodeViewQuery(source: HistorySource, settings: Doc): HistoryQu
         require(selectedCategories.all { it in categoryTitles })
         require(selectedCountries.all { it in countryCodes || it in setOf("", NON_PUBLIC, UNKNOWN_COUNTRY, DNS_ONLY) })
         require(HistoryFilter.DIRECT_PUBLIC !in filters || HistoryFilter.DIRECT !in filters)
-        require(HistoryFilter.CONNECTIONS !in filters || HistoryFilter.DNS !in filters && dnsResponses.isEmpty())
+        require(HistoryFilter.CONNECTIONS !in filters || HistoryFilter.DNS !in filters && dnsResponses.isEmpty() &&
+            filters.none { it.category == HistoryTab.DNS_PROTECTION })
         if (source == HistorySource.DAILY) {
             require(!period.requiresExactTime && !group.detailed && order != HistoryOrder.DURATION)
             require(filters.none { it.detailed } && exact.keys.none { it.detailed })

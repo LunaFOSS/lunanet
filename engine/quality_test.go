@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"lunanet/wg"
 )
 
 type v4Wire struct{ *testPath }
@@ -116,6 +118,65 @@ func TestWireQualityUsesForwardedBytesAcrossBusySeconds(t *testing.T) {
 		q := l.status().Quality
 		if q == nil || q.Attempts != 0 || q.DownBps != 48<<10 || q.UpBps != 64<<10 {
 			t.Fatalf("transport, direction or idle time distorted rates: %+v", q)
+		}
+		load := l.status().Load
+		if load.Opened != 1 || load.Down != 96<<10+256 || load.Up != 128<<10 {
+			t.Fatalf("forwarded app traffic not counted exactly once: %+v", load)
+		}
+	})
+}
+
+func TestWireLoadIncludesPendingAndShortLivedDNS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		l := demandLink(t, time.Minute, func(context.Context, wg.Config) (wirePath, error) {
+			return &testPath{ready: true, dial: func(context.Context) (net.Conn, error) {
+				<-gate
+				return conn, nil
+			}}, nil
+		})
+		opened := make(chan net.Conn, 1)
+		go func() {
+			c, err := l.dialFor(t.Context(), "udp", target, socketOrigin{reason: "dns"})
+			if err != nil {
+				t.Error(err)
+			}
+			opened <- c
+		}()
+		synctest.Wait()
+		if busy, bps := l.loadAt(time.Now()); busy != 1 || bps != 0 || l.status().Load.Opened != 0 {
+			t.Fatal("pending lookup missing or counted as opened")
+		}
+		close(gate)
+		dns := <-opened
+		if dns == nil {
+			t.Fatal("DNS socket did not open")
+		}
+		go dns.Write(make([]byte, 50))
+		if _, err := io.ReadFull(peer, make([]byte, 50)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		go peer.Write(make([]byte, 200))
+		if _, err := io.ReadFull(dns, make([]byte, 200)); err != nil {
+			t.Fatal(err)
+		}
+		dns.Close()
+		if busy, bps := l.loadAt(time.Now()); busy != 0 || bps != 50 {
+			t.Fatalf("expected 250 bytes in five seconds with no open sockets, got %d busy at %d B/s", busy, bps)
+		}
+		time.Sleep(3 * time.Second)
+		if _, bps := l.loadAt(time.Now()); bps != 40 {
+			t.Fatal("request bytes did not expire separately")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		h := l.status()
+		if h.State != "Sleeping" || *h.Load != (wireLoad{Opened: 1, Up: 50, Down: 200}) {
+			t.Fatalf("session totals or live rate incorrect after sleep: %+v", h.Load)
 		}
 	})
 }

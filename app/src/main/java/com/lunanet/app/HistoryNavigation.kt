@@ -2,7 +2,7 @@ package com.lunanet.app
 
 import androidx.compose.runtime.*
 
-internal enum class ActivityDestination { REPORTS, BOOKMARKS, SAVED_VIEWS, ALERT_HISTORY, FILTERS, DATA_USAGE }
+internal enum class ActivityDestination { REPORTS, BOOKMARKS, SAVED_VIEWS, ALERT_HISTORY, FILTERS, DATA_USAGE, BUDGETS }
 
 // Keep investigation state in memory across tab switches. Never put searches,
 // destination names or captured records in Android's saved instance state.
@@ -19,6 +19,7 @@ internal class HistoryNavigation {
     fun open(target: ActivityDestination) {
         destination = when (target) {
             ActivityDestination.DATA_USAGE -> { source = HistorySource.DAILY; null }
+            ActivityDestination.BUDGETS -> { source = HistorySource.DAILY; target }
             ActivityDestination.FILTERS -> {
                 val view = path.last()
                 if (view.editor == null) view.editor = ActivityFilterDraft(view.query)

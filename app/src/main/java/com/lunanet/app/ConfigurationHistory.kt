@@ -90,7 +90,7 @@ internal fun ConfigurationHistory(app: NetApplication, cfg: Doc, close: () -> Un
     LaunchedEffect(Unit) { open() }
     SheetFrame("Configuration history", close, titleAction = {
         HelpButton("About snapshots") {
-            Text("Snapshots keep network profiles, rules, groups, filter lists, DNS and VPN settings encrypted on this device, including WireGuard keys.")
+            Text("Snapshots keep network profiles, rules, groups, data budgets, filter lists, DNS and VPN settings encrypted on this device, including WireGuard keys. Usage totals stay outside snapshots.")
             Spacer(Modifier.height(10.dp))
             Text("Tailscale sign-ins, activity, permissions and app lock stay separate. Use Export and import for a backup you can move to another device.")
         }

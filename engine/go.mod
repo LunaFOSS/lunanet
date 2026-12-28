@@ -3,9 +3,10 @@ module lunanet
 go 1.27.5
 
 require (
+	github.com/quic-go/quic-go v0.67.0
 	github.com/wzshiming/sni v0.0.10
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e

@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Timeline
@@ -22,79 +23,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
-internal fun HistoryEntry.outcomeExplanation(info: Doc? = null): String {
-    if (status == "failed") {
-        val backup = info?.text("protectedBackup").orEmpty()
-        return if (backup.isBlank()) failure else joinFields(failure, "Backup restricted by “$backup”")
-    }
-    if (status != "blocked") return ""
-    return when (val cause = reason.substringBefore(" · ")) {
-        "Global protection" -> {
-            val title = info?.text("protection").orEmpty()
-            val requirement = info?.text("restriction").orEmpty()
-            val label = protectionRequirements[requirement] ?: info?.text("requiredName")?.takeIf {
-                it.isNotBlank() && it != requirement
-            }?.let { "Only $it" } ?: "Specific VPN required"
-            if (title.isEmpty()) "Blocked by a global protection." else "Blocked by “$title” · $label"
-        }
-        "Interactive firewall" -> when (info?.text("interactive")) {
-            "temporary" -> "A temporary firewall decision blocked this request."
-            "once" -> "You blocked this request once."
-            else -> "A saved firewall decision blocked this request."
-        }
-        "Outside allowlist" -> "This app can only reach approved destinations. No approval matched this request."
-        "Approval timed out" -> "The firewall blocked this request because the time to answer ran out."
-        "Approval queue full" -> "Too many requests were waiting for approval. Luna blocked this one."
-        "Approval cancelled" -> "The request ended or the network changed before approval."
-        "Policy changed" -> "The route or firewall settings changed while the request was waiting."
-        "Rule" -> if (rule.isEmpty()) "A firewall rule blocked this request." else "Blocked by the rule “$rule”."
-        "Filter" -> if (list.isEmpty()) "A filter blocked this request." else "Blocked by the filter list “$list”."
-        "Tailnet" -> tailIssue(info?.text("tailBlock").orEmpty()).ifBlank {
-            if (dns) "No Tailscale network was allowed to handle this lookup."
-            else "No single Tailscale network matched this destination."
-        }
-        "Network operator data unavailable" -> "Luna couldn’t check the network operator against the local database."
-        "Unknown app" -> "Your profile blocks apps Android can’t identify."
-        "Local DNS name" -> LOCAL_NAME_BLOCKED
-        "Restricted route" -> "Your profile doesn’t allow this route."
-        ServiceProtection.STARTUP.reason -> "Luna Net blocked all traffic while loading your profile at startup."
-        ServiceProtection.RECOVERY.reason -> "Luna Net blocked all traffic while restoring the VPN connection."
-        ServiceProtection.ERROR.reason -> "Luna Net blocked all traffic after a service error to prevent leaks."
-        "Default" -> when {
-            // Only the built-in block-all policy has neither a profile name
-            // nor a network. Even an offline user profile records “offline”.
-            network.isEmpty() && route == "block" && info?.text("requestedRoute") == "block" &&
-                !info.has("profile") -> "Luna Net blocked all traffic while your profile was unavailable."
-            dns -> "Your profile blocks this DNS lookup by default."
-            else -> "Your profile blocks this traffic by default."
-        }
-        else -> deviceDecisionLabel(cause, this) ?: cause.stateIssueDescription() ?: reason
-    }
-}
-
-internal fun HistoryEntry.decisionFields(showRule: Boolean = true, info: Doc? = null): List<Pair<String, String>> = buildList {
-    val cause = reason.substringBefore(" · ")
-    val localAnswer = dns && route == LOCAL_ANSWER
-    val automatic = cause == "Tailnet" && !localAnswer
-    val denied = status == "blocked"
-    if (automatic) add("System rule" to TAIL_RULE_TITLE)
-    if (showRule && rule.isNotEmpty() && !(denied && cause == "Rule")) {
-        add((if (localAnswer || automatic && dns) "DNS rule" else "Rule") to rule)
-    }
-    if (list.isNotEmpty() && !(denied && cause == "Filter")) add("Filter list" to list)
-    if (automatic) {
-        // DNS history stores a matching DNS rule both in the rule field and in the reason.
-        var extra = reason.substringAfter(" · ", "")
-        if (dns && rule.isNotEmpty()) extra = extra.removePrefix("DNS rule $rule").removePrefix(" · ")
-        if (extra.isNotEmpty()) add("Decision" to extra)
-    } else if (routedByDevice && info != null && info.has("devicePathReason")) {
-        add("Path selection" to devicePathReason(info))
-    } else if (!localAnswer && !denied && reason.isNotEmpty() &&
-        !(reason == "Rule" && rule.isNotBlank() || reason == "Filter" && list.isNotBlank())) {
-        add("Decision" to (deviceDecisionLabel(cause) ?: reason))
-    }
-}
-
 @Composable
 internal fun HistoryDetail(
     entry: HistoryEntry,
@@ -108,6 +36,7 @@ internal fun HistoryDetail(
     delete: (() -> Unit)?,
     report: ((ReportSubject) -> Unit)? = null,
     openLibrary: (() -> Unit)? = null,
+    createBudget: (() -> Unit)? = null,
     onRule: (Doc) -> Unit,
 ) = with(entry) {
     val daily = source == HistorySource.DAILY
@@ -133,12 +62,15 @@ internal fun HistoryDetail(
                 }
                 if (!daily) ExportRecord(entry, history)
             }
+            if (createBudget != null) Line("Create data budget", joinFields(appLabel, budgetNetworks[network] ?: "All networks"),
+                Icons.Outlined.DataUsage, onClick = createBudget)
             if (status != "active" && delete != null) TextButton(onClick = delete) {
                 Text(if (daily) "Delete daily total" else "Delete record", color = MaterialTheme.colorScheme.error)
             }
         }
         PageColumns(first = {
             EntrySummary(entry, source, appLabel, info, report, history, openLibrary)
+            if (dns && !daily) DnsActivity(entry, info, profile)
         }, second = {
             val canLookUp = domain.isNotBlank() || !dns && ip.isNotBlank() || dnsAnswers.isNotEmpty()
             if (!daily && (canLookUp || dns)) {
@@ -198,7 +130,7 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
     report: ((ReportSubject) -> Unit)?, history: ActivityRecords, openLibrary: (() -> Unit)?) = with(entry) {
     val daily = source == HistorySource.DAILY
     val ruleDetails = !daily && (info.has("matches") || info.has("stoppedBy"))
-    val blockedByRule = status == "blocked" && reason.substringBefore(" · ") == "Rule" && rule.isNotBlank()
+    val blockedByRule = status == "blocked" && primaryReason == "Rule" && rule.isNotBlank()
     Panel {
         val openReport = report?.takeIf { app.isNotBlank() }
         Line(appLabel, if (daily) dateText(source) else "Started ${dateText()}", leading = { AppIcon(app) },
@@ -244,6 +176,7 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
         if (route.isNotBlank() || provider.isNotBlank() || networkLabel.isNotBlank()) {
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             val routeLabel = when {
+                refusedAnswer -> "DNS route"
                 daily || dns || status != "failed" || info.has("openMs") -> "Route"
                 info.optInt("attempts", -1) == 0 || device?.attempted == false -> "Requested route"
                 info.optInt("attempts") > 1 && !info.has("kind") -> "Requested route"
@@ -256,7 +189,7 @@ private fun EntrySummary(entry: HistoryEntry, source: HistorySource, appLabel: S
         }
         if (ruleDetails) RuleSummary(entry, info, blockedByRule)
         decisionFields(showRule = !ruleDetails, info = info).forEach { (label, value) -> DetailField(label, value) }
-        if (status != "blocked") DetailField("Firewall", when (info.text("interactive")) {
+        if (status != "blocked" || refusedAnswer || info.optBoolean("budgetBlocked")) DetailField("Firewall", when (info.text("interactive")) {
             "once" -> "Allowed once"
             "timeout" -> "Allowed after timeout"
             "saved" -> "Saved approval"
@@ -327,6 +260,7 @@ private fun DnsOverview(entry: HistoryEntry, info: Doc) = with(entry) {
     val response = requireNotNull(dnsResponse)
     val local = info.optBoolean("dnsLocalReply") || status == "blocked"
     val summary = when {
+        refusedAnswer -> "Luna Net withheld the answer (REFUSED)"
         response == DnsResponse.REFUSED && local -> "Luna Net refused the request (REFUSED)"
         response == DnsResponse.PENDING || response == DnsResponse.UNKNOWN -> response.meaning
         response == DnsResponse.OTHER_ERROR || response == DnsResponse.OTHER_RESPONSE -> response.meaning
@@ -476,7 +410,7 @@ private fun NewRuleActions(entry: HistoryEntry, match: DomainMatch?, onRule: (Do
                 }
             }
         }
-        if (ip.isNotEmpty() && dns && route != LOCAL_ANSWER && reason.substringBefore(" · ") != "Local DNS name") {
+        if (ip.isNotEmpty() && dns && route != LOCAL_ANSWER && primaryReason != "Local DNS name") {
             Disclosure("Rules for the DNS address", ip) {
                 Caption("Blocking this DNS server can stop other sites from loading.")
                 RuleButtons("DNS address") { onRule(draft(it).change("name" to ip, "ips" to ip)) }

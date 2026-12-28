@@ -80,6 +80,70 @@ internal class FailureScenarioTest {
         ui.preview("local-dns-follow-up", dialogWithText("After DNS · TCP 8443"))
     }
 
+    @Test fun dnsSamplesExplainRefusalAndOnlyTryConnectionsForReturnedAnswers() {
+        val list = doc("name" to "Test list", "enabled" to true, "text" to "ads.example")
+        val p = profile.withDefault("direct").change("cnamePolicy" to "warn", "rebindPolicy" to "block",
+            "lists" to JSONArray().put(list))
+        val setup = cfg.withProfile(p)
+        val env = doc("network" to "wifi", "servers" to JSONArray().put("192.0.2.53"))
+        ui.setContent { LunaTheme { Trace(app, setup, p, env, {}, TraceTarget(dnsName = "reader.example")) } }
+        fun tap(label: String) = ui.onNodeWithText(label).performScrollTo().performClick()
+        tap("Simulate a DNS answer")
+        val aliases = ui.onNodeWithText("CNAME targets")
+        aliases.performScrollTo().performTextReplacement("edge.example, ads.example")
+        val addresses = ui.onNodeWithText("Answer IPs")
+        addresses.performScrollTo().performTextReplacement("192.0.2.12 fd00::12")
+        tap("Run test")
+        ui.awaitText("DNS answer refused")
+        ui.onNodeWithText("Direct internet").assertExists()
+        ui.onNodeWithText("Warning · ads.example · Test list").assertExists()
+        ui.onNodeWithText("Answer refused · fd00::12").assertExists()
+        ui.onNodeWithText("After DNS", substring = true).assertDoesNotExist()
+
+        addresses.performScrollTo().performTextReplacement("192.0.2.12")
+        ui.onNodeWithText("DNS answer refused").assertDoesNotExist()
+        tap("Run test")
+        ui.awaitText("After DNS · TCP 443")
+        ui.onNodeWithText("The sample answer would be returned to the app.").assertExists()
+        aliases.performScrollTo().performTextReplacement("reader.example")
+        tap("Run test")
+        ui.awaitText("CNAME targets without loops", substring = true)
+        ui.onNodeWithText("After DNS · TCP 443").assertDoesNotExist()
+    }
+
+    @Test fun aPrimaryTimeoutCanReachAnotherEncryptedResolverOnTheSameVpn() = runBlocking {
+        val first = "192.0.2.53#https://dns.example/dns-query"
+        val backup = "192.0.2.54#quic://other.example"
+        val after = cfg.withProfile(profile.change("dns" to primary, "resolver" to first,
+            "dnsFallback" to primary, "backupResolver" to backup))
+        val plan = RulePreviewPlan(cfg, profile, after, app.ipDatabases.value, scenario = FailureScenario(servers = setOf(first)))
+        val result = plan.previewRuleDetails(event.copy(dns = true, destPort = 53, protocol = "udp", domain = "example.org"))
+        val proposed = result.getJSONObject("proposed")
+        val outcome = proposed.getJSONObject("outcome")
+        assertTrue(outcome.optBoolean("backup"))
+        assertEquals(primary, outcome.text("route"))
+        assertEquals(backup, outcome.text("server"))
+        val fields = proposed.previewDecisionFields(after, true)
+        assertTrue(fields.getValue("DNS timeouts").contains("HTTPS"))
+        assertTrue(fields.getValue("Selected server").contains("QUIC"))
+    }
+
+    @Test fun refusedAnswersKeepTheResolverAndBackupPathInFailurePreviews() = runBlocking {
+        val after = cfg.withProfile(profile.change("rebindPolicy" to "block"))
+        val scenario = FailureScenario(dns = "primary")
+        val plan = RulePreviewPlan(cfg, profile, after, app.ipDatabases.value, scenario = scenario)
+        val evidence = doc("at" to event.time, "private" to "10.0.0.42")
+        val query = event.copy(dns = true, destPort = 53, domain = "reader.example", protocol = "udp",
+            details = doc("dnsEvidence" to evidence).toString())
+        val result = plan.previewRuleDetails(query)
+        assertTrue("blocked" in result.values("changes"))
+        val fields = result.getJSONObject("proposed").previewDecisionFields(after, true)
+        assertEquals("DNS answer refused", fields["Test result"])
+        assertEquals("Office", fields["DNS route"])
+        assertEquals("Spare", fields["Backup DNS route"])
+        assertTrue(fields.getValue("Selected server").contains("10.2.0.1"))
+    }
+
     @Test fun simulatedBackupCanBeReviewedAcrossHistoryWithoutChangingTheActiveProfile() {
         ui.waitUntil(10_000) { app.history.state.value.ready && app.settings.value != null }
         app.settings.value = cfg

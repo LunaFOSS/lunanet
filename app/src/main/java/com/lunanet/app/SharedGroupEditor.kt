@@ -109,7 +109,8 @@ private fun SharedGroupEditor(
         SharedGroupFields(app, kind, draft) { draft = it }
         if (views.isNotEmpty()) GroupViewChanges(profile, original, group, views)
         if (used.isNotEmpty()) {
-            Disclosure("Rules and firewall", used.size.toString()) {
+            val heading = if (used.any { it.has("limit") }) "Rules, budgets and firewall" else "Rules and firewall"
+            Disclosure(heading, used.size.toString()) {
                 CaptureList {
                     items(used) { row ->
                         when {
@@ -119,6 +120,7 @@ private fun SharedGroupEditor(
                                     description = row.firewallConditions(profile, settings))
                             }
                             row === profile.interactive -> Line("Unfamiliar traffic", "Profile default")
+                            row.has("limit") -> Line(row.name, "Data budget")
                             else -> Line(row.name, row.ruleGroup, leading = { row.ruleIcon(profile)?.let { RuleIconImage(it) } })
                         }
                     }

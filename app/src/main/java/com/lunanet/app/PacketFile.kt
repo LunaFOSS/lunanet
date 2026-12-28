@@ -6,7 +6,6 @@ import java.nio.ByteOrder
 import java.util.PriorityQueue
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import org.json.JSONException
 
 internal data class PacketSlice(val micros: Long, val offset: Int, val size: Int)
 
@@ -51,8 +50,7 @@ internal fun parsePackets(bytes: ByteArray): List<PacketSlice> {
 private fun HistoryEntry.firstPacketMicros(): Long {
     // Millisecond precision gives a lower bound. An event can start after
     // the first SYN arrives, so the event timestamp isn't a safe substitute.
-    if (details.isBlank()) return 0
-    val millis = try { Doc(details).optLong("firstPacketMs") } catch (_: JSONException) { 0L }
+    val millis = detailFields("firstPacketMs")?.optLong("firstPacketMs") ?: return 0
     return millis.coerceIn(0L, 0xffffffffL * 1000 + 999) * 1000
 }
 

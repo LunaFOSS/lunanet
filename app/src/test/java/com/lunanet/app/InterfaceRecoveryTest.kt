@@ -178,7 +178,7 @@ class InterfaceRecoveryTest {
             val next = profile.withLearningWindows(listOf(LearningWindow("example.reader", 100, 200)))
             app.settings.value = cfg.withProfile(next)
             app.changes.trySend(Unit)
-            waitFor { app.appliedProfile.value === next }
+            waitFor { app.appliedPolicy.value?.profile === next }
             assertEquals(epoch, preview().getLong("Epoch"))
             assertEquals(request.id, app.firewall.queue.value.requests.single().id)
             app.firewall.quickReply(request.id, "block").join()
@@ -206,7 +206,7 @@ class InterfaceRecoveryTest {
             assertSame(profile, app.settings.value!!.profiles.single())
             assertTrue(answer(profile, request.text("ip")))
             val saved = app.settings.value!!.profiles.single()
-            waitFor { app.appliedProfile.value === saved && app.firewall.queue.value.requests.isEmpty() }
+            waitFor { app.appliedPolicy.value?.profile === saved && app.firewall.queue.value.requests.isEmpty() }
             assertEquals("block", saved.interactive.rows("grants").single().text("action"))
             assertFalse(answer(saved, "192.0.2.8"))
             assertSame(saved, app.settings.value!!.profiles.single())
@@ -255,7 +255,7 @@ class InterfaceRecoveryTest {
         app.changes.trySend(Unit)
         waitFor { app.phase.value == Phase.ERROR && defaultRoute() == "block" }
         assertTrue(preview().rows("Routes").isEmpty())
-        assertNull(app.appliedProfile.value)
+        assertNull(app.appliedPolicy.value)
         assertEquals(1, requests.size)
     }
 
@@ -264,7 +264,7 @@ class InterfaceRecoveryTest {
         available = false
         peers.single().close()
         waitFor { app.phase.value == Phase.ERROR && requests.size >= 2 }
-        assertNull(app.appliedProfile.value)
+        assertNull(app.appliedPolicy.value)
         assertTrue(app.links.value.isEmpty())
         available = true
         app.changes.trySend(Unit)
@@ -305,14 +305,14 @@ class InterfaceRecoveryTest {
                 waitFor { peers.size == 2 && defaultRoute() == "block" }
                 assertEquals(1L, release.count)
                 assertEquals(Phase.ERROR, app.phase.value)
-                assertNull(app.appliedProfile.value)
+                assertNull(app.appliedPolicy.value)
                 assertTrue(app.links.value.isEmpty())
                 app.settings.value = cfg
                 app.changes.trySend(Unit)
             } finally {
                 release.countDown()
             }
-            waitFor { app.phase.value == Phase.ON && app.appliedProfile.value === cfg.profiles.single() }
+            waitFor { app.phase.value == Phase.ON && app.appliedPolicy.value?.profile === cfg.profiles.single() }
             assertEquals("block", defaultRoute())
             assertEquals(2, requests.size)
         }
@@ -358,7 +358,7 @@ class InterfaceRecoveryTest {
         waitForStop()
         assertEquals(2, requests.size)
         assertEquals("", defaultRoute())
-        assertNull(app.appliedProfile.value)
+        assertNull(app.appliedPolicy.value)
     }
 
     @Test fun lossAndReturnOfTheUnderlyingNetworkKeepTheSameInterface() = restart(initial()) {
@@ -388,7 +388,7 @@ class InterfaceRecoveryTest {
             waitFor { requests.isNotEmpty() && app.phase.value == Phase.ERROR }
             assertEquals("block", defaultRoute())
             assertTrue(preview().rows("Routes").isEmpty())
-            assertNull(app.appliedProfile.value)
+            assertNull(app.appliedPolicy.value)
             assertEquals(setOf("0.0.0.0/0", "::/0"), requests.single().routes.toSet())
             assertEquals(2, requests.single().dns.size)
             app.settings.value = cfg.commitMode(cfg.profiles.single(), ModeChoice(NetMode.FIREWALL))
@@ -408,7 +408,7 @@ class InterfaceRecoveryTest {
             waitFor { app.phase.value == Phase.ERROR }
             assertEquals("block", defaultRoute())
             assertTrue(preview().rows("Routes").isEmpty())
-            assertNull(app.appliedProfile.value)
+            assertNull(app.appliedPolicy.value)
             app.settings.value = cfg
             app.changes.trySend(Unit)
             waitFor { app.phase.value == Phase.ON }
@@ -424,7 +424,7 @@ class InterfaceRecoveryTest {
         waitFor { peers.size >= 2 && preview().getLong("Epoch") > epoch }
         assertEquals("block", defaultRoute())
         assertTrue(preview().rows("Routes").isEmpty())
-        assertNull(app.appliedProfile.value)
+        assertNull(app.appliedPolicy.value)
         app.settings.value = initial()
         app.changes.trySend(Unit)
         waitFor { app.phase.value == Phase.ON }

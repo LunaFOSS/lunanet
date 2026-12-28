@@ -24,6 +24,9 @@ func relay(ctx context.Context, local, remote net.Conn, stream bool, initial [][
 	defer closeBoth()
 	timer := time.AfterFunc(idle, closeBoth)
 	defer timer.Stop()
+	if paced, ok := remote.(interface{ SetTransferProgress(func()) }); ok {
+		paced.SetTransferProgress(func() { timer.Reset(idle) })
+	}
 
 	copyTo := func(dst, src net.Conn) {
 		b := make([]byte, size)

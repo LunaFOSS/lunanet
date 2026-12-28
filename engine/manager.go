@@ -13,6 +13,7 @@ import (
 )
 
 type settings struct {
+	Usage        *usageCheckpoint `json:"usage,omitempty"`
 	Connections  []connection
 	Profile      profile
 	RuleRevision uint64
@@ -24,6 +25,7 @@ type settings struct {
 // mu guards the current policy, links and session. Changes that can
 // invalidate a route advance the epoch and cancel pending dials.
 type router struct {
+	meter         trafficMeter
 	lastMinute    atomic.Int64
 	mu            sync.RWMutex
 	lastDevice    atomic.Pointer[deviceState]
@@ -31,6 +33,8 @@ type router struct {
 	conf          settings
 	assignments   *serverAssignments
 	links         map[string]*link
+	transit       map[string]*link
+	wirePaths     map[string][]wireHop
 	startingWG    []*link
 	stack         *flow.Stack
 	host          func(any, any) error
@@ -110,83 +114,67 @@ func (r *router) watch(stack *flow.Stack) {
 	}
 }
 
+// Live configuration and rule previews must reject the same invalid
+// policy or counters. Detach the checkpoint before storing the settings.
+func (s *settings) preparePolicy() (*usageAccount, error) {
+	s.Profile.wirePaths = nil
+	for _, c := range s.Connections {
+		s.Profile.addWirePath(c.ID, c.Hops)
+	}
+	if err := s.Profile.compile(); err != nil {
+		return nil, err
+	}
+	if s.Usage == nil {
+		return nil, nil
+	}
+	seed, err := readAccount(s.Usage)
+	s.Usage = nil
+	return seed, err
+}
+
 func (r *router) configureWithPreview(s settings, fd int, preview previewOptions) error {
 	if err := preview.validate(); err != nil {
 		return err
 	}
-	if err := s.Profile.compile(); err != nil {
+	seed, err := s.preparePolicy()
+	if err != nil {
 		return err
 	}
 	if fd < 0 && len(s.Profile.Interactive.Grants) > 0 && r.appendApprovals(s, preview) {
 		return nil
 	}
-	active, err := prepareLinks(s.Connections, s.Profile.Enabled)
+	active, err := s.prepareClients()
 	if err != nil {
 		return err
 	}
-	var restored map[string]*tailClaims
-	if s.Dir != "" {
-		restored, err = r.loadClaims(s)
-		if err != nil {
-			return err
-		}
+	restored, err := r.loadClaims(s)
+	if err != nil {
+		return err
 	}
-	var replaced *flow.Stack
 	r.mu.Lock()
-	if fd >= 0 {
-		if r.stack != nil && !r.interrupted() {
-			r.mu.Unlock()
-			return errors.New("Already running")
-		}
-		// An interface owns its packet index. A replacement may reuse the
-		// same addresses and ports while the old interface winds down.
-		journal := newPacketJournal(&r.stats)
-		dial := func(ctx context.Context, network string, src, dst netip.AddrPort, client *flow.Client) (net.Conn, error) {
-			return r.dialCaptured(ctx, network, src, dst, journal, client)
-		}
-		stack, err := flow.Start(fd, 1280, dial, journal.observe)
-		if err != nil {
-			r.mu.Unlock()
-			return errors.New("Interface unavailable")
-		}
-		replaced, r.stack = r.stack, stack
-		go r.watch(stack)
-	}
-	if r.links == nil {
-		r.links = map[string]*link{}
+	replaced, err := r.replaceStackLocked(fd)
+	if err != nil {
+		r.mu.Unlock()
+		return err
 	}
 	if r.claims == nil {
 		r.claims = map[string]*tailClaims{}
 	}
 	r.renewWithApprovalsLocked(fd < 0 && r.conf.keepTemporary(s))
-	changed := s.Env.Handle != r.conf.Env.Handle
+	networkChanged := s.Env.Handle != r.conf.Env.Handle
 	r.stats.setPreview(preview)
-	if s.Profile.ServerSelection.Stick == "" {
+	if !s.Profile.ServerSelection.stateful() && len(s.Profile.PoolSelections) == 0 && len(s.Profile.ruleSelections) == 0 {
 		r.assignments = nil
 	} else if fd >= 0 || r.assignments == nil || !s.sameSelection(r.conf) {
 		r.assignments = new(serverAssignments)
+	} else {
+		r.assignments.retainMembers(active)
 	}
+	r.meter.configure(&s, seed, time.Now())
 	r.conf = s
-	r.cache.clear()
-	var retire []*link
-	for id, l := range r.links {
-		if l.cfg.Kind == "tail" {
-			r.tailStatus(id)
-		}
-		if !l.reusable(active[id], changed) {
-			delete(r.links, id)
-			retire = append(retire, l)
-		} else if l.life != nil {
-			l.updateWire(active[id].cfg.Name, s.Profile.idleFor(id))
-		} else if changed {
-			l.mu.RLock()
-			n := l.node
-			l.mu.RUnlock()
-			if n != nil {
-				go n.NetworkChanged()
-			}
-		}
-	}
+	r.cache.configure(s.Profile.IsolateDNS)
+	r.wirePaths = r.wirePathLabels()
+	retire := r.retainLinksLocked(active, networkChanged)
 	// Install the account boundaries before the new policy can handle packets,
 	// including while retired clients wind down and replacements start.
 	if restored != nil {
@@ -198,7 +186,7 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 		}
 		// Reserve newly selected WireGuard ranges before rechecking sockets.
 		// Replacements cannot dial until the outgoing links have closed.
-		if l.cfg.Kind == "wg" && r.links[id] == nil {
+		if l.cfg.Kind == "wg" && !l.transit && r.links[id] == nil {
 			r.startingWG = append(r.startingWG, l)
 		}
 	}
@@ -207,26 +195,115 @@ func (r *router) configureWithPreview(s settings, fd int, preview previewOptions
 	if replaced != nil {
 		replaced.Close()
 	}
-	r.stats.recheck(r, changed)
+	r.stats.recheck(r, networkChanged)
 	closeLinks(retire)
 	r.mu.Lock()
+	r.startLinksLocked(active)
+	r.mu.Unlock()
+	return nil
+}
+
+// On success the stack takes ownership of fd. The caller closes any
+// replaced interface outside the lock before starting new upstreams.
+func (r *router) replaceStackLocked(fd int) (*flow.Stack, error) {
+	if fd < 0 {
+		return nil, nil
+	}
+	if r.stack != nil && !r.interrupted() {
+		return nil, errors.New("Already running")
+	}
+	// Keep the old interface's packets out of the new journal even when
+	// the two interfaces use identical addresses and ports.
+	journal := newPacketJournal(&r.stats)
+	dial := func(ctx context.Context, network string, src, dst netip.AddrPort, client *flow.Client) (net.Conn, error) {
+		return r.dialCaptured(ctx, network, src, dst, journal, client)
+	}
+	stack, err := flow.Start(fd, 1280, dial, journal.observe)
+	if err != nil {
+		return nil, errors.New("Interface unavailable")
+	}
+	replaced := r.stack
+	r.stack = stack
+	go r.watch(stack)
+	return replaced, nil
+}
+
+// Replace prepared links in active with their reusable clients. Moving a
+// VPN between standalone and transit use must preserve dependent streams.
+func (r *router) retainLinksLocked(active map[string]*link, networkChanged bool) []*link {
+	bySource := active
+	if len(r.wirePaths) != 0 {
+		bySource = make(map[string]*link, len(active))
+		for _, next := range active {
+			bySource[next.cfg.sourceID()] = next
+		}
+	}
+	links, transit := make(map[string]*link), make(map[string]*link)
+	var retire []*link
+	for _, clients := range []map[string]*link{r.links, r.transit} {
+		for id, l := range clients {
+			if l.cfg.Kind == "tail" {
+				r.tailStatus(id)
+			}
+			next := bySource[l.cfg.sourceID()]
+			if !l.reusable(next, networkChanged) {
+				retire = append(retire, l)
+				continue
+			}
+			id = next.cfg.ID
+			l.transit = next.transit
+			if next.transit {
+				transit[id] = l
+			} else {
+				links[id] = l
+			}
+			if l.life != nil {
+				l.updateWire(next.cfg, next.idle(&r.conf.Profile))
+			} else if networkChanged {
+				l.mu.RLock()
+				n := l.node
+				l.mu.RUnlock()
+				if n != nil {
+					go n.NetworkChanged()
+				}
+			}
+			active[id] = l
+		}
+	}
+	r.links, r.transit = links, transit
+	return retire
+}
+
+func (r *router) startLinksLocked(active map[string]*link) {
 	r.startingWG = nil
+	var starting []*link
 	for id, l := range active {
-		if r.links[id] != nil {
+		if l.done != nil {
 			continue
 		}
 		l.ctx, l.cancel = context.WithCancel(context.Background())
 		l.since, l.done = time.Now(), make(chan struct{})
-		r.links[id] = l
-		if l.cfg.Kind == "wg" {
-			l.life = newWireLifecycle(s.Profile.idleFor(id))
-			go l.runWire(startWire)
+		if l.transit {
+			r.transit[id] = l
 		} else {
-			go l.runTail(s.Dir, r.host, r.claims[id])
+			r.links[id] = l
+		}
+		if l.cfg.Kind == "wg" {
+			l.life = newWireLifecycle(l.idle(&r.conf.Profile))
+			if l.parent != nil {
+				l.parent = active[l.parent.cfg.ID]
+			}
+		}
+		starting = append(starting, l)
+	}
+	// A child can reserve any ancestor as soon as its worker starts.
+	for _, l := range starting {
+		if l.cfg.Kind == "wg" {
+			go l.runWire(l.startWire)
+		} else {
+			go l.runTail(r.conf.Dir, r.host, r.claims[l.cfg.ID])
 		}
 	}
-	r.mu.Unlock()
-	return nil
 }
 
 func (r *router) stop() []map[string]any {
@@ -234,7 +311,12 @@ func (r *router) stop() []map[string]any {
 	stack := r.stack
 	r.stack = nil
 	links := r.links
+	for id, l := range r.transit {
+		links[id] = l
+	}
 	r.links = map[string]*link{}
+	r.transit = nil
+	r.wirePaths = nil
 	r.conf = settings{}
 	r.assignments = nil
 	r.lastDevice.Store(nil)

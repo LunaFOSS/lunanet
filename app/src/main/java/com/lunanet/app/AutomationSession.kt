@@ -181,11 +181,7 @@ internal class AutomationMonitor {
     }
 }
 
-internal fun NetApplication.currentProfile(cfg: Doc, env: Doc): Doc {
-    val applied = automation.result.value?.base
-    return if (cfg.manualProfile == null && cfg.optBoolean("automatic") && cfg.has(AUTOMATIONS) &&
-        applied != null && applied in cfg.profiles) applied else cfg.profile(env)
-}
+internal fun NetApplication.currentProfile(cfg: Doc, env: Doc) = cfg.currentProfile(env, appliedPolicy.value?.profile)
 
 @Composable
 internal fun NetApplication.liveProfile(cfg: Doc, p: Doc): Doc {

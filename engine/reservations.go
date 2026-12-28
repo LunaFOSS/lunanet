@@ -77,6 +77,9 @@ func (r *router) readReservations(id string) (*tailClaims, error) {
 // All saved accounts matter, including a temporarily disabled account whose
 // private addresses could also be in use by a different, connected account.
 func (r *router) loadClaims(s settings) (map[string]*tailClaims, error) {
+	if s.Dir == "" {
+		return nil, nil
+	}
 	r.mu.RLock()
 	existing := maps.Clone(r.claims)
 	r.mu.RUnlock()

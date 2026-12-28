@@ -228,6 +228,22 @@ func TestReplayEnablingAutomaticRoutesNeedsHistoricalEvidence(t *testing.T) {
 	}
 }
 
+func TestReplayDefaultBackup(t *testing.T) {
+	row := replaySample()
+	before := profile{Route: "normal", Rules: []rule{{Enabled: true, Name: "Reader", Route: "first", Fallback: "default"}}}
+	after := before
+	after.Route = "direct"
+	if got := previewPlan(t, before, after).compare(&row, true); !slices.Contains(got.Changes, "direct") ||
+		got.Current["fallback"] != "normal" || got.Proposed["fallback"] != "direct" || got.Proposed["defaultBackup"] != true {
+		t.Fatal("missed new direct backup", got)
+	}
+	row.IP = "192.168.42.5"
+	after.Enabled, after.TailRoutes = []string{"home"}, true
+	if got := previewPlan(t, before, after, "home").compare(&row, true); got.Unknown != unknownTail {
+		t.Fatal("pinned primary hid an unknown private backup", got)
+	}
+}
+
 func TestReplayBackupAndCountry(t *testing.T) {
 	row := replaySample()
 	row.IP, row.Country = "8.8.8.8", "CA"
@@ -307,5 +323,17 @@ func TestReplayRecordedOpeningFacts(t *testing.T) {
 	if got.Current["route"] != "tail" || got.Proposed["route"] != "work" || got.Proposed["domain"] != p.Domain ||
 		got.Proposed["websiteSource"] != "outer" || got.Proposed["otherName"] != p.otherName {
 		t.Fatalf("lost evidence from the original event: %+v", got)
+	}
+}
+
+func TestReplayDNSBackupChangeOnSameRoute(t *testing.T) {
+	row := replaySample()
+	row.DNS, row.IP, row.DestPort, row.Domain = true, dnsV4.String(), 53, "site.example"
+	pr := profile{Route: "direct", DNS: "direct", Resolver: "192.0.2.2#https://dns.test/dns-query", DNSFallback: "direct", BackupResolver: "192.0.2.3#dns.test"}
+	draft := pr
+	draft.BackupResolver = "192.0.2.3#quic://dns.test"
+	got := previewPlan(t, pr, draft).compare(&row, true)
+	if !slices.Contains(got.Changes, "dns") || got.Proposed["fallback"] != "direct" || got.Proposed["backupResolver"] != draft.BackupResolver {
+		t.Fatalf("same-route backup was lost: %+v", got)
 	}
 }

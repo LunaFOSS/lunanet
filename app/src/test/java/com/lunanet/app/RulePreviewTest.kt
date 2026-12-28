@@ -51,6 +51,26 @@ internal class RulePreviewTest {
         assertTrue(detail.getJSONObject("current").values("matches").isEmpty())
     }
 
+    @Test fun changingAnEntryKeepsTheExitButChangesDnsAndProviderRoutes() = runBlocking {
+        val entry = testWireServer("Entry", 1)
+        val exit = testWireServer("Exit", 2).change("provider" to "Example")
+        val cfg = initial().replace("connections", entry).replace("connections", exit)
+        val profile = cfg.profiles.single().toggleLink(exit.id, true).withDefault("provider:Example")
+            .change("dns" to exit.id)
+        val chain = doc("id" to newId(), "provider" to "Example")
+        val next = profile.toggleLink(exit.id, false).toggleLink(chain.id, true).change("dns" to chain.id)
+        val proposed = cfg.withWireChain(chain, listOf(entry.id, exit.id)).withProfile(next)
+        val preview = RulePreviewPlan(cfg.withProfile(profile), profile, proposed, Native.app.ipDatabases.value)
+        val query = sample.copy(id = "dns", destPort = 53, protocol = "udp", dns = true,
+            domain = "reader.example", ip = "10.111.0.2", visibility = "query")
+        val flow = preview.previewRuleDetails(sample)
+        assertTrue("route" in flow.values("changes"))
+        assertEquals("Entry → Exit", flow.getJSONObject("proposed").previewDecisionFields(proposed, false, next)["VPN selection"])
+        val dns = preview.previewRuleDetails(query)
+        assertTrue("dns" in dns.values("changes"))
+        assertEquals("Entry → Exit", dns.getJSONObject("proposed").previewDecisionFields(proposed, true, next)["DNS route"])
+    }
+
     @Test fun dnsOnlyResolverChangeUsesQuestionsAndLeavesConnectionsAlone() = runBlocking {
         val preview = plan(newRule().change("name" to "Local DNS", "route" to "", "dns" to "direct",
             "resolver" to "192.0.2.53", "domains" to "reader.example"))
@@ -65,7 +85,30 @@ internal class RulePreviewTest {
         assertEquals(rows.first().changes, detail.values("changes").toSet())
         val fields = detail.getJSONObject("proposed").previewDecisionFields(initial(), dns = true)
         assertEquals("#1 · Local DNS", fields["Decision"])
-        assertEquals("192.0.2.53", fields["DNS server"])
+        assertTrue(fields.getValue("DNS server").contains("192.0.2.53"))
+        assertTrue(fields.getValue("DNS server").contains("Plain DNS"))
+    }
+
+    @Test fun oneAliasExceptionLeavesOtherTargetsBlockedAndTheDnsRouteIntact() = runBlocking {
+        val cfg = initial()
+        val list = doc("enabled" to true, "name" to "Test list", "text" to "ads.example")
+        val profile = cfg.profiles.single().withDefault("direct").change("cnamePolicy" to "block", "lists" to JSONArray().put(list))
+        val query = sample.copy(dns = true, protocol = "udp", destPort = 53, domain = "reader.example", visibility = "query",
+            details = doc("dnsEvidence" to doc("at" to sample.time),
+                "dnsAliases" to JSONArray(listOf("one.ads.example", "two.ads.example"))).toString())
+        val expires = query.time + 60_000
+        val entry = doc("id" to newId(), "kind" to "alias", "domain" to query.domain, "alias" to "one.ads.example",
+            "app" to sample.app, "expires" to expires)
+        val after = cfg.withProfile(profile.withDnsException(entry))
+        val preview = RulePreviewPlan(cfg.withProfile(profile), profile, after, Native.app.ipDatabases.value)
+        val result = preview.previewRuleDetails(query)
+        assertEquals(setOf("dns"), result.values("changes").toSet())
+        val fields = result.getJSONObject("proposed").previewDecisionFields(after, dns = true)
+        assertEquals("Direct (no VPN)", fields["DNS route"])
+        val aliases = fields.getValue("CNAME alias").lines()
+        assertTrue(aliases.first().contains("Exception applied · one.ads.example"))
+        assertTrue(aliases.first().contains(sample.app) && aliases.first().contains(timestamp(expires)))
+        assertTrue(aliases.last().contains("Answer refused · two.ads.example"))
     }
 
     @Test fun localAnswerPreviewShowsAddressesAtHomeAndProtectsTheNameAway() = runBlocking {

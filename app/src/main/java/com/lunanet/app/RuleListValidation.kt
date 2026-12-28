@@ -13,7 +13,7 @@ internal suspend fun validateRuleList(field: String, values: List<String>): Stri
         val rule = doc(field to values.subList(start, end).joinToString(","))
         val profile = doc("rules" to JSONArray().put(rule))
         return try {
-            Native.request("validate", doc("settings" to doc("profile" to profile)))
+            Native.validateProfile(profile)
             true
         } catch (_: InvalidSettings) {
             false

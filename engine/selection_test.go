@@ -249,7 +249,7 @@ func TestServerAssignmentsExpiryRacesAndLimits(t *testing.T) {
 	}
 	r.assignments.record(p, guardOne, reuse[0].choice, now.Add(time.Minute))
 	r.assignments.record(p, guardTwo, start[1].choice, now.Add(2*time.Minute))
-	if first := r.assignments.lookup(key, now.Add(4*time.Minute)); first.server != guardOne {
+	if first := r.assignments.current(key, now.Add(4*time.Minute)); first.server != guardOne {
 		t.Fatal("late concurrent success replaced assignment")
 	}
 	r.assignments.expire(now.Add(5 * time.Minute))
@@ -261,7 +261,7 @@ func TestServerAssignmentsExpiryRacesAndLimits(t *testing.T) {
 		r.assignments.record(p, guardOne, start[0].choice, now)
 	}
 	p.Domain = "0.example"
-	if len(r.assignments.index) != assignmentLimit || r.assignments.lookup(p.assignmentKey("group:Travel", "destination"), now).server != "" {
+	if len(r.assignments.index) != assignmentLimit || r.assignments.current(p.assignmentKey("group:Travel", "destination"), now).server != "" {
 		t.Fatal("oldest assignment not evicted")
 	}
 }
@@ -292,9 +292,9 @@ func TestServerSelectionLargePoolReservesHandshakeAndBackup(t *testing.T) {
 		if primary < 99 {
 			routes[98].alternate = false
 		}
-		allocateTimeouts(routes)
+		budgets := allocateTimeouts(routes)
 		for i := range routes {
-			wait := routes[i].timeout
+			wait := budgets.timeout(i)
 			if wait <= 0 || (i == 0 || i == primary) && wait < 2*time.Second {
 				t.Fatalf("no usable time for candidate %d of %d primary routes", i, primary)
 			}
@@ -319,7 +319,7 @@ func TestServerSelectionCannotWidenProtectionsOrReorderBackup(t *testing.T) {
 	r.conf.Profile.DNSFallback = "direct"
 	r.conf.Env.Servers = []string{"192.0.2.53"}
 	_, _, _, targets := r.protectedDNS(p, &limited, "")
-	if len(targets) != 1 || targets[0].c.ID != guardTwo || targets[0].fallback {
+	if len(targets) != 1 || targets[0].c.ID != guardTwo || targets[0].backupRoute {
 		t.Fatalf("DNS added an unauthorized route: %+v", targets)
 	}
 	r.conf.Profile.DNSFallback = "provider:Example"

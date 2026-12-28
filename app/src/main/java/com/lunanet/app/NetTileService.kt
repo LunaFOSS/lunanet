@@ -100,7 +100,7 @@ internal fun QuickSettingsTile(setup: TileSetup) {
 }
 
 // Never put the active profile, provider or tailnet on the lock screen.
-internal fun Tile.showPhase(phase: Phase) {
+private fun Tile.showPhase(phase: Phase) {
     label = TITLE
     state = when (phase) {
         Phase.OFF -> Tile.STATE_INACTIVE
@@ -125,7 +125,7 @@ private fun Context.home() = Intent(this, MainActivity::class.java)
 // Re-evaluate automation at tap time and again when VPN consent returns.
 private fun NetApplication.tileProfile(): String? {
     val cfg = settings.value ?: return null
-    if (cfg.optBoolean("lock") || serviceStarted || importing.value || enrolling.value.isNotEmpty()) return null
+    if (cfg.optBoolean("lock") || serviceStarted || importing.value || signIn.busy) return null
     val profile = cfg.startProfile(network())
     return profile.id.takeUnless { profile.awaitingMode() || cfg.planWarning(profile) != null }
 }

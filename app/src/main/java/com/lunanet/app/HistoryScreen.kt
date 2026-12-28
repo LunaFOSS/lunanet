@@ -83,6 +83,9 @@ internal fun HistoryScreen(
     val saved = rememberSavedActivityViews(app)
     var showSaved by rememberMenuState(false, view, destination == ActivityDestination.SAVED_VIEWS)
     var showAlerts by rememberMenuState(false, view, destination == ActivityDestination.ALERT_HISTORY)
+    var showBudgets by rememberMenuState(false, view)
+    var budgetDraft by rememberMenuState<Doc?>(null, profile?.id)
+    if (destination == ActivityDestination.BUDGETS) SideEffect { showBudgets = true }
     var reports by rememberMenuState<ReportRequest?>(null, view,
         if (destination == ActivityDestination.REPORTS) ReportRequest(null, query.reportPeriod(daily), labels) else null)
     val openReport: (ReportSubject) -> Unit = { reports = ReportRequest(it, query.reportPeriod(daily), labels) }
@@ -163,6 +166,9 @@ internal fun HistoryScreen(
                             Caption("Waiting for network activity…")
                         }
                         if (!noRecords && daily) UsageSummary(shown, query, view)
+                        if (daily && profile != null && cfg != null) {
+                            Line("Data budgets", icon = Icons.Outlined.DataUsage, onClick = { showBudgets = true })
+                        }
                     }
                 }
                 if (controls && !state.unsupportedVersion) {
@@ -259,7 +265,11 @@ internal fun HistoryScreen(
                     navigation.openQuery(visit.source, HistoryQuery(exact = mapOf(field to value)))
                 },
                 delete = if (busy) null else ({ deleting = visit.source to setOf(id) }),
-                onRule = { rule -> onRule(RuleDraft(rule, if (visit.source == HistorySource.DAILY) null else row.copy(payload = null))) },
+                createBudget = if (visit.source == HistorySource.DAILY && cfg != null && profile != null) ({
+                    budgetDraft = doc("id" to newId(), "apps" to row.app.ifEmpty { "?" },
+                        "network" to row.network.takeIf { it in budgetNetworks })
+                }) else null,
+                onRule = { rule -> onRule(RuleDraft(rule, if (visit.source == HistorySource.DAILY) null else row.id)) },
             )
         }
     }
@@ -268,6 +278,15 @@ internal fun HistoryScreen(
             { deleting = HistorySource.EVENTS to setOf(it) }) { reports = null }
     }
     if (investigating) InvestigationsSheet(history, profile, onRule) { investigating = false }
+    if (showBudgets && cfg != null && profile != null) {
+        BudgetScreen(app, cfg, profile, query, close = { showBudgets = false }) {
+            showBudgets = false
+            navigation.openQuery(HistorySource.EVENTS, it)
+        }
+    }
+    if (cfg != null && profile != null) budgetDraft?.let { draft ->
+        BudgetEditor(app, cfg, profile, draft) { if (budgetDraft === draft) budgetDraft = null }
+    }
     bookmarking?.let { selection ->
         val records by retainedSelection(selection, state.events)
         SaveToInvestigation(records, history) { bookmarking = null }

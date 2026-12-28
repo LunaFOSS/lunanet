@@ -5,7 +5,7 @@ import android.net.ConnectivityManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.json.JSONArray
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class NetApplication : Application() {
     // Vault edits and native lifecycle changes each run in order on their own dispatcher.
@@ -24,6 +24,8 @@ internal class NetApplication : Application() {
     val ipDatabases = MutableStateFlow(IpDatabases(this))
     val databases by lazy { OfflineDatabases(this) }
     val captureFiles by lazy { CaptureFiles(this) }
+    val traffic by lazy { TrafficStore(this) }
+    val budgetUsage get() = traffic.totals
     val alerts by lazy { ActivityAlerts(this) }
     val firewall by lazy { InteractiveFirewall(this) }
     val history by lazy {
@@ -35,18 +37,25 @@ internal class NetApplication : Application() {
     val environment = MutableStateFlow(Doc())
     val links = MutableStateFlow<List<Doc>>(emptyList())
     val phase = MutableStateFlow(Phase.OFF)
-    val appliedProfile = MutableStateFlow<Doc?>(null)
-    val appliedProtections = MutableStateFlow<JSONArray?>(null)
-    val appliedTrustedNetworks = MutableStateFlow<JSONArray?>(null)
+    private val installed = MutableStateFlow<AppliedPolicy?>(null)
+    val appliedPolicy = installed.asStateFlow()
     val alwaysOn = MutableStateFlow(false)
     val lockdown = MutableStateFlow(false)
     val systemPolicyKnown = MutableStateFlow(false)
-    val registered = MutableStateFlow("")
+    val signIn = TailnetSignIn(this)
     val importing = MutableStateFlow(false)
-    val enrolling = MutableStateFlow("")
-    val signInIssue = MutableStateFlow<Pair<String, String>?>(null)
-    var login: Job? = null
+    val error = MutableStateFlow("")
+    val connectivity get() = getSystemService(ConnectivityManager::class.java)
     val serviceStarted get() = phase.value != Phase.OFF
+
+    fun publishPolicy(cfg: Doc, profile: Doc) {
+        if (installed.value?.matches(cfg, profile) != true) installed.value = AppliedPolicy(cfg, profile)
+    }
+
+    fun clearPolicy() {
+        installed.value = null
+        automation.result.value = null
+    }
 
     fun configureEngine(payload: Doc, fd: Int = -1, preview: Doc? = null) {
         // Prepare the mapping on the control worker before flows start.
@@ -55,47 +64,22 @@ internal class NetApplication : Application() {
             ipDatabases.value.database(NetworkDatabase.COUNTRY)
         }
         if (profile.needsOperators()) ipDatabases.value.database(NetworkDatabase.ASN)
-        Native.request("configure", doc("settings" to payload, "preview" to preview), fd)
+        // Configuration can synchronously recheck open connections.
+        val previous = deviceReadings.observedApps
+        deviceReadings.observedApps = profile.observedApps()
+        try {
+            Native.request("configure", doc("settings" to payload, "preview" to preview), fd)
+        } catch (failure: Exception) {
+            deviceReadings.observedApps = previous
+            throw failure
+        }
         identities.configured(profile.activeIds.toSet())
     }
 
-    fun stopEngine(): Doc = Native.request("stop").also { identities.configured(emptySet()) }
-
-    fun register(c: Doc) {
-        if (serviceStarted || login?.isCompleted == false) return
-        login = control.launch {
-            if (serviceStarted || settings.value?.connection(c.id)?.isTail != true) return@launch
-            registered.value = ""
-            signInIssue.value = null
-            enrolling.value = c.id
-            try {
-                val single = doc("connections" to JSONArray(listOf(c)),
-                    "profile" to doc("enabled" to JSONArray(listOf(c.id)), "route" to "block"),
-                    "env" to network(), "dir" to identities.directory.absolutePath)
-                configureEngine(single)
-                repeat(300) {
-                    val current = Native.request("poll").rows("links")
-                    links.value = current
-                    if (current.firstOrNull()?.text("State") == "Running") {
-                        registered.value = c.id
-                        return@launch
-                    }
-                    delay(1000)
-                }
-                signInIssue.value = c.id to "Sign-in timed out. Try signing in again."
-            } catch (e: Exception) {
-                ensureActive()
-                signInIssue.value = c.id to "Couldn’t reach Tailscale. Check your internet connection and try again."
-            } finally {
-                stopEngine()
-                links.value = emptyList()
-                enrolling.value = ""
-            }
-        }
+    fun stopEngine(): Doc = Native.request("stop").also {
+        deviceReadings.observedApps = emptyMap()
+        identities.configured(emptySet())
     }
-
-    val error = MutableStateFlow("")
-    val connectivity get() = getSystemService(ConnectivityManager::class.java)
 
     override fun onCreate() {
         super.onCreate()
@@ -106,6 +90,7 @@ internal class NetApplication : Application() {
             check(cfg.opt("version") == SETTINGS_VERSION)
             cfg.profile(Doc())
             cfg.activityViews()
+            traffic.load(cfg)
             settings.value = cfg
             if (serviceStarted) changes.trySend(Unit)
             identities.recover(cfg)
@@ -139,17 +124,9 @@ internal class NetApplication : Application() {
         val current = requireNotNull(settings.value)
         val next = edit(current)
         if (current === next) return@work
-        check(next.opt("version") == SETTINGS_VERSION)
-        next.checkTrustedNetworks()
-        next.checkAutomations()
-        next.checkOnDemand()
-        next.profile(Doc())
+        next.checkForSave(current)
         val viewsChanged = next.activityViewsChanged(current)
         if (viewsChanged) next.activityViews()
-        for (p in next.profiles) {
-            Native.request("validate", doc("settings" to doc("profile" to p.withProtections(next))))
-            require(p.text("hours").validHours())
-        }
         val serialized = next.toString()
         if (serialized.length > 12_000_000) throw InvalidSettings("Configuration too large")
         var removed = emptySet<String>()
@@ -161,6 +138,7 @@ internal class NetApplication : Application() {
             if (current.optBoolean("importance") && !next.optBoolean("importance")) appActivity.reset()
         }
         if (viewsChanged) history.refreshAlerts()
+        if (next.opt("profiles") !== current.opt("profiles")) traffic.reconcile(next)
         changes.trySend(Unit)
         identities.retireAfterClose(removed)
         if (onSaved != null) withContext(Dispatchers.Main) { onSaved() }

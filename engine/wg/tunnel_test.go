@@ -27,7 +27,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 )
 
-func keyPair(t *testing.T) (string, string) {
+func keyPair(t testing.TB) (string, string) {
 	t.Helper()
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -96,7 +96,7 @@ AllowedIPs=0.0.0.0/0,::/0
 	}
 }
 
-func testDevice(t *testing.T, raw string) *Tunnel {
+func testDevice(t testing.TB, raw string) *Tunnel {
 	t.Helper()
 	config, err := Parse(raw)
 	if err != nil {
@@ -110,7 +110,7 @@ func testDevice(t *testing.T, raw string) *Tunnel {
 	return tunnel
 }
 
-func testPair(t *testing.T) (client, server *Tunnel) {
+func testPair(t testing.TB) (client, server *Tunnel) {
 	t.Helper()
 	a, A := keyPair(t)
 	b, B := keyPair(t)
@@ -144,12 +144,8 @@ Endpoint=127.0.0.1:%s
 	return client, server
 }
 
-// Two separate WireGuard pairs bind loopback UDP sockets but have identical inner addresses.
-func TestSimultaneousWireGuard(t *testing.T) {
-	a, b := testPair(t)
-	c, d := testPair(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
+func testTCP(t testing.TB, ctx context.Context, a, b *Tunnel) (net.Conn, net.Conn) {
+	t.Helper()
 	addr := tcpip.FullAddress{NIC: 1, Port: 80, Addr: tcpip.AddrFrom4([4]byte{10, 81, 0, 2})}
 	socket, err := gonet.ListenTCP(b.ip, addr, ipv4.ProtocolNumber)
 	if err != nil {
@@ -160,15 +156,26 @@ func TestSimultaneousWireGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer out.Close()
+	t.Cleanup(func() { out.Close() })
 	in, err := socket.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close()
+	t.Cleanup(func() { in.Close() })
 	deadline, _ := ctx.Deadline()
 	in.SetDeadline(deadline)
 	out.SetDeadline(deadline)
+	return out, in
+}
+
+// Two separate WireGuard pairs bind loopback UDP sockets but have identical inner addresses.
+func TestSimultaneousWireGuard(t *testing.T) {
+	a, b := testPair(t)
+	c, d := testPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	out, in := testTCP(t, ctx, a, b)
 	if _, err := out.Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +183,11 @@ func TestSimultaneousWireGuard(t *testing.T) {
 	if _, err := io.ReadFull(in, buf); err != nil || string(buf) != "hello" {
 		t.Fatal("TCP", err)
 	}
-	if a.LastHandshake().IsZero() || !a.HasRecentHandshake(netip.MustParseAddr("10.90.0.1")) {
+	if last, endpoint := a.PeerHandshake(netip.MustParseAddr("10.90.0.1")); a.LastHandshake().IsZero() || last.IsZero() || !endpoint.IsLoopback() {
 		t.Fatal("missing handshake")
 	}
 	for _, ip := range []string{"10.90.1.1", "10.91.0.1"} {
-		if a.HasRecentHandshake(netip.MustParseAddr(ip)) {
+		if last, _ := a.PeerHandshake(netip.MustParseAddr(ip)); !last.IsZero() {
 			t.Fatal("used another peer's handshake", ip)
 		}
 	}
@@ -198,7 +205,7 @@ func TestSimultaneousWireGuard(t *testing.T) {
 	udpIn.SetDeadline(deadline)
 	udpOut.SetDeadline(deadline)
 	a.Close()
-	if a.HasRecentHandshake(netip.MustParseAddr("10.81.0.2")) {
+	if last, _ := a.PeerHandshake(netip.MustParseAddr("10.81.0.2")); !last.IsZero() {
 		t.Fatal("closed tunnel is still ready")
 	}
 	if _, err := a.Dial(ctx, "udp", "10.81.0.2:53"); !errors.Is(err, net.ErrClosed) {

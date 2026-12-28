@@ -59,20 +59,9 @@ internal fun Doc.snapshotNetwork(): Doc = doc(
     AUTOMATIONS to optJSONArray(AUTOMATIONS),
     TRUSTED to optJSONArray(TRUSTED),
     "vpnFolders" to optJSONArray("vpnFolders"),
-    "profiles" to JSONArray(profiles.map { it.change("learning" to null) }),
+    "profiles" to JSONArray(profiles.map { it.withLocalBudgetResets().change("learning" to null) }),
     "connections" to JSONArray(connections.map { it.change("recent" to null) }),
 )
-
-// Most edits share the unmodified objects. Compare changed branches without
-// serializing an entire profile or a multi-megabyte filter list twice.
-private fun sameContent(a: Any?, b: Any?): Boolean = when {
-    a === b -> true
-    a is Doc && b is Doc -> a.length() == b.length() &&
-        a.keys().asSequence().all { key -> b.has(key) && sameContent(a.opt(key), b.opt(key)) }
-    a is JSONArray && b is JSONArray -> a.length() == b.length() &&
-        (0 until a.length()).all { sameContent(a.opt(it), b.opt(it)) }
-    else -> a == b
-}
 
 private fun Doc.beforeChange(next: Doc): String? {
     if (!sameContent(opt(TRUSTED), next.opt(TRUSTED))) return "Before changing trusted networks"
@@ -88,8 +77,13 @@ private fun Doc.beforeChange(next: Doc): String? {
         for ((i, p) in old.withIndex()) {
             val q = updated[i]
             if (p.sameNetworkPolicy(q)) continue
-            if (sameContent(p.change("learning" to null), q.change("learning" to null))) continue
+            if (sameContent(p.withLocalBudgetResets().change("learning" to null),
+                    q.withLocalBudgetResets().change("learning" to null))) continue
             val label = when {
+                !sameContent(p.opt(DNS_EXCEPTIONS), q.opt(DNS_EXCEPTIONS)) -> "Before changing DNS exceptions"
+                p.optBoolean(ISOLATE_DNS) != q.optBoolean(ISOLATE_DNS) -> "Before changing DNS isolation"
+                dnsAnswerChecks.keys.any { p.dnsCheck(it) != q.dnsCheck(it) } -> "Before changing DNS protection"
+                p.opt(BUDGETS) !== q.opt(BUDGETS) -> "Before changing data budgets"
                 p.opt("rules") !== q.opt("rules") -> "Before changing rules"
                 SharedGroup.entries.any { p.opt(it.collection) !== q.opt(it.collection) } -> "Before changing groups"
                 p.opt("lists") !== q.opt("lists") -> {
@@ -102,9 +96,10 @@ private fun Doc.beforeChange(next: Doc): String? {
                     "Before changing filter lists"
                 }
                 p.internet != q.internet || p.activeIds != q.activeIds -> "Before changing routes"
-                p.serverSelection != q.serverSelection -> "Before changing server selection"
+                p.serverSelection != q.serverSelection || !sameContent(p.opt(POOL_SELECTIONS), q.opt(POOL_SELECTIONS)) ->
+                    "Before changing server selection"
                 !sameContent(p.opt(ON_DEMAND), q.opt(ON_DEMAND)) -> "Before changing on-demand VPNs"
-                p.text("dns") != q.text("dns") || p.text("resolver") != q.text("resolver") -> "Before changing DNS"
+                dnsSettingsFields.any { p.text(it) != q.text(it) } -> "Before changing DNS"
                 else -> "Before editing profile"
             }
             return joinFields(label, p.name)

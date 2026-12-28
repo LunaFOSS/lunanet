@@ -86,7 +86,7 @@ internal enum class HistoryOrder(val title: String) {
 
 internal enum class HistoryTab(val title: String) {
     APPS("Apps"), STATUS("Status"), NETWORK("Networks"), COUNTRY("Country"), TYPE("Type"), PERIOD("Time period"),
-    CATEGORY("Category"), DNS_RESPONSE("DNS response"),
+    CATEGORY("Category"), DNS_RESPONSE("DNS response"), DNS_PROTECTION("DNS protection"),
     GROUP("Group by"), SORT("Sort by"), PHASE("App activity"), ROUTE("Route"), CAPTURE("Capture"),
     TRANSPORT("Transport"), PACKETS("Packets"), NAME("Connection name"), IP_VERSION("IP version"), DATABASE("Domain databases"),
     ADDRESS("Destination address"), FAILOVER("Failover"), TRANSFER("Data transferred"),
@@ -95,6 +95,7 @@ internal enum class HistoryTab(val title: String) {
 internal enum class HistoryFilter(val title: String, val detailed: Boolean = false, val source: DatabaseSource? = null) {
     WIFI("Wi-Fi"), MOBILE("Mobile data"), ETHERNET("Ethernet"), BACKGROUND("Background"),
     FOREGROUND("Foreground"), DIRECT("No VPN"), DNS("DNS lookups", true), CONNECTIONS("Other connections", true),
+    DNS_WARNING("Warnings", true), DNS_REFUSAL("Blocked answers", true), DNS_EXCEPTION("Exceptions used", true),
     CAPTURED("Captured data", true), ACTIVE("Active now", true), BLOCKED("Blocked", true),
     FAILED("Failed", true), ALLOWED("Allowed", true), TCP("TCP", true), UDP("UDP", true),
     PACKETS("Saved packets", true), OBSERVED("From connection", true), INFERRED("DNS match", true),
@@ -111,6 +112,7 @@ internal enum class HistoryFilter(val title: String, val detailed: Boolean = fal
         LAN, PUBLIC -> HistoryTab.ADDRESS
         BACKUP -> HistoryTab.FAILOVER
         UPLOAD, DOWNLOAD -> HistoryTab.TRANSFER
+        DNS_WARNING, DNS_REFUSAL, DNS_EXCEPTION -> HistoryTab.DNS_PROTECTION
         DNS, CONNECTIONS -> HistoryTab.TYPE
         CAPTURED -> HistoryTab.CAPTURE
         ACTIVE, BLOCKED, FAILED, ALLOWED -> HistoryTab.STATUS
@@ -128,13 +130,17 @@ internal enum class HistoryFilter(val title: String, val detailed: Boolean = fal
         BACKGROUND -> row.background == true
         FOREGROUND -> row.background == false
         DIRECT -> row.route == "direct" || row.route == "lan"
-        DIRECT_PUBLIC -> row.route == "direct" && (row.status == "active" || row.status == "closed") &&
+        DIRECT_PUBLIC -> row.route == "direct" && (row.status == "active" || row.status == "closed" ||
+            row.stoppedByBudget || row.refusedAnswer || row.dns && row.detailFields("budgetQuerySent")?.optBoolean("budgetQuerySent") == true) &&
             row.destinationAddress()?.address?.publicIP() == true
         LAN -> row.destinationAddress()?.localAddress() == true
         PUBLIC -> row.destinationAddress()?.address?.publicIP() == true
         BACKUP -> row.detailFields("backupUsed")?.optBoolean("backupUsed") == true
         UPLOAD -> row.up > 0
         DOWNLOAD -> row.down > 0
+        DNS_WARNING -> row.dnsChecks().any { it.text("action") == "warn" }
+        DNS_REFUSAL -> row.refusedAnswer
+        DNS_EXCEPTION -> row.dnsChecks().any { it.text("action") == "except" }
         DNS -> row.dns
         CONNECTIONS -> !row.dns
         CAPTURED -> row.hasPayload

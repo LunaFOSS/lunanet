@@ -156,6 +156,9 @@ func TestDNSRouteAndVisibility(t *testing.T) {
 				tc.expected != "b" && (info["appRoute"] != "b" || info["dnsSource"] != "profile") {
 				t.Errorf("wrong DNS choice: %v", info)
 			}
+			if info["dnsTransport"] != tc.proto || info["dnsResolver"] != netip.MustParseAddrPort(tc.server).Addr().String() {
+				t.Errorf("recorded resolver differs from upstream: %v", info)
+			}
 			if ev["route"] != tc.expected || ev["dns"] != true || ev["status"] != "closed" {
 				t.Errorf("record: %v", ev)
 			}
@@ -461,6 +464,7 @@ func TestReadingDNSNeverResendsAnsweredQueries(t *testing.T) {
 		{"servfail", serverError, serverError},
 		{"header only", headerOnly, headerOnly},
 		{"mismatched id", wrong, serverError},
+		{"short frame", serverError[:8], serverError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testDNS(t, profile{Route: "a", DNSFallback: "b"})

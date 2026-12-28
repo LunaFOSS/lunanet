@@ -46,19 +46,16 @@ internal fun DecisionComparison(plan: RulePreviewPlan, event: HistoryEntry, conf
             false -> "Foreground"
             null -> "Unknown"
         })
+        val info = remember(event.details) { event.detailFields() }
+        val readings = info?.stateDetails().orEmpty()
+        readings.forEach { (name, value) -> DetailField(name, value) }
         if (event.dns) DetailField("Destination IP", event.ip) else DetailField(event.nameSource, event.domain)
         DetailField("Status", activityStatus(event.status))
         DetailField("Route", joinFields(activityRouteLabel(event.connection), event.provider))
+        info?.recordedWirePath()?.takeIf { it.isNotBlank() }?.let { DetailField("WireGuard chain", it) }
         DetailField("Rule", event.rule)
         DetailField("Filter list", event.list)
     }
-}
-
-private fun Doc.previewRoute(id: String) = when (id) {
-    "block" -> "Blocked"
-    "direct" -> "Direct (no VPN)"
-    TAIL_BACKUP -> TAIL_BACKUP_LABEL
-    else -> routeName(id)
 }
 
 private fun Doc.routingReason() = when (val cause = text("reason")) {
@@ -68,64 +65,101 @@ private fun Doc.routingReason() = when (val cause = text("reason")) {
     "Tailnet" -> TAIL_RULE_TITLE
     "Restricted route" -> "Profile restriction"
     "Global protection" -> "Global protection · ${text("protection")}"
+    "Data budget" -> budgetBlockExplanation()
     "Unknown app" -> "Unidentified apps blocked"
     else -> deviceDecisionLabel(cause) ?: cause
 }
 
-private fun Doc.selectedServers(profile: Doc, route: String): String? {
+private fun Doc.selectedServers(profile: Doc, route: String, path: (String) -> String): String? {
     if (route.isBlank() || route.directRoute || route == "block" || route == LOCAL_ANSWER) return null
     val enabled = profile.activeIds.toSet()
     val servers = connections.filter { it.id in enabled && it.matchesConnection(route) }
     return when {
         servers.isEmpty() -> "None enabled"
-        servers.first().id != route -> servers.joinToString(limit = 5, truncated = "…") { it.name }
+        servers.first().id != route -> servers.joinToString(limit = 5, truncated = "…") { path(it.id) }
         servers.first().isTail -> servers.first().text("exit").takeIf { it.isNotEmpty() }?.let { "Exit node · $it" }
             ?: "Private devices only"
         else -> "Enabled"
     }
 }
 
-internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = null) = buildMap {
+internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = null, showServers: Boolean = true) = buildMap {
     val route = text("route")
     val blocked = route == "block"
     val local = dns && route == LOCAL_ANSWER
+    // A pool can contain hundreds of candidates. Build each index at most once per side.
+    val names by lazy { cfg.routes() }
+    val servers by lazy { cfg.connections.associateBy { it.id } }
+    fun routeLabel(id: String) = when (id) {
+        "block" -> "Blocked"
+        "direct" -> "Direct (no VPN)"
+        TAIL_BACKUP -> TAIL_BACKUP_LABEL
+        LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
+        else -> names[id] ?: "Unavailable"
+    }
+    fun path(id: String): String {
+        val label = routeLabel(id)
+        val hops = servers.wirePathLabel(id)
+        return if (hops.isEmpty() || hops == label) label else joinFields(label, hops)
+    }
     val outcome = optJSONObject("outcome")
+    val selectionRule = text("selectionRule")
+    val custom by lazy { profile?.rows("rules")?.find { it.id == selectionRule }?.selectionOverride }
+    fun selection(pool: String, backup: Boolean = false) {
+        if (profile == null || !pool.isServerPool) return
+        val rule = if (dns && backup || selectionRule.isEmpty()) null else custom
+        val settings = rule ?: profile.selectionFor(pool)
+        val weights = settings.weights.entries.asSequence().filter { servers[it.key]?.matchesConnection(pool) == true }
+            .joinToString(limit = 5, truncated = "…") { (id, weight) -> "${routeLabel(id)} × $weight" }
+        put(if (backup) "Backup strategy" else "Server strategy",
+            joinFields(if (rule == null) "" else "Rule override", settings.summary, weights))
+    }
+    val checks = rows("dnsChecks")
     if (outcome != null) {
-        val selected = outcome.text("route")
+        val selected = outcome.text("dnsRoute").ifBlank { outcome.text("route") }
         put("Test result", when {
+            checks.refusedAnswer() -> "DNS answer refused"
             selected.isEmpty() -> if (dns) "DNS lookup fails" else "No available connection"
-            outcome.optBoolean("backup") -> "Backup · ${cfg.previewRoute(selected)}"
-            else -> cfg.previewRoute(selected)
+            outcome.optBoolean("backup") -> "Backup · ${path(selected)}"
+            else -> path(selected)
         })
-        if (outcome.values("skipped").isNotEmpty()) put("DNS timeouts", outcome.values("skipped").joinToString(" → "))
-        if (!local && outcome.text("server").isNotEmpty()) put("Selected server", outcome.text("server"))
+        if (outcome.text("dnsRoute").isNotEmpty() && selected != route)
+            put(if (outcome.optBoolean("backup")) "Backup DNS route" else "Selected DNS route", path(selected))
+        if (outcome.values("skipped").isNotEmpty())
+            put("DNS timeouts", outcome.values("skipped").joinToString(" → ", transform = ::displayResolver))
+        if (!local && outcome.text("server").isNotEmpty()) put("Selected server", displayResolver(outcome.text("server")))
         if (outcome.optBoolean("directEligible") && !selected.directRoute) put("Direct backup", "Eligible")
         if (outcome.values("candidates").size > 1)
-            put("Eligible paths", outcome.values("candidates").joinToString { cfg.previewRoute(it) })
+            put("Eligible paths", outcome.values("candidates").joinToString { path(it) })
     }
     if (text("protection").isNotEmpty()) {
         put("Requirement", cfg.protectionLabel(text("restriction")))
-        if (text("deniedRoute").isNotEmpty()) put("Denied route", cfg.previewRoute(text("deniedRoute")))
+        if (text("deniedRoute").isNotEmpty()) put("Denied route", routeLabel(text("deniedRoute")))
     }
     if (text("protectedBackup").isNotEmpty()) put("Backup restricted by", text("protectedBackup"))
-    put(if (dns) "DNS route" else "Route", cfg.previewRoute(route))
+    put(if (dns) "DNS route" else "Route", path(route))
+    putAll(checks.dnsCheckSummaries())
     if (has("deviceName")) {
         put("Saved device", text("deviceName"))
         if (text("route") in listOf("block", LOCAL_ANSWER)) put("Virtual IP", text("deviceVirtual"))
         else put("Virtual IP → Device IP", text("deviceVirtual") + " → " + text("deviceIP"))
     }
-    if (profile != null && outcome == null) cfg.selectedServers(profile, route)?.let { put("VPN selection", it) }
+    if (showServers && profile != null && outcome == null) cfg.selectedServers(profile, route, ::path)?.let { put("VPN selection", it) }
+    selection(route)
     if (dns && !blocked && values("answers").isNotEmpty()) put("Addresses", values("answers").joinToString("\n"))
     if (dns && !blocked && !local && outcome == null) put("DNS server", when {
         optBoolean("magicDNS") -> "MagicDNS"
-        text("resolver").isNotEmpty() -> text("resolver")
+        text("resolver").isNotEmpty() -> text("resolver").resolverLabel()
         else -> "From connection"
     })
     if (!blocked && !local && !optBoolean("magicDNS")) {
         if (dns && optBoolean("dnsNoFallback")) put("DNS backup", "Disabled by rule")
         else put("If unavailable", text("fallback").takeUnless { it.isBlank() || it == "block" }
-            ?.let { cfg.previewRoute(it) } ?: "Block")
-        if (profile != null && outcome == null) cfg.selectedServers(profile, text("fallback"))?.let { put("Backup selection", it) }
+            ?.let { backupPathLabel(path(it)) } ?: "Block")
+        if (dns && !optBoolean("dnsNoFallback") && text("backupResolver").isNotEmpty())
+            put("Backup DNS server", text("backupResolver").resolverLabel())
+        if (showServers && profile != null && outcome == null) cfg.selectedServers(profile, text("fallback"), ::path)?.let { put("Backup selection", it) }
+        selection(text("fallback"), backup = true)
     }
     val dnsRule = text("dnsRule")
     val routingRule = text("rule")
@@ -141,6 +175,8 @@ internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = n
         text("reason") == "Local DNS name" -> LOCAL_NAME_BLOCKED
         else -> reason
     })
+    putAll(usageDetails())
+    putAll(bandwidthDetails())
     when (text("interactive")) {
         "ask" -> put("Firewall", "Ask before forwarding")
         "allow" -> put("Firewall", "Saved approval")
@@ -167,8 +203,8 @@ internal fun Doc.previewDecisionFields(cfg: Doc, dns: Boolean, profile: Doc? = n
 
 @Composable
 private fun CompareFields(plan: RulePreviewPlan, configuration: Boolean, dns: Boolean, current: Doc, proposed: Doc) {
-    val left = remember(current) { current.previewDecisionFields(plan.cfg, dns, plan.profile.takeIf { configuration }) }
-    val right = remember(proposed) { proposed.previewDecisionFields(plan.proposed, dns, plan.draft.takeIf { configuration }) }
+    val left = remember(current) { current.previewDecisionFields(plan.cfg, dns, plan.profile, configuration) }
+    val right = remember(proposed) { proposed.previewDecisionFields(plan.proposed, dns, plan.draft, configuration) }
     val before = remember(current) { current.values("matches") }
     val after = remember(proposed) { proposed.values("matches") }
     val headings = when {

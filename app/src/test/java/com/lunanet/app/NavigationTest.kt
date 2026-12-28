@@ -144,7 +144,7 @@ internal class NavigationTest {
         val active = cfg.commitMode(cfg.profiles.single(), ModeChoice(NetMode.FIREWALL))
         ui.runOnIdle {
             app.settings.value = active
-            app.appliedProfile.value = active.profiles.single()
+            app.applyTestProfile(active.profiles.single())
             app.phase.value = Phase.ON
         }
         ui.onNodeWithText("Activity since start").performClick()

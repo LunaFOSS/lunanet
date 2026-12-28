@@ -22,8 +22,8 @@ internal class InteractiveFirewall(private val app: NetApplication) {
     suspend fun monitor() {
         val notices = FirewallNotices(app)
         try {
-            combine(app.appliedProfile, app.phase) { profile, phase ->
-                profile?.takeIf { phase == Phase.ON && it.interactive.asksForTraffic }?.id
+            combine(app.appliedPolicy, app.phase) { policy, phase ->
+                policy?.profile?.takeIf { phase == Phase.ON && it.interactive.asksForTraffic }?.id
             }.distinctUntilChanged().collectLatest { profile ->
                 queue.value = FirewallQueue()
                 notices.clear()
@@ -64,10 +64,10 @@ internal class InteractiveFirewall(private val app: NetApplication) {
     private fun current(profile: Doc, id: String) {
         val request = queue.value.requests.find { it.id == id && it.text("profile") == profile.id }
         val cfg = app.settings.value
-        if (app.phase.value != Phase.ON || !profile.sameNetworkPolicy(app.appliedProfile.value) ||
-            cfg == null || app.currentProfile(cfg, app.environment.value) !== profile ||
-            cfg.optJSONArray("protections") !== app.appliedProtections.value ||
-            cfg.optJSONArray(TRUSTED) !== app.appliedTrustedNetworks.value ||
+        val applied = app.appliedPolicy.value
+        if (app.phase.value != Phase.ON || cfg == null || applied == null ||
+            !profile.sameNetworkPolicy(applied.profile) || !applied.matchesSettings(cfg) ||
+            cfg.currentProfile(app.environment.value, applied.profile) !== profile ||
             request == null || request.firewallCountdown(System.currentTimeMillis()) == 0)
             throw InvalidSettings("This request is no longer waiting.")
     }
@@ -108,7 +108,7 @@ internal class InteractiveFirewall(private val app: NetApplication) {
     }
 
     fun quickReply(id: String, action: String) = replies.launch {
-        val profile = app.appliedProfile.value ?: return@launch
+        val profile = app.appliedPolicy.value?.profile ?: return@launch
         if (app.settings.value?.optBoolean("lock") != false ||
             app.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@launch
         try {

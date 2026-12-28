@@ -15,16 +15,13 @@ import (
 )
 
 type wirePath interface {
+	Allows(netip.Addr) bool
+	RequestHandshake(netip.Addr)
 	Dial(context.Context, string, string) (net.Conn, error)
 	Endpoints() []string
 	LastHandshake() time.Time
-	HasRecentHandshake(netip.Addr) bool
+	PeerHandshake(netip.Addr) (time.Time, netip.Addr)
 	Close()
-}
-
-func wireAllows(w wirePath, ip netip.Addr) bool {
-	filter, ok := w.(interface{ Allows(netip.Addr) bool })
-	return !ok || filter.Allows(ip)
 }
 
 type tailPath interface {
@@ -35,10 +32,13 @@ type tailPath interface {
 }
 
 type link struct {
+	parent       *link
+	transit      bool
 	deviceRoutes []netip.Prefix
 	deviceIPs    []netip.Addr
 	done         chan struct{}
 	cfg          connection
+	sourceConfig string // exact server text, even when cfg is a named route
 	conf         wg.Config
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -55,11 +55,13 @@ type link struct {
 }
 
 type health struct {
+	Hops               []hopHealth   `json:",omitempty"`
 	Demand             *demandStatus `json:",omitempty"`
 	Remembered         int           `json:",omitempty"`
 	ID, State          string
 	Handshake, Latency int64
 	Quality            *tunnelQuality `json:",omitempty"`
+	Load               *wireLoad      `json:",omitempty"`
 	Endpoints          []string       `json:",omitempty"`
 	Tail               *tailnet.Status
 }
@@ -75,10 +77,10 @@ func prepareLinks(connections []connection, selected []string) (map[string]*link
 		if !enabled[c.ID] {
 			continue
 		}
-		if !validID.MatchString(c.ID) {
+		if !validID.MatchString(c.ID) || active[c.ID] != nil {
 			return nil, errors.New("Invalid identity")
 		}
-		l := &link{cfg: c}
+		l := &link{cfg: c, sourceConfig: c.Config}
 		if c.Kind == "wg" {
 			parsed, err := wg.Parse(c.Config)
 			if err != nil {
@@ -108,11 +110,18 @@ func prepareLinks(connections []connection, selected []string) (map[string]*link
 // Tailscale handles network changes in place. WireGuard re-resolves its
 // endpoints and binds new sockets. Label and group edits affect neither.
 func (l *link) reusable(next *link, networkChanged bool) bool {
-	if next == nil || networkChanged && l.cfg.Kind == "wg" {
+	if networkChanged && l.cfg.Kind == "wg" {
 		return false
 	}
-	c := next.cfg
-	return c.Kind == l.cfg.Kind && c.Config == l.cfg.Config && c.Host == l.cfg.Host && c.Exit == l.cfg.Exit
+	for l != nil && next != nil {
+		c := next.cfg
+		if c.sourceID() != l.cfg.sourceID() || c.Kind != l.cfg.Kind || next.sourceConfig != l.sourceConfig || c.Host != l.cfg.Host ||
+			c.Exit != l.cfg.Exit {
+			return false
+		}
+		l, next = l.parent, next.parent
+	}
+	return l == nil && next == nil
 }
 
 func (l *link) status() health {
@@ -123,7 +132,10 @@ func (l *link) status() health {
 		h.State = "Retrying"
 	}
 	if l.wire != nil || l.life != nil {
-		h.Quality = l.quality.snapshot(time.Now())
+		now := time.Now()
+		h.Quality = l.quality.snapshot(now)
+		load := l.loadLocked(now)
+		h.Load = &load
 	}
 	if l.node != nil {
 		t := l.node.Status()
@@ -138,7 +150,7 @@ func (l *link) status() health {
 		if !last.IsZero() {
 			h.Handshake = last.UnixMilli()
 		}
-		if age := time.Since(last); age >= 0 && age < 3*time.Minute {
+		if recentHandshake(last) {
 			h.State = "Handshake"
 		} else if last.IsZero() && time.Since(l.since) < 20*time.Second {
 			h.State = "Waiting"
@@ -209,12 +221,27 @@ func (l *link) close() {
 }
 
 func closeLinks(links []*link) {
-	var closing sync.WaitGroup
+	// Stop pending starts together, then close each nested UDP bind before
+	// destroying the network stack that owns it.
+	var levels [][]*link
 	for _, l := range links {
-		closing.Go(l.close)
+		l.cancel()
+		depth := 0
+		for parent := l.parent; parent != nil; parent = parent.parent {
+			depth++
+		}
+		for len(levels) <= depth {
+			levels = append(levels, nil)
+		}
+		levels[depth] = append(levels[depth], l)
 	}
-	// A replacement must not reopen an identity while its previous client is saving state.
-	closing.Wait()
+	for i := len(levels) - 1; i >= 0; i-- {
+		var closing sync.WaitGroup
+		for _, l := range levels[i] {
+			closing.Go(l.close)
+		}
+		closing.Wait()
+	}
 }
 
 func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, origin socketOrigin) (net.Conn, error) {
@@ -227,14 +254,15 @@ func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, or
 			return nil, errOffline
 		}
 		if demand && proto == "udp" {
-			if err := waitForPeer(ctx, w, dst.Addr()); err != nil {
+			if err := l.waitForPeer(ctx, w, dst.Addr()); err != nil {
 				lease.Close()
 				return nil, err
 			}
 		}
 	} else {
 		l.mu.RLock()
-		w, n := l.wire, l.node
+		w = l.wire
+		n := l.node
 		l.mu.RUnlock()
 		if n != nil {
 			start := time.Now()
@@ -247,7 +275,7 @@ func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, or
 		if w == nil {
 			return nil, errOffline
 		}
-		return l.dialWire(ctx, w, proto, dst.String())
+		lease = &wireLease{l: l}
 	}
 	c, err := l.dialWire(ctx, w, proto, dst.String())
 	if err != nil {
@@ -255,6 +283,7 @@ func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, or
 		return nil, err
 	}
 	lease.Conn = c
+	l.quality.opened.Add(1)
 	return lease, nil
 }
 

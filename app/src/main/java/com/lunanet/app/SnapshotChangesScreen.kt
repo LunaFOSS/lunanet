@@ -58,7 +58,7 @@ internal fun SnapshotChanges(
                     matching == null -> DelayedProgress()
                     matching.isEmpty() -> Caption("No matching changes.")
                     onRestore != null && changes.any { it.target != null } ->
-                        Caption("Open a profile, rule or group to restore it separately.")
+                        Caption("Open a profile, rule, group, data budget or DNS exception to restore it separately.")
                 }
             }
             items(matching.orEmpty()) { change ->
@@ -78,6 +78,8 @@ private fun SnapshotChange.restoreLabel(): String {
     val subject = when (target?.kind) {
         RestoreKind.PROFILE -> "profile"
         RestoreKind.RULE -> "rule"
+        RestoreKind.BUDGET -> "budget"
+        RestoreKind.DNS_EXCEPTION -> "DNS exception"
         RestoreKind.GROUP -> if (kind == SharedGroup.SCHEDULE.title) "schedule" else "group"
         else -> "network setup"
     }

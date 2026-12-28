@@ -87,7 +87,7 @@ class ProtectionSettingsTest {
 
         ui.runOnIdle {
             app.phase.value = Phase.ON
-            app.appliedProfile.value = profile
+            app.applyTestProfile(profile)
             app.alwaysOn.value = true
             app.lockdown.value = false
             app.systemPolicyKnown.value = true

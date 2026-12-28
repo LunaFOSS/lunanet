@@ -1,7 +1,8 @@
 package com.lunanet.app
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.runtime.*
 
 private enum class SwitchState(val field: String, val title: String, val yes: String, val no: String) {
     CHARGING("charging", "Power", "Charging or full", "Not charging"),
@@ -14,8 +15,12 @@ private enum class SwitchState(val field: String, val title: String, val yes: St
     fun options(default: String) = linkedMapOf("" to default, "yes" to yes, "no" to no)
 }
 
-internal val stateConditionFields = SwitchState.entries.map { it.field } +
+private val deviceConditionFields = SwitchState.entries.map { it.field } +
     listOf("batteryMin", "batteryMax", "tunnelId", "tunnelState")
+internal val stateConditionFields = deviceConditionFields + listOf("observedApp", "observedPhase")
+private val observedPhases = mapOf("foreground" to "Foreground", "background" to "Background")
+private val packagePattern = Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)*")
+internal fun String.isPackageName() = packagePattern.matches(this)
 
 private fun String.percent() = takeIf { it.all { ch -> ch in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..100 }
 
@@ -28,11 +33,20 @@ internal fun Doc.stateConditionProblem(): String? {
         SwitchState.entries.any { text(it.field) !in listOf("", "yes", "no") } -> "Choose a device or network condition."
         text("tunnelId").isEmpty() && text("tunnelState").isNotEmpty() ||
             text("tunnelId").isNotEmpty() && text("tunnelState") !in listOf("up", "down") -> "Choose a VPN and its status."
+        (text("observedApp").isNotEmpty() || text("observedPhase").isNotEmpty()) &&
+            (!text("observedApp").isPackageName() || text("observedPhase") !in observedPhases) ->
+            "Choose an app to check and its activity."
         else -> null
     }
 }
 
-internal fun Doc.stateConditionSummary(cfg: Doc): String = buildList {
+internal fun Doc.stateConditionSummary(cfg: Doc): String {
+    val pkg = text("observedApp")
+    val phase = text("observedPhase")
+    return joinFields(if (pkg.isNotEmpty()) "$pkg in the $phase" else "", deviceConditionSummary(cfg))
+}
+
+private fun Doc.deviceConditionSummary(cfg: Doc): String = buildList {
     for (state in SwitchState.entries) {
         val value = text(state.field)
         if (value.isNotEmpty()) add(state.label(value == "yes"))
@@ -52,8 +66,29 @@ internal fun Doc.stateConditionSummary(cfg: Doc): String = buildList {
 }.joinToString(" · ")
 
 @Composable
+internal fun OtherAppCondition(app: NetApplication, cfg: Doc, draft: Doc, set: (String, String) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    val pkg = draft.text("observedApp")
+    Line("Check another app", if (pkg.isEmpty()) "No extra condition" else appDisplayName(pkg),
+        Icons.Outlined.Widgets, { picking = true }, leading = if (pkg.isEmpty()) null else ({ AppIcon(pkg) }))
+    if (pkg.isNotEmpty()) {
+        Pick("Last observed activity", draft.text("observedPhase"), observedPhases + ("" to "Clear condition")) {
+            if (it.isEmpty()) set("observedApp", "")
+            set("observedPhase", it)
+        }
+        Caption("Uses the last resume or pause Android reported. This can lag and can’t tell whether the app is still running. If the reading is missing, Luna blocks otherwise matching traffic.")
+        if (!cfg.optBoolean("importance") || !app.usage) RuleWarning("Enable App state access in Permissions and app lock.")
+    }
+    if (picking) AppPicker(app, { picking = false }) {
+        set("observedApp", it)
+        set("observedPhase", draft.text("observedPhase").ifEmpty { "foreground" })
+        picking = false
+    }
+}
+
+@Composable
 internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, String) -> Unit) {
-    Disclosure("Device and connection", draft.stateConditionSummary(cfg).ifEmpty { "Battery, screen, lock, roaming, metering, VPN status" }) {
+    Disclosure("Device and connection", draft.deviceConditionSummary(cfg).ifEmpty { "Battery, screen, lock, roaming, metering, VPN status" }) {
         for (state in SwitchState.entries) {
             Pick(state.title, draft.text(state.field), state.options("Any")) { set(state.field, it) }
             if (state == SwitchState.CHARGING) {
@@ -64,7 +99,7 @@ internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, S
         val id = draft.text("tunnelId")
         val choices = remember(cfg) { mapOf("" to "Any") + cfg.connections.associate { it.id to it.name } }
         if (id.isNotEmpty() || choices.size > 1) {
-            RoutePick(cfg, "Check VPN status", id, choices) {
+            RoutePick(cfg, "Check VPN status", id, choices, profile = profile) {
                 set("tunnelId", it)
                 set("tunnelState", if (it.isEmpty()) "" else draft.text("tunnelState").ifEmpty { "up" })
             }
@@ -77,13 +112,17 @@ internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, S
             else {
                 Caption(when {
                     vpn.isTail -> "Confirmed when Tailscale reports it’s running and the phone is online."
+                    vpn.isChain -> "Confirmed when online with a handshake at every hop in the last 3 minutes. Checking status won’t start the chain."
                     profile.onDemandMinutes(id) > 0 -> "Confirmed while online with a WireGuard handshake in the last 3 minutes. Waiting for traffic counts as unconfirmed. Checking status won’t start this VPN."
                     else -> "Confirmed when the phone is online and WireGuard has had a handshake in the last 3 minutes. An idle VPN can be unconfirmed."
                 })
-                if (id !in profile.activeIds) Caption("This VPN is off in ${profile.name}.")
+                if (id !in profile.activeIds) {
+                    if (id in cfg.activeWireHops(profile)) Caption("This VPN can connect as part of a chain.")
+                    else Caption("This VPN is off in ${profile.name}.")
+                }
             }
         }
-        if (stateConditionFields.any { draft.text(it).isNotEmpty() }) Caption("If a required reading is missing, Luna blocks matching traffic.")
+        if (deviceConditionFields.any { draft.text(it).isNotEmpty() }) Caption("If a required reading is missing, Luna blocks matching traffic.")
     }
 }
 
@@ -91,6 +130,13 @@ internal fun StateConditions(cfg: Doc, profile: Doc, draft: Doc, set: (String, S
 internal fun StateTestFields(
     cfg: Doc, profile: Doc, packet: Doc, down: Set<String>, offline: Boolean, differentNetwork: Boolean, field: (String, Any) -> Unit
 ) {
+    val appOverrides = packet.optJSONObject("test_appForeground") ?: Doc()
+    for (pkg in remember(profile) { profile.observedApps().filterValues { it > System.currentTimeMillis() }.keys }) {
+        Pick("Activity · ${appDisplayName(pkg)}", appOverrides.text(pkg),
+            mapOf("" to "Current reading") + observedPhases + ("unknown" to "Unavailable")) {
+            field("test_appForeground", appOverrides.change(pkg to it.ifEmpty { null }))
+        }
+    }
     Disclosure("Device and network state", "Use current readings or choose test values") {
         for (state in SwitchState.entries) {
             val key = "test_${state.field}"
@@ -106,7 +152,7 @@ internal fun StateTestFields(
         }
         val overrides = packet.optJSONObject("tunnelStates") ?: Doc()
         for (vpn in vpns) {
-            if (offline || vpn.id in down) {
+            if (offline || vpn.id in down || vpn.values("hops").any { it in down }) {
                 Caption(if (offline) "${vpn.name} · Offline" else "${vpn.name} · Simulated failure")
                 continue
             }
@@ -139,6 +185,13 @@ internal fun Doc.withTestState(device: Doc, env: Doc, simulatedNetwork: Boolean 
         out.remove("test_$key")
     }
     out.remove("test_battery")
+    val observed = device.optJSONObject("appForeground")?.change() ?: Doc()
+    val overrides = out.remove("test_appForeground") as? Doc
+    if (overrides != null) for (pkg in overrides.keys()) {
+        val phase = overrides.text(pkg)
+        observed.put(pkg, if (phase in observedPhases) phase == "foreground" else null)
+    }
+    out.put("appForeground", observed.takeIf { it.length() > 0 })
     return out
 }
 
@@ -148,6 +201,10 @@ internal fun Doc.stateDetails(cfg: Doc? = null): List<Pair<String, String>> = bu
         add(state.title to state.label(reading))
     }
     (opt("battery") as? Number)?.let { add("Battery" to "$it%") }
+    val observed = optJSONObject("appForeground")
+    if (observed != null) for (pkg in observed.keys()) {
+        add("Observed app" to joinFields(pkg, if (observed.optBoolean(pkg)) "Foreground" else "Background"))
+    }
     val readings = optJSONObject("trusted")
     if (cfg != null && readings != null) {
         for (network in cfg.rows(TRUSTED)) {
@@ -168,6 +225,9 @@ internal fun Doc.stateDetails(cfg: Doc? = null): List<Pair<String, String>> = bu
 }
 
 internal fun String.stateIssueDescription() = when (this) {
+    "App activity unavailable" -> "Luna couldn’t confirm the selected app’s activity. Check App state access and open the app once."
+    "App traffic unavailable" -> "Luna couldn’t check traffic for this app."
+    "Data budget unavailable" -> "Luna couldn’t check this data budget."
     "Wi-Fi name unavailable" -> "Luna couldn’t read the Wi-Fi name. Check Wi-Fi name access in Settings."
     "Trusted network unavailable" -> "Luna couldn’t confirm whether this was a trusted network."
     "Network type unavailable" -> "Luna couldn’t tell which network was in use."

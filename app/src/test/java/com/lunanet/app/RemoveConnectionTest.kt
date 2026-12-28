@@ -38,7 +38,7 @@ internal class RemoveConnectionTest {
         ui.awaitText("Rules")
         app.vault.useTestKey()
         app.settings.value = library
-        app.appliedProfile.value = profile
+        app.applyTestProfile(profile)
         app.phase.value = Phase.ON
         app.links.value = listOf(vpn, other, tail).map {
             doc("ID" to it.id, "State" to if (it.isTail) "Running" else "Handshake")
@@ -136,28 +136,27 @@ internal class RemoveConnectionTest {
 
     @Test fun removalDuringOfflineSignInCancelsOnlyThatLoginAndWaitsForStop() {
         app.phase.value = Phase.OFF
-        app.appliedProfile.value = null
+        app.clearPolicy()
         app.links.value = listOf(doc("ID" to tail.id, "State" to "Starting"))
-        app.enrolling.value = tail.id
         val file = "node" + tail.id
         app.vault.write(file, "local state")
-        app.configureEngine(doc("profile" to profile))
-        val login = app.control.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                app.stopEngine()
-                app.enrolling.value = ""
-            }
-        }
-        app.login = login
+        val started = CompletableDeferred<Unit>()
+        val login = requireNotNull(app.signIn.start(tail.id) {
+            app.configureEngine(doc("profile" to profile))
+            started.complete(Unit)
+            awaitCancellation()
+        })
         try {
+            ui.waitUntil(5_000) { started.isCompleted }
+            runBlocking { app.signIn.forget(setOf(newId())) }
+            assertTrue(login.isActive)
+            assertEquals(tail.id, app.signIn.state.value?.id)
             open(tail, "Remove Tailscale network")
             ui.onNodeWithText("Cancel sign-in and remove", substring = true).assertIsDisplayed()
             confirm(Phase.OFF)
             ui.waitUntil(5_000) { login.isCompleted && app.vault.read(file) == null }
             assertTrue(login.isCancelled)
-            assertEquals("", app.enrolling.value)
+            assertNull(app.signIn.state.value)
         } finally {
             runBlocking { login.cancelAndJoin() }
         }

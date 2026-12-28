@@ -11,6 +11,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
+private fun List<AppChoice>.duplicateLabels() =
+    groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys
+
+private fun List<AppChoice>.matchingApps(term: String) =
+    if (term.isEmpty()) this else filter { it.label.contains(term, true) || it.pkg.contains(term, true) }
+
+@Composable
+private fun PickerApp(
+    item: AppChoice, term: String, showPackage: Boolean, modifier: Modifier, checked: Boolean? = null,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        AppIcon(item.pkg)
+        Column(Modifier.weight(1f)) {
+            Text(item.label, style = MaterialTheme.typography.bodyLarge)
+            if (item.pkg != item.label && (showPackage || !item.label.contains(term, true))) Caption(item.pkg)
+        }
+        if (checked != null) Checkbox(checked, onCheckedChange = null)
+    }
+}
+
 @Composable
 internal fun RuleAppPicker(
     app: NetApplication, initial: List<String>, close: () -> Unit, includeLuna: Boolean = false, choose: (List<String>) -> Unit,
@@ -29,11 +49,9 @@ internal fun RuleAppPicker(
             byPackage[pkg] ?: AppChoice(if (pkg == "?") "Unknown apps" else pkg, pkg, false)
         } + byPackage.values.filterNot { it.pkg in original }
     }
-    val duplicates = remember(choices) { choices.groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys }
+    val duplicates = remember(choices) { choices.duplicateLabels() }
     val term = search.trim()
-    val matches = remember(choices, term) {
-        if (term.isEmpty()) choices else choices.filter { it.label.contains(term, true) || it.pkg.contains(term, true) }
-    }
+    val matches = remember(choices, term) { choices.matchingApps(term) }
     val visible = if (selectedOnly) matches.filter { it.pkg in selected } else matches
     FilterSheet("Choose apps", close, actions = {
         FlowRow(Modifier.weight(1f)) {
@@ -67,19 +85,11 @@ internal fun RuleAppPicker(
                 SheetList {
                     items(visible, key = { it.pkg }) { item ->
                         val checked = item.pkg in selected
-                        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
-                            .toggleable(checked, role = Role.Checkbox) { on ->
-                                selected = if (on) selected + item.pkg else selected - item.pkg
-                            }.padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AppIcon(item.pkg)
-                            Column(Modifier.weight(1f)) {
-                                Text(item.label, style = MaterialTheme.typography.bodyLarge)
-                                if (item.pkg != item.label && (showPackages || item.label in duplicates ||
-                                        !item.label.contains(term, true))) Caption(item.pkg)
-                            }
-                            Checkbox(checked, onCheckedChange = null)
-                        }
+                        PickerApp(item, term, showPackages || item.label in duplicates,
+                            Modifier.fillMaxWidth().heightIn(min = 58.dp)
+                                .toggleable(checked, role = Role.Checkbox) { on ->
+                                    selected = if (on) selected + item.pkg else selected - item.pkg
+                                }.padding(vertical = 6.dp), checked)
                     }
                 }
             }
@@ -88,15 +98,16 @@ internal fun RuleAppPicker(
 }
 
 @Composable
-internal fun AppPicker(app: NetApplication, close: () -> Unit, choose: (String) -> Unit) {
-    val apps = rememberInstalledApps(app)
+internal fun AppPicker(app: NetApplication, close: () -> Unit, exclude: Set<String> = emptySet(), choose: (String) -> Unit) {
+    val installed = rememberInstalledApps(app)
+    val apps = remember(installed, exclude) {
+        if (exclude.isEmpty()) installed else installed?.filterNot { it.pkg in exclude }
+    }
     SheetFrame("Choose an app", close) {
         var query by remember { mutableStateOf("") }
         var details by remember { mutableStateOf(false) }
-        val duplicates = remember(apps) { apps.orEmpty().groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys }
-        val matches = remember(apps, query) {
-            apps?.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
-        }
+        val duplicates = remember(apps) { apps.orEmpty().duplicateLabels() }
+        val matches = remember(apps, query) { apps?.matchingApps(query) }
         Column(Modifier.padding(horizontal = 18.dp)) {
             AppSearch(query) { query = it }
             FilterChip(selected = details, onClick = { details = !details }, label = { Text("Show package names") })
@@ -106,15 +117,8 @@ internal fun AppPicker(app: NetApplication, close: () -> Unit, choose: (String) 
         if (matches != null) key(query) {
             SheetList {
                 items(matches, key = { it.pkg }) { item ->
-                    val showPackage = details || item.label in duplicates || !item.label.contains(query, true)
-                    Row(Modifier.fillMaxWidth().clickable { choose(item.pkg) }.heightIn(min = 58.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        AppIcon(item.pkg)
-                        Column(Modifier.weight(1f)) {
-                            Text(item.label, style = MaterialTheme.typography.bodyLarge)
-                            if (showPackage) Caption(item.pkg)
-                        }
-                    }
+                    PickerApp(item, query, details || item.label in duplicates,
+                        Modifier.fillMaxWidth().clickable { choose(item.pkg) }.heightIn(min = 58.dp))
                 }
             }
         }

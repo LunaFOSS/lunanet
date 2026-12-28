@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"net/netip"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -13,6 +12,8 @@ import (
 // The router's read lock covers this call and the corresponding decision.
 func (r *router) startEvent(p packet, src uint16, d decision, route, fallback string) *event {
 	e := r.stats.start(p, src, d)
+	e.meter = &r.meter
+	e.wirePaths = r.wirePaths
 	if r.conf.Protection != "" && d.Route == "block" && d.Reason == "Default" {
 		e.reason = eventLabel(r.conf.Protection)
 	}
@@ -84,7 +85,7 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 			return
 		}
 		info[key+"Route"] = eventLabel(id)
-		if id != "direct" && id != "block" && id != "lan" {
+		if id != "block" && !isDirect(id) {
 			if name := r.metadata(id).Name; name != "" && name != id {
 				info[key+"Name"] = eventLabel(name)
 			}
@@ -103,6 +104,9 @@ func (r *router) startEvent(p packet, src uint16, d decision, route, fallback st
 		info["protectedBackup"] = eventLabel(d.ProtectedBackup)
 	}
 	saveRoute(fallback, "fallback")
+	if d.defaultBackup && fallback != "" {
+		info["defaultBackup"] = true
+	}
 	if p.Query && d.Route != route {
 		saveRoute(d.Route, "app")
 	}
@@ -218,16 +222,18 @@ func (e *event) noteLookup(match association) {
 
 // The original packet describes the app-facing side. Capture the actual
 // upstream separately, including if the final attempt itself fails.
-func (e *event) noteResolver(server string) {
-	ip, tlsName, encrypted := strings.Cut(server, "#")
-	e.details["dnsResolver"] = ip
-	if encrypted {
-		e.details["dnsTransport"] = "tls"
-		e.details["dnsPort"] = 853
-		e.details["dnsServerName"] = tlsName
+func (e *event) noteResolver(target resolver) {
+	endpoint := target.endpoint
+	if !endpoint.addr.IsValid() {
+		return
+	}
+	e.details["dnsEndpoint"] = target.server
+	e.details["dnsResolver"] = endpoint.addr.Addr().String()
+	e.details["dnsPort"] = int(endpoint.addr.Port())
+	e.details["dnsTransport"] = endpoint.transport
+	if endpoint.host != "" {
+		e.details["dnsServerName"] = endpoint.host
 	} else {
-		e.details["dnsTransport"] = e.p.Protocol
-		e.details["dnsPort"] = 53
 		delete(e.details, "dnsServerName")
 	}
 }

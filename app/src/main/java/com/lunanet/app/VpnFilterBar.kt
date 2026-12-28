@@ -67,18 +67,13 @@ internal fun VpnFilterBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VpnFilter(
     label: String, icon: ImageVector, active: Boolean, showName: Boolean, showIcon: Boolean, choose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tint = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-    ) {
+    ActionTooltip(label) {
         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
             .selectable(active, role = Role.RadioButton, onClick = choose)
             .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {

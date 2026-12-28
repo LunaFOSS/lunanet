@@ -66,10 +66,12 @@ internal fun ResolverDetails(info: Doc, capture: DetailCapture?) {
     val resolver = info.text("dnsResolver")
     val fields = listOf(
         "DNS server" to resolver, "Transport" to how, "Server port" to info.text("dnsPort"),
-        "TLS host" to info.text("dnsServerName"),
+        "Certificate name" to info.text("dnsServerName"),
+        "HTTPS path" to ResolverDraft.parse(info.text("dnsEndpoint")).path,
+        "Resolver attempt" to info.duration("dnsElapsedMs"),
         "Reply from" to if (info.optBoolean("dnsLocalReply") && info.text("dnsTransport") != "local") "Luna Net" else "",
         "Transaction ID" to info.text("dnsId"), "Reply flags" to info.values("dnsFlags").joinToString(", "),
-        "Answer count" to info.text("dnsCount"), "Aliases" to info.values("dnsAliases").joinToString("\n"),
+        "Answer count" to info.text("dnsCount"), "Upstream aliases" to info.values("dnsAliases").joinToString("\n"),
         "Address lifetimes (TTL)" to info.values("dnsRecords").joinToString("\n"),
     ).filter { it.second.isNotBlank() }
     if (fields.isEmpty() && capture == null) return
@@ -82,7 +84,8 @@ internal fun ResolverDetails(info: Doc, capture: DetailCapture?) {
             previous.forEachIndexed { index, miss ->
                 val name = miss.name.ifEmpty { activityRouteLabel(miss.text("route")) }
                 val result = if (miss.text("result") == "TIMEOUT") "Timed out" else "Failed"
-                DetailField("${index + 1} · $name", joinFields(miss.text("server"), result, miss.duration("ms")))
+                val role = if (miss.optBoolean("backup")) "Backup" else ""
+                DetailField("${index + 1} · $name", joinFields(role, miss.text("server").resolverLabel(), result, miss.duration("ms")))
             }
             val omitted = info.optInt("attempts") - previous.size - 1
             if (omitted > 0) Caption("$omitted more attempts before the last server")
@@ -103,12 +106,14 @@ private fun Doc.routeDescription(prefix: String): String {
     }
 }
 
+internal fun Doc.recordedWirePath() = rows("wireHops").joinToString(" → ") { it.name.ifBlank { "Unnamed VPN" } }
+
 @Composable
 internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
     val routeChoice = when {
-        status == "blocked" -> ""
+        status == "blocked" && !stoppedByBudget -> ""
         routedByDevice -> "Saved device"
-        !dns && device != null && ip == device.virtual && reason.substringBefore(" · ") == "Rule" -> "Routing rule"
+        !dns && device != null && ip == device.virtual && primaryReason == "Rule" -> "Routing rule"
         route == "direct" -> when (directReason(info)) {
             DirectReason.RULE -> "Routing rule"
             DirectReason.DEFAULT -> "Profile default"
@@ -152,8 +157,10 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         info.has("directAttemptMs") && info.has("openMs") -> "Connected · ${info.duration("directAttemptMs")}"
         else -> ""
     }
+    val chain = info.recordedWirePath()
     val fields = listOf(
         "Profile" to info.text("profile"),
+        (if (dns) "DNS path" else "WireGuard chain") to chain,
         "Virtual IP" to device?.virtual.orEmpty(),
         "Preferred path" to preferred,
         "Path selection" to pathReason,
@@ -178,7 +185,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         "Requested" to requested.takeUnless { it == selected }.orEmpty(),
         "Local route" to if (info.optBoolean("lanUnknown")) "Unknown" else info.text("lanMatch"),
         "Direct attempt" to directAttempt,
-        backupLabel to joinFields(backupName, info.duration("tailAttemptMs")),
+        backupLabel to joinFields(info.backupPathLabel(backupName), info.duration("tailAttemptMs")),
         "Tailscale backup" to tailIssue(info.text("tailBackupReason")),
         "Attempts" to info.text("attempts"),
         (if (info.has("viaSubnet")) "Subnet router" else "Tailnet device") to info.text("peer"),
@@ -194,6 +201,7 @@ internal fun RouteDetails(entry: HistoryEntry, info: Doc) = with(entry) {
         info.has("tailBackupReason") -> "No Tailscale backup"
         failedBackup || backup -> backupLabel
         dns && info.dnsAttempt() == DnsAttempt.RETRY -> "DNS retry"
+        chain.isNotEmpty() -> chain
         else -> ""
     }
     Disclosure("Routing and firewall", summary) {
@@ -239,7 +247,7 @@ internal fun TimingDetails(entry: HistoryEntry, info: Doc) = with(entry) {
 }
 
 // Numeric parsing only. A detail view must never trigger a resolver request.
-internal fun addressDescription(ip: String): String {
+private fun addressDescription(ip: String): String {
     if (!InetAddresses.isNumericAddress(ip)) return ""
     val value = InetAddresses.parseNumericAddress(ip)
     val family = if (value is Inet6Address) "IPv6" else "IPv4"
@@ -295,6 +303,9 @@ internal fun TechnicalDetails(entry: HistoryEntry, info: Doc, daily: Boolean) = 
                     DetailField("Resolver", "Luna Net")
                 if (!hasPayload && (!captureRemoved || status == "blocked")) {
                     Caption(when {
+                        stoppedByBudget -> "Luna stopped this open connection to enforce a data budget."
+                        info.optBoolean("budgetQuerySent") -> "Luna sent the query, then stopped the lookup to enforce a data budget."
+                        refusedAnswer -> "The DNS server received this request. Luna returned REFUSED to the app."
                         status == "blocked" -> "Blocked before forwarding."
                         status == "active" && bytes == 0L -> "No data yet."
                         else -> "No payload captured."

@@ -94,15 +94,11 @@ internal fun Dashboard(
     customize: () -> Unit, activity: () -> Unit, stop: () -> Unit,
     apply: (ModeChoice) -> Unit, saving: Boolean, connections: () -> Unit, switchVpn: (() -> Unit)?,
 ) {
-    val enrolling by app.enrolling.collectAsStateWithLifecycle()
-    val issue by app.signInIssue.collectAsStateWithLifecycle()
+    val signIn = app.signIn.state.collectAsStateWithLifecycle().value
     val importing by app.importing.collectAsStateWithLifecycle()
-    val applied by app.appliedProfile.collectAsStateWithLifecycle()
-    val protections by app.appliedProtections.collectAsStateWithLifecycle()
-    val trusted by app.appliedTrustedNetworks.collectAsStateWithLifecycle()
+    val applied by app.appliedPolicy.collectAsStateWithLifecycle()
     val fault by app.serviceFault.collectAsStateWithLifecycle()
-    val updating = phase == Phase.ON && (applied !== p || protections !== cfg.optJSONArray("protections") ||
-        trusted !== cfg.optJSONArray(TRUSTED))
+    val updating = phase == Phase.ON && applied?.matches(cfg, p) != true
     val on = phase != Phase.OFF
     val working = phase == Phase.STOPPING || phase == Phase.STARTING || updating
     val live = app.liveProfile(cfg, p)
@@ -159,7 +155,7 @@ internal fun Dashboard(
         else -> "Internet · ${cfg.routeDescription(live)}"
     }
     Page {
-        ModePanel(cfg, p, on, overridden, working || saving || importing || enrolling.isNotEmpty(), draft, change,
+        ModePanel(cfg, p, on, overridden, working || saving || importing || signIn is SignInState.Waiting, draft, change,
             import, tail, edit, customize, apply, connections, switchVpn, status = { startLabel, startIcon, canStart, start ->
             StatusControl(title, if (on) "Stop Luna Net" else startLabel, if (on) Icons.Filled.Stop else startIcon, working,
                 if (on) phase != Phase.STOPPING else canStart, if (on) stop else start)
@@ -167,11 +163,11 @@ internal fun Dashboard(
             AutomationSummary(app, cfg, p)
             if (phase == Phase.ON && !updating && remember(cfg, live) { cfg.usesLocalNetwork(live) }) LocalNetworkAccess(app)
             if (importing) Caption("Checking VPN files…")
-            if (enrolling.isNotEmpty()) cfg.connection(enrolling)?.let { c ->
+            if (signIn is SignInState.Waiting) cfg.connection(signIn.id)?.let { c ->
                 Line("Tailscale sign-in", if (links.status(c.id)?.needsLogin() == true) "Continue in your browser" else "Contacting Tailscale…",
                     Icons.Outlined.Hub, { edit(c) })
             }
-            if (!on && issue?.first in preview.tails) Caption(issue?.second.orEmpty())
+            if (!on && signIn is SignInState.Failed && signIn.id in preview.tails) Caption(signIn.message)
         }, session = {
             if (on && active.isNotEmpty() && !updating &&
                 (active.size > 1 || active.any { it.isTail } || !ready || mode == NetMode.CUSTOM || changing)) {
@@ -190,7 +186,7 @@ internal fun Dashboard(
                                         cfg.connectionUse(live, c).ifEmpty { "No traffic assigned" }
                                     else ""
                                 }
-                                Line(if (c.isVpn) c.displayServer() else c.name, joinFields(summary, role),
+                                Line(if (c.isVpn) cfg.wireServerLabel(c) else c.name, joinFields(summary, role),
                                     if (c.isTail) Icons.Outlined.Hub else Icons.Outlined.VpnKey, { edit(c) })
                             }
                         }

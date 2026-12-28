@@ -113,7 +113,7 @@ func (q *approvalQueue) cancel(keepTemporary bool) {
 func (old settings) keepTemporary(next settings) bool {
 	a, b := &old.Profile, &next.Profile
 	c, d := &a.Interactive, &b.Interactive
-	return a.ID != "" && a.ID == b.ID && old.Env.Handle == next.Env.Handle && old.Env.Network == next.Env.Network &&
+	return a.wirePaths.equal(b.wirePaths) && a.ID != "" && a.ID == b.ID && old.Env.Handle == next.Env.Handle && old.Env.Network == next.Env.Network &&
 		old.Env.SSID == next.Env.SSID && maps.Equal(old.Env.Trusted, next.Env.Trusted) &&
 		maps.Equal(a.shared.trusted, b.shared.trusted) && c.Mode == d.Mode && slices.Equal(c.Apps, d.Apps) &&
 		c.AppGroup == d.AppGroup && slices.Equal(c.Watches, d.Watches) &&

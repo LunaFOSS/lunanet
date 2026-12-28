@@ -3,6 +3,7 @@ package com.lunanet.app
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.*
@@ -60,4 +61,14 @@ private fun <T> rememberMenuCallbacks(closed: T, selection: MutableState<T>): Me
     DisposableEffect(menu) { onDispose { menu.remove() } }
     if (menu.opening) SideEffect { menu.settled() }
     return menu
+}
+
+// Dialog windows handle system Back via onDismissRequest. If Back reaches the
+// activity instead, dismiss the topmost window before any underlying screen.
+@Composable
+internal fun DialogBack(close: () -> Unit) {
+    val activity = LocalActivity.current as? ComponentActivity ?: return
+    CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides activity) {
+        BackHandler(onBack = close)
+    }
 }

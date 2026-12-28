@@ -21,6 +21,8 @@ func TestStateConditionsCombineAndValidate(t *testing.T) {
 		{BatteryMin: "-1"}, {BatteryMin: "40", BatteryMax: "20"}, {BatteryMax: "101"},
 		{Metered: "true"}, {Roaming: "false"}, {ScreenOn: "on"}, {Locked: "nope"}, {Charging: "1"},
 		{TunnelState: "up"}, {TunnelID: stateTestVPN}, {TunnelID: "removed", TunnelState: "down"},
+		{ObservedApp: "example.player"}, {ObservedPhase: "foreground"},
+		{ObservedApp: "?", ObservedPhase: "background"}, {ObservedApp: "example.player", ObservedPhase: "running"},
 	} {
 		if err := s.compileState(); err == nil {
 			t.Fatal("accepted invalid condition", s)
@@ -59,6 +61,76 @@ func TestStateConditionsCombineAndValidate(t *testing.T) {
 	p.App = "other"
 	if d := decide(); d.Route != "backup" {
 		t.Fatal("unrelated missing reading", d)
+	}
+}
+
+func TestObservedAppIsIndependentFromOwner(t *testing.T) {
+	pr := profile{Route: "vpn", Rules: []rule{{
+		Name: "Reader", Enabled: true, Apps: "example.reader", Route: "direct", DNS: "block", Phase: "foreground",
+		stateCondition: stateCondition{ObservedApp: "example.player", ObservedPhase: "background"},
+	}}}
+	if err := pr.compile(); err != nil {
+		t.Fatal(err)
+	}
+	bg := false
+	p := packet{owner: owner{App: "example.reader", Background: &bg}, Protocol: "tcp", IP: target.Addr(), Port: 443}
+	decide := func() decision { return pr.decide(p, time.Now(), "") }
+	p.AppForeground = map[string]bool{"example.other": false}
+	if d := decide(); d.Route != "block" || d.Reason != "App activity unavailable" {
+		t.Fatal("a missing event cannot establish background activity", d)
+	}
+	bg = true
+	if d := decide(); d.Route != "vpn" {
+		t.Fatal("known owner mismatch must settle the rule", d)
+	}
+	bg = false
+	p.AppForeground["example.player"] = true
+	if d := decide(); d.Route != "vpn" {
+		t.Fatal("wrong observed phase", d)
+	}
+	p.AppForeground["example.player"] = false
+	if d := decide(); d.Route != "direct" {
+		t.Fatal("observed pause did not allow direct routing", d)
+	}
+	p.Query, p.Protocol, p.IP, p.Port = true, "udp", dnsV4, 53
+	if d := decide(); d.DNS != "block" {
+		t.Fatal("DNS ignored the observed app condition", d)
+	}
+}
+
+func TestObservedAppChangesRecheckOpenFlows(t *testing.T) {
+	pr := profile{Route: "direct", Rules: []rule{{
+		Name: "Quiet", Enabled: true, Apps: "example.reader", Route: "block",
+		stateCondition: stateCondition{ObservedApp: "example.player", ObservedPhase: "foreground"},
+	}}}
+	for _, next := range []map[string]bool{{"example.player": true}, nil} {
+		r := testRouter(t, pr)
+		apps := map[string]bool{"example.player": false}
+		r.host = func(_ any, out any) error {
+			if d, ok := out.(*deviceState); ok {
+				d.AppForeground = apps
+			}
+			return nil
+		}
+		r.poll()
+		for _, pkg := range []string{"example.reader", "example.other"} {
+			p := packet{inspected: true, IP: target.Addr(), Protocol: "tcp", Port: 443,
+				owner: owner{App: pkg, deviceState: r.readDevice()}}
+			client, server := net.Pipe()
+			defer server.Close()
+			active := r.stats.start(p, source.Port(), decision{Route: "direct"}).track(client)
+			defer active.Close()
+		}
+		apps = next
+		rows := r.poll()["events"].([]map[string]any)
+		if len(rows) != 2 {
+			t.Fatal(rows)
+		}
+		for _, row := range rows {
+			if (row["status"] == "closed") != (row["app"] == "example.reader") {
+				t.Fatal("changing or losing the observation should close only the affected flow", row)
+			}
+		}
 	}
 }
 

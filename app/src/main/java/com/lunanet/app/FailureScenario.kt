@@ -47,7 +47,7 @@ internal data class FailureScenario(
         if (down.isNotEmpty()) add(if (down.size == 1) "${cfg.routeName(down.first())} off" else "${down.size} VPNs off")
         if (privateRoutes.isNotEmpty()) add("Private routes unavailable")
         if (dns.isNotEmpty()) add(dnsFailures.getValue(dns))
-        if (servers.isNotEmpty()) add(if (servers.size == 1) "${servers.first()} unavailable" else "${servers.size} DNS servers off")
+        if (servers.isNotEmpty()) add(if (servers.size == 1) "${displayResolver(servers.first())} unavailable" else "${servers.size} DNS servers off")
         if (checksOutcome) add("Expect ${expectations[expected] ?: cfg.routeName(expected)}")
     }.joinToString(" · ")
 
@@ -58,7 +58,7 @@ internal data class FailureScenario(
 // simulator. Route references, pool membership and DNS endpoints suffice.
 internal fun Doc.simulationLinks() = JSONArray(connections.map { c ->
     doc("id" to c.id, "kind" to c.text("kind"), "provider" to c.text("provider"),
-        "group" to c.text("group"), "dns" to c.optJSONArray("dns"))
+        "hops" to c.optJSONArray("hops"), "group" to c.text("group"), "dns" to c.optJSONArray("dns"))
 })
 
 @Composable
@@ -70,27 +70,35 @@ internal fun ScenarioChooser(
         Icons.Outlined.Science, { open = true })
     if (!open) return
     var draft by remember { mutableStateOf(scenario) }
-    val servers = remember(cfg, profile, env?.optJSONArray("servers")?.toString()) {
+    val enabled = remember(profile) { profile.activeIds.toSet() }
+    val active = remember(cfg, enabled) { cfg.connections.filter { it.id in enabled } }
+    val hops = remember(cfg, profile) { cfg.activeWireHops(profile) }
+    val servers = remember(active, profile, env?.optJSONArray("servers")?.toString()) {
         buildSet {
             addAll(env?.values("servers").orEmpty())
             add(profile.text("resolver"))
+            add(profile.text("backupResolver"))
             for (rule in profile.rows("rules")) if (rule.optBoolean("enabled")) add(rule.text("resolver"))
-            val active = profile.activeIds.toSet()
-            for (vpn in cfg.connections) if (vpn.id in active) addAll(vpn.values("dns"))
+            for (vpn in active) addAll(vpn.values("dns"))
             remove("")
-        }.associateWith { it }
+        }.associateWith(::displayResolver)
     }
-    val active = remember(cfg, profile) {
-        val enabled = profile.activeIds.toSet()
-        cfg.connections.filter { it.id in enabled }
+    val allLinks = remember(active, hops, cfg) {
+        buildMap {
+            for (link in active) put(link.id, link.name)
+            if (hops.isNotEmpty()) for (link in cfg.connections) {
+                if (link.id in hops && link.id !in this) put(link.id, "${link.name} · Chain hop")
+            }
+        }
     }
     val tails = active.filter { it.isTail && it.id !in draft.down }
     Sheet("Simulate failures", { open = false }) {
         Caption("Test ${profile.name} without changing your connection.")
         Panel {
-            if (active.isNotEmpty()) FailureSelection("Disconnected VPNs", active.associate { it.id to it.name }, draft.down, cfg) {
+            if (allLinks.isNotEmpty()) FailureSelection("Disconnected VPNs", allLinks, draft.down, cfg) {
                 draft = draft.copy(down = it, privateRoutes = draft.privateRoutes - it)
             }
+            if (hops.isNotEmpty()) Caption("A disconnected hop makes every chain using it unavailable.")
             if (tails.isNotEmpty()) FailureSelection("Unavailable private routes", tails.associate { it.id to it.name },
                 draft.privateRoutes, cfg) { draft = draft.copy(privateRoutes = it) }
             Pick("DNS timeouts", draft.dns, dnsFailures) {
@@ -122,7 +130,7 @@ internal fun ScenarioChooser(
             }
         }
         Panel {
-            RoutePick(cfg, "Expected result", draft.expected, expectations + active.associate { it.id to it.name }) {
+            RoutePick(cfg, "Expected result", draft.expected, expectations + active.associate { it.id to it.name }, profile = profile) {
                 draft = draft.copy(expected = it)
             }
         }

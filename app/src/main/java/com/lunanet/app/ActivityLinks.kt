@@ -62,7 +62,7 @@ internal class ActivityLinks(private val offline: Boolean = false) {
     }
 
     suspend fun lookup(rows: List<HistoryEntry>, id: String) =
-        candidates(rows, setOf(id)).firstOrNull { it.dns && it.id == id }?.linkMetadata()
+        candidates(rows, setOf(id)).firstOrNull { it.dns && it.id == id }?.metadataOnly()
 
     suspend fun summary(entry: HistoryEntry, rows: List<HistoryEntry>): DestinationSummary {
         val target = if (entry.dns) entry.domain else entry.ip
@@ -70,12 +70,12 @@ internal class ActivityLinks(private val offline: Boolean = false) {
     }
 
     suspend fun related(entry: HistoryEntry, rows: List<HistoryEntry>): List<LinkedEvent> {
-        val lookup = entry.detailFields("lookupId")?.text("lookupId").orEmpty()
+        val lookup = if (entry.dns) null else entry.detailFields("lookupId")
         val keys = buildSet {
             add(entry.domain)
             if (entry.dns) addAll(entry.dnsAnswers) else {
                 add(entry.ip)
-                add(lookup)
+                lookup?.text("lookupId")?.let { add(it) }
             }
         }
         // DNS answer lists are capped at sixteen. An omitted answer can
@@ -87,30 +87,32 @@ internal class ActivityLinks(private val offline: Boolean = false) {
             if (i % 256 == 0) job.ensureActive()
             if (row.id == entry.id || row.id in linked) continue
             val link = relationship(entry, row, lookup, offline) ?: continue
-            linked[row.id] = LinkedEvent(row.linkMetadata(), link)
+            linked[row.id] = LinkedEvent(row.metadataOnly(), link)
         }
         return linked.values.sortedWith(compareBy({ it.row.time }, { it.row.id }))
     }
 }
 
-private fun HistoryEntry.linkMetadata() = if (payload == null) this else copy(payload = null, storedPayload = hasPayload)
-
 internal class LinkedEvent(val row: HistoryEntry, val reason: String)
 
-private fun relationship(entry: HistoryEntry, row: HistoryEntry, lookup: String, offline: Boolean): String? {
+private fun relationship(entry: HistoryEntry, row: HistoryEntry, lookup: Doc?, offline: Boolean): String? {
     if (entry.dns != row.dns) {
         val dns = if (entry.dns) entry else row
         val flow = if (entry.dns) row else entry
-        val explicit = if (entry.dns) dns.id in flow.details && flow.detailFields("lookupId")?.text("lookupId") == dns.id
-            else dns.id == lookup
-        if (explicit) {
-            val info = flow.detailFields("lookupId")
+        // A popular DNS answer can yield many candidates. Parse only likely
+        // references when looking from DNS to a connection.
+        val info = when {
+            !entry.dns -> lookup
+            dns.id in flow.details -> flow.detailFields("lookupId")
+            else -> null
+        }
+        if (info != null && info.text("lookupId") == dns.id) {
             return joinFields("DNS match", when {
                 flow.observed && flow.domain != dns.domain -> "Name differs"
-                info?.optBoolean("lookupMultiple") == true -> "Shared IP"
+                info.optBoolean("lookupMultiple") -> "Shared IP"
                 flow.observed -> flow.nameSource
                 else -> "Name inferred"
-            }, if (info?.text("lookupScope") == "shared") "Shared resolver" else "")
+            }, if (info.text("lookupScope") == "shared") "Shared resolver" else "")
         }
     }
     // Timing alone cannot link events from different apps or recordings.

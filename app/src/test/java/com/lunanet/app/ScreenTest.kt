@@ -88,7 +88,7 @@ class ScreenTest {
         compose.onNode(hasText("Network") and hasClickAction()).performClick()
         val p = cfg.profiles.single().change("route" to "direct")
         app.settings.value = cfg.withProfile(p)
-        app.appliedProfile.value = p
+        app.applyTestProfile(p)
         app.environment.value = doc("network" to "mobile")
         app.phase.value = Phase.ON
         app.alwaysOn.value = true
@@ -118,7 +118,7 @@ class ScreenTest {
         val p = cfg.planFor(cfg.profiles.single(), ModeChoice(NetMode.BOTH, first.id, listOf(home.id)))
         compose.runOnIdle {
             app.settings.value = cfg.withProfile(p)
-            app.appliedProfile.value = p
+            app.applyTestProfile(p)
             app.phase.value = Phase.ON
             app.links.value = listOf(doc("ID" to first.id, "State" to "Handshake"), doc("ID" to home.id, "State" to "Running"))
         }
@@ -153,7 +153,7 @@ class ScreenTest {
         val running = cfg.commitMode(cfg.profiles.single(), ModeChoice(NetMode.FIREWALL))
         compose.runOnIdle {
             app.settings.value = running
-            app.appliedProfile.value = running.profiles.single()
+            app.applyTestProfile(running.profiles.single())
             app.phase.value = Phase.ON
         }
         val stop = compose.onNode(hasText("Firewall is on") and hasText("Stop Luna Net") and hasClickAction())
@@ -198,7 +198,7 @@ class ScreenTest {
         val empty = initial()
         val cfg = empty.afterImport(empty.profiles.single(), listOf(server), true).replace("connections", tail)
         app.settings.value = cfg
-        app.appliedProfile.value = cfg.profiles.single()
+        app.applyTestProfile(cfg.profiles.single())
         app.environment.value = doc("network" to "wifi")
         app.links.value = listOf(doc("ID" to "s", "State" to "Handshake"))
         app.phase.value = Phase.ON
@@ -224,7 +224,7 @@ class ScreenTest {
         app.settings.value = updated
         compose.awaitText("Applying changes…")
         app.links.value = app.links.value + doc("ID" to "t", "State" to "Running")
-        app.appliedProfile.value = updated.profiles.single()
+        app.applyTestProfile(updated.profiles.single())
         compose.awaitText("VPN + Tailscale connected")
         compose.preview("both")
         compose.onNodeWithText("Connected").assertDoesNotExist()
@@ -248,7 +248,7 @@ class ScreenTest {
         compose.preview("ready")
         app.environment.value = doc("network" to "wifi")
         app.links.value = listOf(doc("ID" to "s", "State" to "Handshake"))
-        app.appliedProfile.value = app.settings.value!!.profiles.single()
+        app.applyTestProfile(app.settings.value!!.profiles.single())
         app.phase.value = Phase.ON
         compose.awaitText("VPN connected")
         compose.preview("connected")
@@ -324,7 +324,7 @@ class ScreenTest {
         val p = base.planFor(base.profiles.single(), ModeChoice(NetMode.BOTH, a.id, listOf(tail.id)))
             .replace("rules", newRule().change("name" to "Browser", "apps" to "org.mozilla.firefox", "route" to b.id))
         app.settings.value = base.withProfile(p)
-        app.appliedProfile.value = p
+        app.applyTestProfile(p)
         app.environment.value = doc("network" to "wifi")
         app.phase.value = Phase.ON
         app.links.value = listOf(doc("ID" to "a", "State" to "Handshake", "Quality" to doc("LatencyMs" to 23)),
@@ -332,17 +332,23 @@ class ScreenTest {
         fun profile() = app.settings.value!!.profiles.single()
         compose.onNode(hasText("Network") and hasClickAction()).performClick()
         compose.onNodeWithText("Stop Luna Net").assertDoesNotExist()
-        val aSwitch = compose.onNodeWithContentDescription("Connection to Zürich")
-        val bSwitch = compose.onNodeWithContentDescription("Connection to Amsterdam")
-        aSwitch.assertIsOn()
-        bSwitch.performScrollTo().assertIsOff().performClick()
+        val network = compose.onNode(hasScrollToIndexAction())
+        fun serverSwitch(name: String): SemanticsNodeInteraction {
+            val toggle = hasContentDescription("Connection to $name")
+            network.performScrollToNode(toggle)
+            return compose.onNode(toggle)
+        }
+        serverSwitch(a.name).assertIsOn()
+        serverSwitch(b.name).assertIsOff().performClick()
         compose.waitUntil(5000) { b.id in profile().activeIds }
         assertEquals(a.id, profile().internet)
         app.links.value += doc("ID" to "b", "State" to "Handshake", "Quality" to doc("LatencyMs" to 31))
-        compose.onNodeWithText("Connected · 31 ms · 1 rule").assertExists()
+        network.performScrollToNode(hasText("Connected · 31 ms · 1 rule"))
+        compose.onNodeWithText("Connected · 31 ms · 1 rule").assertIsDisplayed()
+        network.performScrollToNode(hasText("Default connection"))
         compose.onNodeWithText("Default connection").performScrollTo().assertIsDisplayed()
         compose.preview("multiple-vpns")
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Switch here"))
+        network.performScrollToNode(hasText("Switch here"))
         compose.onNodeWithText("Switch here").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Options for Amsterdam").performScrollTo().performClick()
         compose.onNodeWithText("Use as default").performScrollTo().performClick()
@@ -351,24 +357,26 @@ class ScreenTest {
         compose.waitUntil(5000) { profile().internet == b.id }
         assertEquals(setOf(a.id, b.id, tail.id), profile().activeIds.toSet())
         assertEquals("route", profile().text("dns"))
-        bSwitch.performScrollTo().performClick()
+        serverSwitch(b.name).performClick()
         compose.onNodeWithText("Disconnect Amsterdam?").assertIsDisplayed()
         compose.onNodeWithText("blocked unless a rule allows it", substring = true).assertExists()
         compose.preview("disconnect-default", isDialog())
         compose.onNodeWithText("Cancel").performClick()
-        bSwitch.assertIsOn().performClick()
+        serverSwitch(b.name).assertIsOn().performClick()
         compose.onNodeWithText("Disconnect").performClick()
         compose.waitUntil(5000) { b.id !in profile().activeIds }
+        network.performScrollToNode(hasText("Default connection"))
         compose.onNodeWithText("Default connection").assertTextContains("Amsterdam is off")
         compose.onNodeWithText("If it fails").assertTextContains("Block affected traffic")
         assertEquals(b.id, profile().internet)
         assertEquals(setOf(a.id, tail.id), profile().activeIds.toSet())
         assertEquals(b.id, profile().rows("rules").single().text("route"))
         assertEquals(Phase.ON, app.phase.value)
-        bSwitch.assertIsOff().performClick()
+        serverSwitch(b.name).assertIsOff().performClick()
         compose.waitUntil(5000) { b.id in profile().activeIds }
         assertEquals(b.id, profile().internet)
-        compose.onNodeWithText("Default connection").performScrollTo().performClick()
+        network.performScrollToNode(hasText("Default connection"))
+        compose.onNodeWithText("Default connection").performClick()
         compose.onNode(hasText("Default connection") and hasAnyAncestor(isDialog())).performClick()
         compose.onNode(hasText("Zürich") and hasAnyAncestor(isDialog())).performClick()
         compose.onNodeWithText("Amsterdam stays on for your existing settings.").assertExists()

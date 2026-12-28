@@ -90,6 +90,12 @@ func sendTestDNS(t *testing.T, r *router, src netip.AddrPort, name string) net.C
 // Distinct response markers identify which peer handled each request.
 func isolatedProvider(t *testing.T, id string, marker byte) (connection, *device.Device) {
 	t.Helper()
+	c, d, _ := providerNetwork(t, id, marker)
+	return c, d
+}
+
+func providerNetwork(t *testing.T, id string, marker byte) (connection, *device.Device, *netstack.Net) {
+	t.Helper()
 	key := func() *ecdh.PrivateKey {
 		k, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
@@ -153,7 +159,7 @@ PublicKey=%s
 AllowedIPs=10.81.0.2/32,2001:db8:81::2/128
 Endpoint=127.0.0.1:%s
 `, base64.StdEncoding.EncodeToString(client.Bytes()), base64.StdEncoding.EncodeToString(server.PublicKey().Bytes()), port)
-	return connection{ID: id, Kind: "wg", Config: cfg}, dev
+	return connection{ID: id, Kind: "wg", Config: cfg}, dev, stack
 }
 
 func TestWireGuardRouterIsolation(t *testing.T) {

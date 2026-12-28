@@ -231,6 +231,8 @@ func TestDevicePathsEnforceRulesPerEndpoint(t *testing.T) {
 		{"local service backup", profile{Route: "direct", Rules: []rule{ruleFor(alias, "lan", guardTwo)}}, "lan", guardTwo},
 		{"auto backup", profile{Route: "direct", Rules: []rule{ruleFor(alias, "direct", matchingTail)}}, "lan", guardTwo},
 		{"local auto backup", profile{Route: "direct", Rules: []rule{ruleFor(alias, "lan", matchingTail)}}, "lan", guardTwo},
+		{"remaining device paths", profile{Route: "direct", Rules: []rule{ruleFor(alias, "lan", "default")}}, "lan", guardTwo},
+		{"unapproved primary", profile{Route: "direct", Rules: []rule{ruleFor(alias, guardOne, "default")}}, "block", "block"},
 		{"foreign network", profile{Route: "direct", Rules: []rule{ruleFor(alias, guardOne, guardTwo)}}, "block", "block"},
 		{"real IP denied", profile{Route: "direct", Rules: []rule{ruleFor(remote, "block", "")}}, "lan", "block"},
 		{"global restriction", profile{Route: "direct", Protections: []protection{{ID: guardOne, Enabled: true, Name: "VPN only", IPs: alias, Requirement: "vpn"}}}, guardTwo, guardTwo},

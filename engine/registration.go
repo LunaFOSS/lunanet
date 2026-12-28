@@ -67,8 +67,11 @@ func (r *router) registration(id, value string, epoch uint64) (any, error) {
 	if err != nil || f.epoch != epoch {
 		return nil, errRegistrationRoute
 	}
+	// Only servers offered for registry lookups can resolve registry hosts.
+	// A comparison may have offered more servers on this same route.
+	f.servers = r.lookupChoice(id, value, epoch).RegistryServers
 	if len(f.servers) == 0 {
-		return nil, errors.New("This connection has no DNS server for reaching the registry.")
+		return nil, errRegistrationRoute
 	}
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()

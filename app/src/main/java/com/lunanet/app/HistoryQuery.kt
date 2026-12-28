@@ -97,7 +97,10 @@ internal data class HistoryQuery(
     }
 
     fun withKind(type: HistoryFilter?) = copy(
-        filters = (filters - HistoryFilter.DNS - HistoryFilter.CONNECTIONS) + listOfNotNull(type),
+        filters = (filters - HistoryFilter.DNS - HistoryFilter.CONNECTIONS).let { remaining ->
+            if (type == HistoryFilter.CONNECTIONS) remaining.filterTo(mutableSetOf()) { it.category != HistoryTab.DNS_PROTECTION }
+            else remaining
+        } + listOfNotNull(type),
         dnsResponses = if (type == HistoryFilter.CONNECTIONS) emptySet() else dnsResponses,
     )
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -50,18 +49,6 @@ func answer(q dnsmessage.Message, peers []tailnet.Peer, code dnsmessage.RCode) [
 	return b
 }
 
-func validResolver(setting string) bool {
-	if setting == "" {
-		return true
-	}
-	raw, name, dot := strings.Cut(setting, "#")
-	addr, e := netip.ParseAddr(raw)
-	if e != nil || addr.IsUnspecified() || addr.IsMulticast() || addr.Is4In6() || addr.Zone() != "" {
-		return false
-	}
-	return !dot || validDNSHost(name)
-}
-
 func validDNSHost(name string) bool { return validDNSName(name, false) }
 
 // Service labels such as _https._tcp are allowed for record lookups and
@@ -83,7 +70,7 @@ func validDNSName(name string, allowUnderscore bool) bool {
 	return true
 }
 
-func readFrame(c net.Conn, stream bool) ([]byte, error) {
+func readFrame(c io.Reader, stream bool) ([]byte, error) {
 	if !stream {
 		buf := make([]byte, 65535)
 		n, err := c.Read(buf)
@@ -98,7 +85,7 @@ func readFrame(c net.Conn, stream bool) ([]byte, error) {
 	return buf, err
 }
 
-func writeFrame(c net.Conn, stream bool, b []byte) error {
+func writeFrame(c io.Writer, stream bool, b []byte) error {
 	if stream {
 		b = append(binary.BigEndian.AppendUint16(nil, uint16(len(b))), b...)
 	}
@@ -158,21 +145,34 @@ func (r *router) dnsSocket(p packet, src uint16, journal *packetJournal) net.Con
 	return a
 }
 
-func (s dnsSession) exchange(ctx context.Context, id, proto, server string, query []byte, allowed func() bool) ([]byte, error) {
+func (s dnsSession) exchange(ctx context.Context, id string, endpoint resolverEndpoint, query []byte, allowed func() bool, ev *event) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, name, encrypted := strings.Cut(server, "#")
-	ip, err := netip.ParseAddr(raw)
-	if err != nil {
-		return nil, err
+	if !endpoint.addr.IsValid() || len(query) < 12 || len(query) > 65535 {
+		return nil, errOffline
 	}
-	port := uint16(53)
-	if encrypted {
-		proto = "tcp"
-		port = 853
+	sent := false
+	blocked := func(f budgetFact) error {
+		ev.book.mu.Lock()
+		ev.noteLimit(f)
+		if sent {
+			ev.details["budgetQuerySent"] = true
+		}
+		ev.book.mu.Unlock()
+		return errBudget
 	}
-	conn, err := s.open(ctx, s.epoch, id, proto, netip.AddrPortFrom(ip, port))
+	a := ev.reserveBytes(len(query), true)
+	if a.bytes == 0 {
+		return nil, blocked(a.limit)
+	}
+	// Don't dial another resolver when even the query exceeds the allowance.
+	defer func() {
+		if !sent {
+			ev.charge(a, 0, true)
+		}
+	}()
+	conn, err := s.open(ctx, s.epoch, id, endpoint.protocol(), endpoint.addr)
 	if err != nil {
 		return nil, err
 	}
@@ -186,115 +186,22 @@ func (s dnsSession) exchange(ctx context.Context, id, proto, server string, quer
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	c := conn
-	if encrypted {
-		secure := tls.Client(conn, &tls.Config{ServerName: name, MinVersion: tls.VersionTLS12})
-		if err := secure.HandshakeContext(ctx); err != nil {
-			return nil, err
+	onSent := func() error {
+		sent = true
+		if f := ev.charge(a, len(query), true); f.blocked {
+			return blocked(f)
 		}
-		c = secure
+		return nil
 	}
-	// The query can become private during a dial or TLS handshake.
-	if allowed != nil && !allowed() {
-		return nil, errOffline
-	}
-	if err = writeFrame(c, proto == "tcp", query); err != nil {
-		return nil, err
-	}
-	return readFrame(c, proto == "tcp")
-}
-
-type resolver struct {
-	choice      *serverChoice
-	c           connection
-	server      string
-	fallback    bool
-	backupRoute bool
-}
-
-func (r *router) dnsRoute(d decision, private string) (id string, magic bool) {
-	id, magic, _ = r.dnsChoice(d, private)
-	return id, magic
-}
-
-func (r *router) dnsChoice(d decision, private string) (string, bool, string) {
-	return selectDNS(d, private, func(id string) bool { return r.metadata(id).Kind == "tail" })
-}
-
-func selectDNS(d decision, private string, isTail func(string) bool) (id string, magic bool, source string) {
-	id = d.DNS
-	source = "profile"
-	if id == "" || id == "route" {
-		id = d.Route
-		if d.Resolver == "" {
-			source = "route"
+	data, err := endpoint.exchange(ctx, conn, query, nil, allowed, onSent)
+	if len(data) > 0 {
+		a = ev.reserveBytes(len(data), true)
+		if a.bytes == 0 {
+			return nil, blocked(a.limit)
 		}
+		ev.charge(a, len(data), false)
 	}
-	if d.Route == "block" {
-		if d.Reason == "Local DNS name" {
-			return "block", false, "reserved"
-		}
-		return "block", false, "route"
-	}
-	if id == "block" {
-		return "block", false, "block"
-	}
-	if id == localAnswer {
-		return localAnswer, false, localAnswer
-	}
-	if d.DNSRule != "" {
-		source = "rule"
-	}
-	// Keep a MagicDNS name inside its tailnet even when the profile pins a different resolver.
-	if private != "" {
-		if d.DNSRule != "" && isTail(id) {
-			return id, true, "rule"
-		}
-		if isTail(d.Route) {
-			return d.Route, true, "private"
-		}
-		return private, private != "block", "private"
-	}
-	return id, isTail(id) && d.Resolver == "", source
-}
-
-func (r *router) dnsTargets(id string, d decision) []resolver {
-	var targets []resolver
-	for i, route := range []string{id, d.dnsBackup(&r.conf.Profile)} {
-		if route == "" || route == "block" {
-			continue
-		}
-		for _, candidate := range r.candidates(route) {
-			target := candidate.ID
-			if !pooled(route) {
-				candidate = r.metadata(target)
-			}
-			var servers []string
-			switch {
-			case i == 0 && d.Resolver != "":
-				servers = []string{d.Resolver}
-			case target == "direct" || target == "lan":
-				servers = r.conf.Env.Servers
-			default:
-				if link := r.links[target]; link != nil {
-					servers = link.conf.DNS
-				}
-			}
-			for _, server := range servers {
-				if l := r.links[target]; l != nil && l.life != nil && !pooled(route) {
-					raw, _, _ := strings.Cut(server, "#")
-					if ip, err := netip.ParseAddr(raw); err != nil || !l.covers(ip) {
-						continue
-					}
-				}
-				targets = append(targets, resolver{
-					c: candidate, server: server,
-					fallback: i != 0 || len(targets) > 0, backupRoute: i != 0,
-				})
-			}
-		}
-	}
-	return targets
+	return data, err
 }
 
 func magicAnswer(q dnsmessage.Message, status *tailnet.Status) []byte {
@@ -389,8 +296,10 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	}
 	p.Domain = hostname(q.Questions[0].Name.String())
 	at := time.Now()
+	r.meter.sample(&p, pr, at)
 	d, private, _ := r.routeDecision(p, at, newFlow)
-	id, magic, source, targets := r.protectedDNS(p, &d, private)
+	id, magic, source, targets := r.planDNS(p, &d, private)
+	assignments := r.assignments
 	// A map can change without replacing the router session. Reapply rules
 	// only if this name's automatic match changed, preserving named choices.
 	// Call under r.mu after checking the session.
@@ -404,7 +313,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 		}
 		next := pr.decideFor(p, at, current, recheckFlow, r.host)
 		route, local := r.dnsRoute(next, current)
-		return route == id && local == magic
+		return route == id && local == magic && next.Bypass == d.Bypass
 	}
 	if d.Route != "block" && d.DNS == "block" {
 		d.Rule, d.Reason = d.DNSRule, "Default"
@@ -457,7 +366,11 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	}
 	r.mu.RUnlock()
 	reply := dnsReply{result: "OTHER_ERROR"}
-	changed := false
+	changed, expired := false, false
+	var exception dnsFinding
+	if len(d.dnsChecks) > 0 {
+		exception = d.dnsChecks[0]
+	}
 	if len(targets) > 0 {
 		if s.open == nil {
 			reason := "dns"
@@ -467,7 +380,7 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 			s.open = r.opener(socketOrigin{reason, ev})
 		}
 		var allowed func() bool
-		if checkMaps || checkState || ev.details["interactive"] != nil {
+		if checkMaps || checkState || ev.details["interactive"] != nil || exception.Expires > 0 {
 			allowed = func() bool {
 				state := p.deviceState
 				if device {
@@ -480,43 +393,47 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 				}
 				changed = checkMaps && !sameRoute() || checkState && !r.stateAllows(ev, state, id, association{}) ||
 					!r.stillApproved(ev, p, d)
-				return !changed
+				if now := time.Now().UnixMilli(); exception.Expires > 0 && now >= exception.Expires {
+					// A broader all-app exception might still be active.
+					exception = pr.except(p, dnsFinding{Kind: "query", Action: "block", List: d.List}, now)
+					expired = exception.Action == "block"
+				}
+				return !changed && !expired
 			}
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, dnsLookupTimeout)
 		defer cancel()
+		defer ev.releaseServer()
 		var previous resolverMiss
 		for i, t := range targets {
-			if ctx.Err() != nil || changed || t.fallback && allowed != nil && !allowed() {
+			if ctx.Err() != nil || changed || expired || (i > 0 || t.backupRoute || exception.Expires > 0) && allowed != nil && !allowed() {
 				break
 			}
-			ev.beginLookup(kind, i+1, t, previous)
-			start := time.Now()
-			attempt, done := context.WithTimeout(ctx, dnsAttemptTimeout)
-			b, err := s.exchange(attempt, t.c.ID, p.Protocol, t.server, query, allowed)
-			if err != nil && attempt.Err() == context.DeadlineExceeded {
-				err = context.DeadlineExceeded
+			if t.choice != nil && t.choice.first {
+				ev.pendingServer = preferServer(assignments, p, targets[i:], true)
+				t = targets[i]
 			}
-			done()
-			reply = dnsReply{result: "OTHER_ERROR"}
-			if err != nil || len(b) < 12 {
-				var netErr net.Error
-				if errors.As(err, &netErr) && netErr.Timeout() {
-					reply.result = "TIMEOUT"
+			ev.beginLookup(kind, i+1, t, previous)
+			b, attempt, err := s.tryResolver(ctx, ev, t, query, allowed)
+			reply = attempt
+			if reply.interrupted || err == errBadDNSReply {
+				break
+			}
+			if err == errBudget {
+				response = answer(q, nil, dnsmessage.RCodeRefused)
+				status = "blocked"
+				break
+			}
+			if err != nil {
+				if i+1 == len(targets) || t.choice != targets[i+1].choice {
+					ev.releaseServer()
 				}
-				// The app usually sees a synthetic IP. Check the actual resolver.
-				raw, _, _ := strings.Cut(t.server, "#")
-				ip, _ := netip.ParseAddr(raw)
-				if detail := p.directFailure(t.c.ID, ip, err); detail != "" {
-					reply.failure = "Direct DNS " + ip.String() + " · " + detail
-				}
-				if i+1 < len(targets) {
+				if i+1 < len(targets) && reply.elapsed != nil {
 					previous = resolverMiss{Route: eventLabel(t.c.ID), Name: eventLabel(t.c.Name),
-						Server: eventLabel(t.server), Result: reply.result, Elapsed: time.Since(start).Milliseconds()}
+						Server: t.server, Result: reply.result, Backup: t.backupRoute, Elapsed: *reply.elapsed}
 				}
 				continue
 			}
-			reply.server = t.server
 			// Reading the question must never cause another lookup. Relay
 			// matching responses, including SERVFAIL, unchanged. Reject
 			// mismatched replies locally without querying a second server.
@@ -529,12 +446,18 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if s.ctx.Err() != nil || s.epoch != r.epoch {
+		reply.interrupted = true
 		reply.result = "OTHER_ERROR"
 		ev.endDNS("failed", kind, reply, nil)
 		return nil
 	}
-	if changed || checkMaps && id != "block" && !sameRoute() {
+	if expired {
+		reply.interrupted = true
+		status = "blocked"
+		response = answer(q, nil, dnsmessage.RCodeRefused)
+	} else if changed || checkMaps && id != "block" && !sameRoute() {
 		// Do not replay on a new path or seed the cache from the old one.
+		reply.interrupted = true
 		reply.failure = "The DNS route changed during this lookup."
 		reply.result = "OTHER_ERROR"
 		response = nil
@@ -544,8 +467,19 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	}
 	if response != nil && status != "blocked" {
 		status = "closed"
-		reply.inspect(ev, response, q.Questions[0], &r.cache)
-		if reply.code == "NOERROR" && reply.result != "TRUNCATED" && reply.result != "UNKNOWN" {
+		var upstream *profile
+		if !magic && id != localAnswer {
+			upstream = pr
+		}
+		if reply.inspect(ev, response, q.Questions[0], &r.cache, upstream) {
+			status = "blocked"
+			response = answer(q, nil, dnsmessage.RCodeRefused)
+		} else if reply.retryTCP {
+			retry := responseFor(q, dnsmessage.RCodeSuccess)
+			retry.Truncated = true
+			response, _ = retry.Pack()
+			reply.code = "NOERROR"
+		} else if reply.code == "NOERROR" && reply.result != "TRUNCATED" && reply.result != "UNKNOWN" {
 			r.assignments.record(p, winner.c.ID, winner.choice, time.Now())
 		}
 	} else if response == nil {
@@ -554,6 +488,56 @@ func (s dnsSession) resolveCaptured(p packet, src uint16, query []byte, journal 
 	} else {
 		reply.code, reply.result = "REFUSED", "REFUSED"
 	}
+	if exception.Kind != "" && exception != d.dnsChecks[0] {
+		if len(reply.checks) == 0 {
+			reply.checks = []dnsFinding{exception}
+		} else {
+			reply.checks[0] = exception
+		}
+	}
+	reply.profileID = pr.ID
 	ev.endDNS(status, kind, reply, response)
 	return response
+}
+
+// A bandwidth wait uses the overall deadline, never a resolver's timeout.
+// Mark local interruptions separately so they cannot trigger a backup.
+func (s dnsSession) tryResolver(ctx context.Context, ev *event, target resolver, query []byte, allowed func() bool) ([]byte, dnsReply, error) {
+	if _, err := ev.pace(ctx, true, len(query), true); err != nil {
+		return nil, bandwidthTimeout(), err
+	}
+	start := time.Now()
+	attempt, cancel := context.WithTimeout(ctx, dnsAttemptTimeout)
+	data, err := s.exchange(attempt, target.c.ID, target.endpoint, query, allowed, ev)
+	if err != nil && err != errBudget && attempt.Err() == context.DeadlineExceeded {
+		err = context.DeadlineExceeded
+	}
+	cancel()
+	elapsed := time.Since(start).Milliseconds()
+	reply := dnsReply{result: "OTHER_ERROR"}
+	if err != errBudget || ev.details["budgetQuerySent"] == true {
+		reply.elapsed = &elapsed
+	}
+	if err == errBudget || err == errBadDNSReply {
+		return nil, reply, err
+	}
+	if err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			reply.result = "TIMEOUT"
+		}
+		// The app usually sees a synthetic IP. Check the actual resolver.
+		ip := target.endpoint.addr.Addr()
+		if detail := ev.p.directFailure(target.c.ID, ip, err); detail != "" {
+			reply.failure = "Direct DNS " + ip.String() + " · " + detail
+		}
+		return nil, reply, err
+	}
+	if _, err := ev.pace(ctx, false, len(data), true); err != nil {
+		reply = bandwidthTimeout()
+		reply.elapsed = &elapsed
+		return nil, reply, err
+	}
+	reply.server, _, _ = strings.Cut(target.server, "#")
+	return data, reply, nil
 }

@@ -247,7 +247,7 @@ internal fun FolderManager(
     }
     confirm?.let { folder ->
         val affected = cfg.affectedVpnGroups(selected, folder)
-        DecisionDialog("Change VPN routes?", "Moving these VPNs changes which servers can carry traffic for ${affected.joinToString()}.",
+        DecisionDialog("Change VPN folders?", "Moving these VPNs changes which servers are covered by routes, bandwidth controls or data budgets for ${affected.joinToString()}.",
             "Move", { confirm = null }) { confirm = null; save(folder) }
     }
 }

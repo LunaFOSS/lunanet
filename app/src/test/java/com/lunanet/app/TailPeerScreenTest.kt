@@ -51,7 +51,7 @@ internal class TailPeerScreenTest {
             app.settings.value = auto
             app.automation.publish(AutomationSession().evaluate(auto, env, 0))
         } else app.settings.value = saved
-        app.appliedProfile.value = p
+        app.applyTestProfile(p)
         app.environment.value = env
         app.links.value = listOf(link(peers, exit.isNotBlank()))
         app.phase.value = Phase.ON

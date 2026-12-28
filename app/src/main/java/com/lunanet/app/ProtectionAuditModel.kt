@@ -50,7 +50,9 @@ internal suspend fun auditProtection(cfg: Doc, p: Doc, now: Long): ProtectionAud
             }
             val direct = buildList {
                 if (route.directRoute) add(if (route == "lan") "Local only" else "Regular internet · no VPN")
-                if (backup.directRoute) add(if (backup == "lan") "Local backup" else "Backup without VPN")
+                if (backup.isNotEmpty()) cfg.directRuleBackup(p, rule)?.let {
+                    add(if (it == "lan") "Local backup" else "Backup without VPN")
+                }
                 if (route != "block" && rule.text("dns").directRoute) {
                     add(if (rule.text("dns") == "lan") "Local DNS" else "DNS without VPN")
                 }
@@ -102,22 +104,25 @@ internal fun Doc.auditDns(p: Doc): String {
             else -> ruleDnsDescription(p)
         })
         if (p.onDemandMinutes(path) > 0) add("On demand")
-        if (resolver.isNotEmpty() && path != "block") {
-            val ip = resolver.substringBefore('#')
-            add(if ('#' in resolver) "$ip over TLS" else ip)
-        }
+        if (resolver.isNotEmpty() && path != "block") add(resolver.resolverLabel())
         if (usesMagicDns(p) && path != "block" && (server?.isTail != true || resolver.isNotEmpty())) {
             add("MagicDNS for private names")
         }
     }.joinToString(" · ")
 }
 
-internal fun Doc.auditDnsBackup(p: Doc): String = when (val backup = p.text("dnsFallback")) {
-    "", "block" -> "No backup"
-    "direct", "lan" -> when {
-        p.optBoolean("noDirect") -> "Backup without VPN blocked"
-        backup == "lan" -> "Local DNS only"
-        else -> "Network DNS outside the VPN"
+internal fun Doc.auditDnsBackup(p: Doc): String {
+    val backup = p.text("dnsFallback")
+    val server = p.text("backupResolver")
+    val route = when (backup) {
+        "", "block" -> return "No backup"
+        "direct", "lan" -> when {
+            p.optBoolean("noDirect") -> return "Backup without VPN blocked"
+            backup == "lan" -> "Local DNS only"
+            server.isNotEmpty() -> "Custom DNS outside the VPN"
+            else -> "Network DNS outside the VPN"
+        }
+        else -> if (hasSelectedServer(p, backup)) routeWithStartup(p, backup) else "${routeName(backup)} is off"
     }
-    else -> if (hasSelectedServer(p, backup)) routeWithStartup(p, backup) else "${routeName(backup)} is off"
+    return joinFields(route, server.resolverLabel(), p.plainBackupWarning().orEmpty())
 }

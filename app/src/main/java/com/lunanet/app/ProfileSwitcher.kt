@@ -13,10 +13,10 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal fun Doc.enabledRuleCount() = rows("rules").count { it.optBoolean("enabled") } +
+private fun Doc.enabledRuleCount() = rows("rules").count { it.optBoolean("enabled") } +
     if (optBoolean("tailRoutes")) 1 else 0
 
-internal fun Doc.profileSummary(profile: Doc): String {
+private fun Doc.profileSummary(profile: Doc): String {
     if (profile.awaitingMode()) return "Choose a mode on Home"
     val enabled = profile.activeIds.toSet()
     val active = connections.filter { it.id in enabled }

@@ -118,15 +118,17 @@ private fun RestoreTarget.label() = when (kind) {
     RestoreKind.PROFILE -> "One profile"
     RestoreKind.RULE -> "One rule"
     RestoreKind.GROUP -> "One group"
+    RestoreKind.BUDGET -> "One data budget"
+    RestoreKind.DNS_EXCEPTION -> "One DNS exception"
 }
 
 private fun NetApplication.checkRestore(target: RestoreTarget, ref: SnapshotRef) {
     if (snapshots.load().entries.none { it.id == ref.id }) throw InvalidSettings("This snapshot is no longer available.")
-    if (target.kind == RestoreKind.NETWORK && (login?.isCompleted == false || enrolling.value.isNotBlank() || importing.value))
+    if (target.kind == RestoreKind.NETWORK && (signIn.busy || importing.value))
         throw InvalidSettings("Finish the VPN import or Tailscale sign-in before restoring the network setup.")
 }
 
-internal fun NetApplication.applySnapshot(
+private fun NetApplication.applySnapshot(
     before: Doc, plan: RestorePlan, ref: SnapshotRef, target: RestoreTarget, done: () -> Unit, failed: (String) -> Unit,
 ) = save(onSaved = done, onError = failed, restoring = true, beforeWrite = { checkRestore(target, ref) }) { current ->
     if (current !== before) throw InvalidSettings("Settings changed. Reopen this snapshot and review the changes again.")

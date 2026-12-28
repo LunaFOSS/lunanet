@@ -62,6 +62,31 @@ internal class StateConditionsTest {
         assertTrue(preview(draft.replace(TRUSTED, changed)).unknown.orEmpty().contains("Trusted network"))
     }
 
+    @Test fun appObservationCanBeSimulatedAndReplayedOnlyWithEvidence() = runBlocking {
+        val cfg = initial()
+        val profile = cfg.profiles.single().withDefault("direct")
+        val pkg = "example.player"
+        val deny = newRule().change("name" to "Quiet", "apps" to "example.reader",
+            "observedApp" to pkg, "observedPhase" to "foreground")
+        val proposal = profile.replace("rules", deny)
+        val env = doc("network" to "wifi")
+        val packet = env.change("app" to "example.reader", "ip" to "192.0.2.44", "protocol" to "tcp", "port" to 443)
+        fun test(phase: String) = Native.app.traceDecision(cfg, proposal, env,
+            packet.change("test_appForeground" to doc(pkg to phase)))
+        val matched = test("foreground")
+        assertEquals("block", matched.getJSONObject("decision").text("Route"))
+        assertTrue(matched.stateDetails().any { pkg in it.second && "Foreground" in it.second })
+        assertEquals("direct", test("background").getJSONObject("decision").text("Route"))
+        assertEquals("App activity unavailable", test("unknown").getJSONObject("decision").text("Reason"))
+        val event = HistoryEntry("reader", 1_800_000_000_000L, app = packet.text("app"), ip = packet.text("ip"),
+            protocol = "tcp", destPort = 443, network = "wifi", status = "closed")
+        val plan = RulePreviewPlan(cfg.withProfile(profile), profile, cfg.withProfile(proposal), Native.app.ipDatabases.value)
+        val rows = plan.previewRules(listOf(event, event.copy(id = "known", details =
+            doc("appForeground" to matched.getJSONObject("appForeground")).toString()))).associateBy { it.event.id }
+        assertTrue(rows.getValue("reader").unknown.orEmpty().contains("App activity"))
+        assertTrue("blocked" in rows.getValue("known").changes)
+    }
+
     @Test fun traceAndPreviewUseTheSameConditionalRule() = runBlocking {
         val cfg = initial()
         val profile = cfg.profiles.single().withDefault("direct")

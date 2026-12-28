@@ -47,8 +47,10 @@ internal class HistoryLookupTest {
         val target = args.getString("text")
         if (op == "lookupOptions") {
             return doc("Epoch" to 7, "Registration" to target, "Default" to "direct", "Routes" to JSONArray(listOf(
-                doc("ID" to "home", "Name" to "Home VPN", "Servers" to JSONArray(listOf("10.0.0.1")), "Registration" to true),
-                doc("ID" to "direct", "Name" to "Regular internet", "Servers" to JSONArray(listOf("192.168.1.1")), "Registration" to true)
+                doc("ID" to "home", "Name" to "Home VPN", "Servers" to JSONArray(listOf("10.0.0.1")),
+                    "RegistryServers" to JSONArray(listOf("10.0.0.1")), "Registration" to true),
+                doc("ID" to "direct", "Name" to "Regular internet", "Servers" to JSONArray(listOf("192.168.1.1", "192.0.2.53#quic://backup.test")),
+                    "RegistryServers" to JSONArray(listOf("192.168.1.1")), "Registration" to true)
             )))
         }
         assertEquals("home", args.text("id"))
@@ -175,7 +177,7 @@ internal class HistoryLookupTest {
         ui.awaitText("Matches the inferred name", substring = true)
         ui.onNodeWithText("Reload routes and DNS servers").performScrollTo().performClick()
         ui.awaitText("Home VPN 2", substring = true)
-        ui.onNodeWithText("10.0.0.2").assertExists()
+        ui.onNodeWithText("10.0.0.2", substring = true).assertExists()
         ui.onNodeWithText("Matches the inferred name").assertDoesNotExist()
         ui.onNodeWithText("Run DNS lookup").assertIsEnabled()
         assertEquals(listOf("lookupDNS 192.0.2.10", "lookupDNS 192.0.2.10"), requests)
@@ -230,7 +232,8 @@ internal class HistoryLookupTest {
             assertEquals(event.domain, args.text("text"))
             doc("Epoch" to 2, "Registration" to "reader.example", "Default" to "direct",
                 "Routes" to JSONArray(listOf(doc("ID" to "direct", "Name" to "Regular internet · no VPN",
-                    "Servers" to JSONArray(listOf("192.168.1.1")), "Registration" to true))))
+                    "Servers" to JSONArray(listOf("192.168.1.1", "192.0.2.53#quic://backup.test")),
+                    "RegistryServers" to JSONArray(listOf("192.168.1.1")), "Registration" to true))))
         }
         ui.awaitText("Choose a route", substring = true)
         ui.onNodeWithText("WHOIS").performClick()
@@ -238,6 +241,8 @@ internal class HistoryLookupTest {
         ui.onNodeWithText("Choose a route").performClick()
         ui.onNodeWithText("Regular internet · no VPN").performClick()
         ui.onNodeWithText("reader.example").assertIsDisplayed()
+        ui.onNodeWithText("192.168.1.1".resolverLabel()).assertExists()
+        ui.onNodeWithText("backup.test", substring = true).assertDoesNotExist()
         ui.onNodeWithText("Run WHOIS lookup").assertIsEnabled()
     }
 

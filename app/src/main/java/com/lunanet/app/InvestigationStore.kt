@@ -76,8 +76,7 @@ internal class InvestigationStore(private val open: () -> HistoryStore) {
 
     suspend fun snapshot(entry: HistoryEntry, history: ActivityRecords): HistoryEntry {
         require(entry.id.isNotBlank() && entry.status != "total")
-        val capture = if (entry.hasPayload || entry.hasPackets) history.captureParts(entry)
-            ?: throw CaptureUnavailable() else null
+        val capture = history.bookmarkCapture(entry)
         var details = entry.details
         if (capture != null) {
             val info = if (details.isBlank()) Doc() else Doc(details)
@@ -93,18 +92,14 @@ internal class InvestigationStore(private val open: () -> HistoryStore) {
             details = if (info.length() > 0) info.toString() else ""
         }
         return store.save(entry.copy(diskId = 0, payload = capture?.tail, details = details,
-            storedPayload = capture != null && (capture.count("sent") > 0 || capture.count("received") > 0),
-            hasPackets = capture != null && capture.count("pcap") > 0))
+            storedPayload = capture?.hasStream == true, hasPackets = capture?.hasPackets == true))
     }
 
     fun parts(entry: HistoryEntry, read: suspend (String, Int) -> ByteArray?): CaptureParts? {
         if (!entry.hasPayload && !entry.hasPackets) return null
         val info = if (entry.details.isEmpty()) Doc() else Doc(entry.details)
-        val counts = capturePartNames.associateWith { info.optInt(it + "Chunks") }.filterValues { it > 0 }
-        return CaptureParts(counts, store.loadPayload(entry), info.optLong("packetsCaptured"), load = read)
+        return CaptureParts.fromRecord(info, store.loadPayload(entry), read)
     }
 
     fun page(entry: HistoryEntry, part: String, index: Int) = store.chunk(entry.diskId, part, index)
 }
-
-internal class CaptureUnavailable : Exception()

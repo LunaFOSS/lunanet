@@ -16,7 +16,9 @@ internal const val STREAM_CHUNK_BYTES = 128 * 1024
 internal const val PACKET_CHUNK_BYTES = 256 * 1024
 internal const val HTTP_PREVIEW_BYTES = 2 * 1024 * 1024
 internal val captureSizes = listOf(DEFAULT_CAPTURE_KIB, 16, 64, 256, MAX_INLINE_CAPTURE_KIB, 1024, 4096, 16384, UNLIMITED_CAPTURE)
-internal val capturePartNames = listOf("sent", "received", "pcap")
+// The index of each part is also its slot within a stored chunk.
+internal val captureStreams = listOf("sent", "received")
+internal val capturePartNames = captureStreams + "pcap"
 
 internal fun captureAmount(kib: Long): String = when {
     kib >= 1_048_576 && kib % 1_048_576 == 0L -> "${kib / 1_048_576} GiB"
@@ -109,19 +111,37 @@ internal class CaptureParts(
 ) {
     companion object {
         fun inline(payload: CapturedBytes) = CaptureParts(emptyMap(), payload) { _, _ -> null }
+
+        // Live snapshots, stored events and bookmarks use the same chunk metadata.
+        // Only their owners know how to retrieve a page safely after deletion.
+        fun fromRecord(
+            info: Doc, tail: CapturedBytes?, load: suspend (String, Int) -> ByteArray?,
+        ): CaptureParts? {
+            val counts = buildMap {
+                for (part in capturePartNames) {
+                    val count = info.optInt(part + "Chunks")
+                    if (count > 0) put(part, count)
+                }
+            }
+            if (counts.isEmpty() && tail == null) return null
+            return CaptureParts(counts, tail, info.optLong("packetsCaptured"), load = load)
+        }
     }
+
+    val hasStream get() = captureStreams.any { count(it) > 0 }
+    val hasPackets get() = count("pcap") > 0
 
     fun tailSize(part: String) = tail?.size(part) ?: 0
     fun chunks(part: String) = counts[part] ?: 0
     fun count(part: String) = chunks(part) + if (tailSize(part) == 0) 0 else 1
     fun streamSize(part: String): Long {
-        require(part == "sent" || part == "received")
-        return (counts[part] ?: 0).toLong() * STREAM_CHUNK_BYTES + tailSize(part)
+        require(part in captureStreams)
+        return chunks(part).toLong() * STREAM_CHUNK_BYTES + tailSize(part)
     }
 
     suspend fun read(part: String, index: Int): ByteArray? {
         if (index !in 0 until count(part)) return null
-        if (index < (counts[part] ?: 0)) return load(part, index)
+        if (index < chunks(part)) return load(part, index)
         return withContext(Dispatchers.Default) { Base64.getDecoder().decode(requireNotNull(tail).encoded(part)) }
     }
 

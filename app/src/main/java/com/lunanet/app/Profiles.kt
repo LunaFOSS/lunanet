@@ -33,7 +33,7 @@ internal fun AutomationControls(app: NetApplication, cfg: Doc, p: Doc) {
 @Composable
 internal fun ProfileCopyChoice(name: String, copy: Boolean, change: (Boolean) -> Unit) {
     Panel {
-        Toggle("Copy $name", if (copy) "Keep its connections, rules, filters and DNS settings."
+        Toggle("Copy $name", if (copy) "Keep its connections, rules, filters, DNS and budgets. Usage starts at zero."
             else "Start empty. Traffic is blocked until you choose a mode.", copy, change)
     }
     Caption("Saved VPNs and Tailscale accounts are shared across profiles.")
@@ -128,7 +128,7 @@ internal fun Profiles(app: NetApplication, cfg: Doc, p: Doc) {
                 if (views.isNotEmpty()) Caption("Remove this profile’s app groups from saved views first · " + views.joinToString())
                 else TextButton(onClick = { remove = true }) { Text("Remove profile", color = MaterialTheme.colorScheme.error) }
             }
-            if (remove) DecisionDialog("Remove ${old.name}?", "Deletes its rules and keeps saved VPNs and Tailscale networks.", "Remove", { remove = false }) {
+            if (remove) DecisionDialog("Remove ${old.name}?", "Deletes its rules and data budgets. Saved VPNs and Tailscale networks stay.", "Remove", { remove = false }) {
                 app.save(onSaved = { edit = null }) {
                     if (it.groupViews(old).isNotEmpty()) throw InvalidSettings("A saved view uses this profile’s app groups.")
                     it.without("profiles", old.id)

@@ -21,7 +21,7 @@ internal val Doc.operation get() = text("action")
 internal val Doc.targetId get() = text("target")
 internal val Doc.scopeId get() = text("profileId")
 internal val Doc.ruleAction get() = operation in listOf("enable", "disable")
-internal fun Doc.triggerSet() = hasConditions() || triggerStates.keys.any { text(it).isNotBlank() }
+private fun Doc.triggerSet() = hasConditions() || triggerStates.keys.any { text(it).isNotBlank() }
 
 internal fun Doc.automationAction(item: Doc): String {
     val label = when (item.operation) {
@@ -97,7 +97,7 @@ internal fun Doc.triggerSummary(cfg: Doc, appName: String = text("foreground")) 
     }
 }.joinToString(" · ")
 
-internal fun Doc.networkMismatch(env: Doc): String? {
+private fun Doc.networkMismatch(env: Doc): String? {
     val network = env.text("network")
     when (val expected = text("trigger")) {
         "" -> Unit

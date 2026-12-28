@@ -91,17 +91,17 @@ internal fun ConfigurationImpactButton(app: NetApplication, before: Doc, after: 
 @Composable
 internal fun RulePreviewButton(
     app: NetApplication, cfg: Doc, profile: Doc, enabled: Boolean = true, label: String = "Preview changes",
-    source: HistoryEntry? = null, proposed: (Doc) -> Doc,
+    sourceId: String? = null, proposed: (Doc) -> Doc,
 ) {
     // Retain the exact form values the user reviewed while the editor stays underneath.
-    var edit by remember(cfg, profile, source?.id) { mutableStateOf<((Doc) -> Doc)?>(null) }
+    var edit by remember(cfg, profile, sourceId) { mutableStateOf<((Doc) -> Doc)?>(null) }
     TextButton(onClick = { edit = proposed }, enabled = enabled) {
         Icon(Icons.Outlined.History, null, Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(label)
     }
     edit?.let { change ->
-        RulePreviewSheet(app, cfg, profile, source, change) { edit = null }
+        RulePreviewSheet(app, cfg, profile, sourceId, change) { edit = null }
     }
 }
 
@@ -112,14 +112,14 @@ internal fun FailureHistory(app: NetApplication, cfg: Doc, profile: Doc, scenari
 
 @Composable
 private fun RulePreviewSheet(
-    app: NetApplication, cfg: Doc, profile: Doc, source: HistoryEntry?, proposed: (Doc) -> Doc,
+    app: NetApplication, cfg: Doc, profile: Doc, sourceId: String?, proposed: (Doc) -> Doc,
     profiles: PreviewProfiles? = null, test: FailureScenario? = null, close: () -> Unit,
 ) {
     val other = profiles?.proposed
     var scenario by remember(profile, other, test) { mutableStateOf(test ?: FailureScenario.empty) }
     var session by remember(profile, other, scenario) { mutableStateOf<PreviewSession?>(null) }
     var error by remember(profile, other, scenario) { mutableStateOf<String?>(null) }
-    var period by remember { mutableStateOf(if (source != null) SINGLE_EVENT else HistoryPeriod.WEEK.name) }
+    var period by remember { mutableStateOf(if (sourceId != null) SINGLE_EVENT else HistoryPeriod.WEEK.name) }
     LaunchedEffect(profile, other, scenario) {
         try {
             val state = app.history.state.first { it.ready || it.error != null }
@@ -131,7 +131,7 @@ private fun RulePreviewSheet(
                 val target = proposed(cfg)
                 val plan = RulePreviewPlan(cfg, profile, target, app.ipDatabases.value,
                     other ?: target.profiles.first { it.id == profile.id }, scenario)
-                val event = source?.let { row -> state.events.firstOrNull { row.id == it.id } }
+                val event = sourceId?.let { id -> state.events.firstOrNull { it.id == id } }
                 PreviewSession(plan, state.events, event, profiles != null)
             }
             // A stopped session can erase temporary activity. Drop the preview with it.
@@ -166,7 +166,7 @@ private fun RulePreviewSheet(
         }
     }) {
         Caption("Local simulation · No traffic sent")
-        val options = if (source == null) periods else mapOf(SINGLE_EVENT to "This event") + periods
+        val options = if (sourceId == null) periods else mapOf(SINGLE_EVENT to "This event") + periods
         Panel {
             if (profiles != null && !profiles.fixed) {
                 Pick("Before", profile.id, profiles.left.mapValues { it.value.name }) {

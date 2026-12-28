@@ -68,9 +68,10 @@ internal val HistoryEntry.failedAttempt get() = status == "failed" || status != 
 private fun HistoryEntry.sample(info: Doc?, backup: Boolean): ProtectionSample? = when {
     reason == ServiceProtection.ERROR.reason || network == "offline" -> ProtectionSample.UNAVAILABLE
     reason == ServiceProtection.RECOVERY.reason || reason == ServiceProtection.STARTUP.reason -> ProtectionSample.BLOCKED
-    status == "blocked" || status == "failed" -> null
+    status == "blocked" && !stoppedByBudget && !refusedAnswer || status == "failed" -> null
     dns && status == "active" -> null
     backup -> ProtectionSample.DEGRADED
+    refusedAnswer -> ProtectionSample.ACTIVE
     dns -> if (status == "closed" && info != null && !info.optBoolean("dnsLocalReply") &&
         info.text("dnsResolver").isNotBlank()) ProtectionSample.ACTIVE else null
     info?.has("openMs") == true || down > 0 -> ProtectionSample.ACTIVE
@@ -154,8 +155,7 @@ private class Reading(val row: HistoryEntry) {
             ProtectionSample.ACTIVE -> activityNetworkLabel(row.network)
             null -> ""
         }
-        val metadata = if (row.payload == null) row else row.copy(payload = null, storedPayload = row.hasPayload)
-        return TimelineEvent(metadata, info?.optInt("attempts") ?: 0, repeat, sample, cause)
+        return TimelineEvent(row.metadataOnly(), info?.optInt("attempts") ?: 0, repeat, sample, cause)
     }
 }
 

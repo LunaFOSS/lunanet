@@ -20,8 +20,10 @@ internal fun featureLinks(cfg: Doc, profile: Doc, edit: (Doc) -> Unit, switchVpn
     if (profile.internet != "block") {
         network(NetworkSetting.BACKUP, "If the default connection fails", "backup failover fallback vpn")
     }
-    network(NetworkSetting.SELECTION, "Server selection", "fixed automatic wireguard vpn provider group folder performance latency speed reliability stable sticky assignment")
+    network(NetworkSetting.SELECTION, "Server selection", "fixed automatic wireguard vpn provider group folder performance latency speed reliability stable sticky assignment load balancing least busy lowest traffic round robin weights weighted random rotate rotation sessions")
+    network(NetworkSetting.CHAINS, WIRE_CHAINS, "multi hop multihop double vpn server entry exit tunnel through")
     network(NetworkSetting.DNS, "Website lookups (DNS)", "resolver server fallback encrypted tls custom")
+    network(NetworkSetting.DNS_PROTECTION, DNS_PROTECTION, "exceptions temporary alias cname rebinding private addresses protect filter list allow block warn")
     network(NetworkSetting.DEVICES, "Saved devices", "tailscale private home lan local ip service virtual address hostname paths")
     network(NetworkSetting.PROTECTION, "Extra protection", "block traffic outside vpn unknown unidentified apps")
     if (tails.isNotEmpty() || profile.optBoolean("tailRoutes")) {
@@ -37,7 +39,10 @@ internal fun featureLinks(cfg: Doc, profile: Doc, edit: (Doc) -> Unit, switchVpn
             rules.getOrPut(profile.id) { RuleView() }.open(section, addRule)
         })
     }
-    ruleSection(RuleSection.USER, "Add rule", "new create block allow apps websites domains ip country tracker category dns local answers hosts file import split tunneling", true)
+    ruleSection(RuleSection.USER, "Add rule",
+        "new create block allow apps websites domains ip country tracker category dns local answers hosts file import " +
+            "split tunneling app traffic threshold connections upload download budget exhausted other app foreground background usage access " +
+            "bandwidth limit speed rate cap priority prioritize throttle shaping qos mbps", true)
     ruleSection(RuleSection.USER, RuleSection.USER.label, "edit folders priority reorder search filter")
     ruleSection(RuleSection.FIREWALL, "Interactive firewall", "ask requests approvals permissions learn allowlist access")
     ruleSection(RuleSection.LISTS, RuleSection.LISTS.label, "filter blocklist allowlist import update subscriptions app destination service wifi groups schedules")
@@ -47,6 +52,7 @@ internal fun featureLinks(cfg: Doc, profile: Doc, edit: (Doc) -> Unit, switchVpn
         add(FeatureLink(Screen.Activity, title, terms) { history.open(target) })
     }
     activity(ActivityDestination.DATA_USAGE, "Data usage", "bandwidth totals mobile traffic statistics")
+    activity(ActivityDestination.BUDGETS, "Data budgets", "usage limit cap quota allowance billing cycle metered mobile wifi vpn warning block")
     activity(ActivityDestination.REPORTS, "Network reports", "apps connections behavior changes recurring traffic timeline vpn skipped dns statistics")
     activity(ActivityDestination.BOOKMARKS, "Bookmarks and investigations", "notes saved connections export")
     activity(ActivityDestination.SAVED_VIEWS, "Saved views", "history filters alerts watch traffic")

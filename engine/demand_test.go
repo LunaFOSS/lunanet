@@ -122,19 +122,19 @@ func TestOnDemandModeEditsKeepStreams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l.updateWire("Spare", 2*time.Minute)
+		l.updateWire(l.cfg, 2*time.Minute)
 		time.Sleep(3 * time.Minute)
 		if l.status().Demand.Users != 1 || starts != 1 {
 			t.Fatal("existing stream lost when changing to on demand")
 		}
 		c.Close()
 		time.Sleep(65 * time.Second)
-		l.updateWire("Spare", time.Minute)
+		l.updateWire(l.cfg, time.Minute)
 		synctest.Wait()
 		if l.status().State != "Sleeping" {
 			t.Fatal("shorter idle time did not take effect")
 		}
-		l.updateWire("Spare", 0)
+		l.updateWire(l.cfg, 0)
 		time.Sleep(time.Hour)
 		if l.status().Demand != nil || starts != 2 {
 			t.Fatal("fixed server was not restarted immediately")
@@ -264,7 +264,7 @@ func TestOnDemandSleepsWithoutLosingAssignment(t *testing.T) {
 		if a := r.attempts(p, named); len(a) != 1 || a[0].id != "other" || !a[0].alternate {
 			t.Fatal("named IPv4-only VPN offered for IPv6")
 		}
-		if got := r.dnsTargets("spare", decision{Resolver: "203.0.113.3"}); len(got) != 0 {
+		if got := r.dnsTargets("spare", decision{Resolver: "203.0.113.3"}, "udp"); len(got) != 0 {
 			t.Fatal("resolver outside the VPN's routes was offered")
 		}
 		time.Sleep(6 * time.Minute)

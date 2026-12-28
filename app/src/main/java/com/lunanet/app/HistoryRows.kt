@@ -168,6 +168,12 @@ internal fun HistoryRow(
                 if (!stacked && !daily && outcome.isNotEmpty()) EventStatus(outcome, status)
             }
             if (routeNote.isNotEmpty()) HistoryCaption(routeNote)
+            if (dns && !daily) {
+                val summary = remember(details) { dnsCheckSummary() }
+                if (summary.isNotEmpty()) HistoryCaption(summary)
+            }
+            val bandwidth = remember(details) { bandwidthNote() }
+            if (bandwidth.isNotEmpty()) HistoryCaption(bandwidth)
             if (stacked || (daily && outcome.isNotEmpty())) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (dns) DnsLookupStatus(entry)

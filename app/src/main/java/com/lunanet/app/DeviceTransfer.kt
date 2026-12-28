@@ -142,6 +142,6 @@ internal fun Doc.importDevices(incoming: Doc, clients: Map<String, String>): Dev
         "devices" to if (copies.isEmpty()) optJSONArray("devices") else JSONArray(existing + copies),
         "retiredVirtual" to if (retired.isEmpty()) optJSONArray("retiredVirtual") else JSONArray(reservations),
     )
-    if (copies.isNotEmpty()) Native.request("validate", doc("settings" to doc("profile" to doc().withProtections(result))))
+    if (copies.isNotEmpty()) Native.validateProfile(doc().withProtections(result))
     return DeviceImport(result, ids, routes)
 }

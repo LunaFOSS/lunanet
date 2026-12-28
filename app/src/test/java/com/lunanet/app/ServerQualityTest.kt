@@ -17,6 +17,33 @@ import org.robolectric.annotation.GraphicsMode
 internal class ServerQualityTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun comparisonUsesOnlyTheSelectedFolderAndUpdatesLive() {
+        fun server(id: String, folder: String) = doc("id" to id, "kind" to "wg", "name" to id, "group" to folder)
+        val cfg = initial().replace("connections", server("North", "Media"))
+            .replace("connections", server("South", "Media")).replace("connections", server("East", "Other"))
+        val profile = cfg.profiles.single().toggleLink("North", true).toggleLink("South", true).toggleLink("East", true)
+        fun load(id: String, down: Long, busy: Long) = doc("ID" to id, "State" to "Handshake",
+            "Load" to doc("Down" to down, "Up" to 10L, "Busy" to busy))
+        val south = load("South", 15, 3)
+        val east = load("East", 190, 10)
+        val links = mutableStateOf(listOf(load("North", 65, 2), south, east))
+        ui.setContent { LunaTheme { Surface { Page { ServerQualityList(cfg, profile, links.value) } } } }
+        fun checkNorth(percent: String, amount: String) {
+            ui.onNode(hasText("North") and hasText(percent, substring = true) and hasText(amount, substring = true))
+                .performScrollTo().assertIsDisplayed()
+        }
+        checkNorth("25%", "75 B")
+        ui.onNodeWithText("Show traffic for").performClick()
+        ui.onNodeWithText("Media", substring = true).performClick()
+        ui.onNodeWithText("East").assertDoesNotExist()
+        checkNorth("75%", "75 B")
+        ui.onNodeWithText("Compare").performClick()
+        ui.onNodeWithText("Open or pending").performClick()
+        checkNorth("40%", "2 open or pending")
+        ui.runOnIdle { links.value = listOf(south, east, load("North", 65, 9)) }
+        checkNorth("75%", "9 open or pending")
+    }
+
     @Test fun selectedWireGuardServersShowTheirOwnMeasurementsUntilTheyExpire() {
         val cfg = initial()
             .replace("connections", doc("id" to "n", "kind" to "wg", "name" to "North"))

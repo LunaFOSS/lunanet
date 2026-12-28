@@ -55,6 +55,37 @@ func TestSimulationCombinesNetworkVPNAndStateFailures(t *testing.T) {
 	}
 }
 
+func TestSimulationDefaultBackupRespectsProtectionsAndSeparateDNS(t *testing.T) {
+	row := replaySample()
+	row.Protocol = "udp"
+	pr := profile{Route: "direct", DNS: "route", DNSFallback: guardTwo, Enabled: []string{guardOne, guardTwo},
+		Rules: []rule{{Enabled: true, Name: "Reader", Route: guardOne, Fallback: "default"}}}
+	links := []simulationLink{{ID: guardOne, Kind: "wg", DNS: []string{"10.0.0.1"}},
+		{ID: guardTwo, Kind: "wg", DNS: []string{"10.1.0.1"}}}
+	down := failureScenario{Down: []string{guardOne}, Expected: "direct"}
+	r := selectionRouter(t, "app")
+	r.conf.Profile = pr
+	p := packet{IP: target.Addr(), Protocol: "udp", Port: 443}
+	if got, err := r.trace(r.conf, p, down); err != nil || got["defaultBackup"] != true ||
+		got["outcome"].(simulatedOutcome).Expectation != "met" {
+		t.Fatal("UDP could not start on the default", got, err)
+	}
+	down.Expected = "failed"
+	pr.NoDirect = true
+	if got := simulatedReplay(t, pr, links, down, row); got.Expectation != "met" || got.Proposed["fallback"] != "" {
+		t.Fatal("restricted default became an eligible backup", got)
+	}
+	pr.NoDirect = false
+	pr.Protections = []protection{{Name: "Always VPN", Enabled: true, ID: guardOne, Requirement: "vpn"}}
+	if got := simulatedReplay(t, pr, links, down, row); got.Expectation != "met" || got.Proposed["protectedBackup"] != "Always VPN" {
+		t.Fatal("rule default bypassed a global protection", got)
+	}
+	row.DNS, row.Domain, row.DestPort = true, "service.example", 53
+	if got := simulatedReplay(t, pr, links, failureScenario{DNS: "primary", Expected: guardTwo}, row); got.Expectation != "met" {
+		t.Fatal("connection backup displaced the DNS backup", got)
+	}
+}
+
 func TestSimulationResolverTimeoutBudgetAndBackup(t *testing.T) {
 	row := replaySample()
 	row.DNS, row.Domain, row.DestPort, row.Protocol = true, "service.example", 53, "udp"

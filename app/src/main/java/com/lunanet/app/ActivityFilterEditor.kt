@@ -87,7 +87,7 @@ internal fun ActivityFilterEditor(
                             }
                         }
                     }
-                    FilterChoices(query, listOf(HistoryTab.DATABASE, HistoryTab.NAME), options, change)
+                    FilterChoices(query, listOf(HistoryTab.DNS_PROTECTION, HistoryTab.DATABASE, HistoryTab.NAME), options, change)
                     Section("Technical details")
                     FilterChoices(query, listOf(HistoryTab.TRANSPORT, HistoryTab.IP_VERSION, HistoryTab.CAPTURE,
                         HistoryTab.PACKETS), options, change)

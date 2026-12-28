@@ -26,15 +26,11 @@ internal class ReportRequest(
 internal fun HistoryQuery.reportPeriod(daily: Boolean) =
     if (daily && period.requiresExactTime) HistoryQuery() else HistoryQuery(period = period, from = from, through = through)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReportAppIcon(pkg: String, label: String, open: ((ReportSubject) -> Unit)?) {
     if (open == null || pkg.isBlank()) return AppIcon(pkg)
     val action = "Network report for $label"
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(action) } }, state = rememberTooltipState(),
-    ) {
+    ActionTooltip(action) {
         IconButton({ open(ReportSubject(HistoryField.APP, pkg)) },
             Modifier.size(40.dp).semantics { contentDescription = action }) { AppIcon(pkg) }
     }
@@ -132,22 +128,6 @@ internal fun NetworkReports(
     else SubjectReport(context, request.subject, period, { period = it }, close, reload)
 }
 
-internal val breakdowns = linkedMapOf(
-    HistoryField.APP to "Apps", HistoryField.DESTINATION to "Destinations", HistoryField.DOMAIN to "Domains",
-    HistoryField.IP to "IP addresses", HistoryField.COUNTRY to "Countries", HistoryField.COMPANY to "Companies",
-    HistoryField.SERVICE to "Services", HistoryField.CATEGORY to "Categories",
-    HistoryField.DEVICE to "Saved devices", HistoryField.DEVICE_SERVICE to "Saved services",
-    HistoryField.DEVICE_PATH to "Device paths", HistoryField.DEVICE_IP to "Device IPs", HistoryField.VIRTUAL_IP to "Virtual IPs",
-    HistoryField.DEVICE_RESULT to "Device responses",
-    HistoryField.OPERATOR to "Network operators", HistoryField.ASN to "Autonomous systems",
-    HistoryField.TUNNEL to "Routes", HistoryField.PROVIDER to "VPN providers",
-    HistoryField.NETWORK to "Networks", HistoryField.PHASE to "App activity", HistoryField.DNS_RESPONSE to "DNS responses",
-    HistoryField.GHOSTERY_OWNER to "Ghostery companies", HistoryField.RADAR_OWNER to "Tracker Radar companies",
-    HistoryField.GHOSTERY_CATEGORY to "Ghostery categories", HistoryField.RADAR_CATEGORY to "Tracker Radar categories",
-    HistoryField.PROTECTION to "Global protections", HistoryField.LIST to "Blocklists",
-    HistoryField.PROTOCOL to "Transports", HistoryField.PORT to "Ports",
-)
-
 internal fun groupSelector(field: HistoryField, value: String): HistoryQuery =
     HistoryQuery(group = field).drillDown(value).copy(group = HistoryField.ROW)
 
@@ -186,7 +166,7 @@ internal fun ReportGroups(
     evidence: ((HistoryQuery, String) -> Unit)? = null,
 ) {
     val index = initial == null
-    val fields = routePage?.groupFields?.associateWith { it.title } ?: if (index) reportFields else breakdowns
+    val fields = routePage?.groupFields?.associateWith { it.title } ?: if (index) reportFields else reportBreakdowns
     val choices = fields.filterKeys {
         it != parent?.field && (it.source == null || it.source in context.available || it == initial)
     }

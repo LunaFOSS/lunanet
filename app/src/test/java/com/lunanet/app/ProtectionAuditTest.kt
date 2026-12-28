@@ -15,6 +15,17 @@ internal class ProtectionAuditTest {
     private val vpn = cfg.profiles.single().toggleLink("vpn", true).change("route" to "vpn")
     private val direct = newRule().change("route" to "direct", "apps" to "example.app")
 
+    @Test fun defaultBackupTracksDirectAccessAsTheProfileChanges() = runBlocking {
+        val rule = newRule().change("apps" to "example.reader", "route" to "vpn", "fallback" to "default")
+        val p = vpn.change("route" to "direct", "rules" to JSONArray(listOf(rule)))
+        val result = auditProtection(cfg, p, 100)
+        assertEquals(listOf("Backup without VPN"), result.groups.getValue(AuditGroup.DIRECT).single().direct)
+        assertTrue(cfg.disconnectWarning(p, exampleServer(), true)!!.contains("outside the VPN"))
+        val blocked = auditProtection(cfg, p.change("route" to "block"), 100)
+        assertTrue(blocked.groups.getValue(AuditGroup.DIRECT).isEmpty())
+        assertEquals(rule.id, blocked.groups.getValue(AuditGroup.BACKUP).single().rule.id)
+    }
+
     @Test fun separatesRulePathsFromInheritedBackupsAndKeepsOriginalPriority() = runBlocking {
         val rules = listOf(
             direct.change("enabled" to false),

@@ -57,7 +57,7 @@ internal fun DownloadOptions(cfg: Doc, p: Doc, running: Boolean, draft: Doc, upd
     }
     if (url.isBlank()) return
     Caption("Downloading replaces this list. Use a text file up to 4 MB.")
-    RoutePick(cfg, "Download through", id, routes) {
+    RoutePick(cfg, "Download through", id, routes, profile = p) {
         if (!pending) update(draft.change("via" to it, "auto" to false, "updated" to 0L))
     }
     DownloadAdvice(cfg, p, url, id, routes, running)

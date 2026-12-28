@@ -63,8 +63,8 @@ internal fun DevicePathsEditor(
                     HorizontalDivider()
                 }
                 val options = remember(choices, routes, route) { choices - (routes - route).toSet() }
-                if (route in options && options.size == 1) Line("Connect through", cfg.deviceRouteLabel(path))
-                else RoutePick(cfg, "Connect through", route, options, placeholder = "Choose a network".takeIf { route.isEmpty() }) {
+                if (route in options && options.size == 1) Line("Connect through", cfg.wirePathLabel(route).ifEmpty { cfg.deviceRouteLabel(path) })
+                else RoutePick(cfg, "Connect through", route, options, profile = p, placeholder = "Choose a network".takeIf { route.isEmpty() }) {
                     if (it != route) change(doc("route" to it))
                 }
                 if (peer != null && route == peerRoute && peer.values("IPs").size > 1) {
@@ -107,7 +107,7 @@ internal fun DevicePathsEditor(
             if (remaining.size == 1) append(remaining.keys.single()) else add = true
         })
     }
-    if (add) RoutePickerSheet(cfg, "Add access path", null, remaining, close = { add = false }, choose = ::append)
+    if (add) RoutePickerSheet(cfg, "Add access path", null, remaining, profile = p, close = { add = false }, choose = ::append)
 }
 
 @Composable

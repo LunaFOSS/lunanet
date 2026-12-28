@@ -36,7 +36,7 @@ internal class VpnSwitchTest {
         val plan = base.planFor(base.profiles.single(), ModeChoice(NetMode.BOTH, current.id, listOf(tail.id)))
         val profile = if (rule == null) plan else plan.replace("rules", rule)
         app.settings.value = base.withProfile(profile)
-        app.appliedProfile.value = profile
+        app.applyTestProfile(profile)
         app.environment.value = doc("network" to "wifi")
         app.phase.value = Phase.ON
         app.links.value = listOf(doc("ID" to current.id, "State" to "Handshake", "Quality" to doc("LatencyMs" to 23)),
@@ -120,7 +120,8 @@ internal class VpnSwitchTest {
         val cfg = app.settings.value!!
         app.settings.value = cfg.withProfile(cfg.profiles.single().change("dns" to current.id))
         ui.onNode(hasText("Network") and hasClickAction()).performClick()
-        ui.onNodeWithText("Switch here").performScrollTo().performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Switch here"))
+        ui.onNodeWithText("Switch here").performClick()
         ui.waitUntil(5_000) { app.settings.value!!.profiles.single().internet == other.id }
         val p = Doc(requireNotNull(app.vault.read("settings"))).profiles.single()
         assertEquals(setOf(other.id, tail.id, current.id), p.activeIds.toSet())

@@ -51,12 +51,8 @@ internal class TailnetIdentities(private val app: NetApplication) {
     fun retireAfterClose(ids: Set<String>) {
         if (ids.isEmpty()) return
         app.control.launch {
-            if (app.enrolling.value in ids) app.login?.cancel()
+            app.signIn.forget(ids)
             active.first { running -> ids.none { it in running } }
-            for (id in ids) {
-                app.registered.compareAndSet(id, "")
-                app.signInIssue.value?.takeIf { it.first == id }?.let { app.signInIssue.compareAndSet(it, null) }
-            }
             app.work {
                 for (id in ids) {
                     remove(id)

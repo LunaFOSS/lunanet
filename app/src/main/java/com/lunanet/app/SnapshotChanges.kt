@@ -18,15 +18,24 @@ internal class SnapshotChange(
 private class Names(
     val profiles: Map<String, String>, val routes: Map<String, String>, val trusted: Map<String, String>,
     val groups: Map<SharedGroup, Map<String, String>> = emptyMap(),
+    val budgets: Map<String, String> = emptyMap(),
 ) {
     constructor(cfg: Doc) : this(cfg.profiles.associate { it.id to it.name }, cfg.lookupChoices(), cfg.rows(TRUSTED).associate { it.id to it.name })
 
     fun inProfile(profile: Doc?) = if (profile == null) this else Names(profiles, routes, trusted,
-        SharedGroup.entries.associateWith { kind -> profile.rows(kind.collection).associate { it.id to it.name } })
+        SharedGroup.entries.associateWith { kind -> profile.rows(kind.collection).associate { it.id to it.name } },
+        profile.rows(BUDGETS).associate { it.id to it.name })
+
+    fun trafficRoute(id: String) = when {
+        id.isEmpty() -> "All routes"
+        id == "direct" -> "Direct, including local traffic"
+        id.startsWith("group:") -> "Folder · ${id.removePrefix("group:")}"
+        else -> route(id)
+    }
 
     fun route(id: String) = when (id) {
         "" -> ""
-        "default" -> "Use the default connection"
+        "default" -> DEFAULT_CONNECTION_LABEL
         LOCAL_ANSWER -> LOCAL_ANSWER_LABEL
         TAIL_BACKUP -> TAIL_BACKUP_LABEL
         else -> routes[id] ?: "Unavailable"
@@ -98,16 +107,21 @@ private class Pairing(val before: Doc?, val after: Doc?, val from: Names, val to
 
     fun routing(rule: Boolean) {
         value(if (rule) "Action" else "Default connection", "route", if (rule) "" else "block") {
-            if (rule && it.isEmpty()) "Change DNS only" else route(it)
+            if (rule && it.isEmpty()) "Keep existing routing rules" else route(it)
         }
         value("Backup connection", "fallback") { route(it).ifEmpty { "Block until available" } }
         value("DNS route", "dns", if (rule) "" else "route") { route(it) }
-        value("Custom DNS server", "resolver")
+        value("Custom DNS server", "resolver") { it.resolverLabel() }
         if (rule) {
+            value("Download limit", "downloadRate") { it.toLongOrNull()?.let(::bandwidthRateLabel) ?: "Unlimited" }
+            value("Upload limit", "uploadRate") { it.toLongOrNull()?.let(::bandwidthRateLabel) ?: "Unlimited" }
+            value("Traffic priority", "trafficPriority") { bandwidthPriorities[it].orEmpty() }
+            value("Bandwidth route", "bandwidthRoute") { trafficRoute(it) }
             value("DNS answer", "answer")
             toggle("Skip profile DNS backup", "dnsNoFallback")
         } else {
             value("DNS backup", "dnsFallback") { route(it).ifEmpty { "Block until available" } }
+            value("Backup DNS server", "backupResolver") { it.resolverLabel() }
             members("Enabled connections", "enabled") { route(it) }
             toggle(TAIL_RULE_TITLE, "tailRoutes")
         }
@@ -132,7 +146,13 @@ private class Pairing(val before: Doc?, val after: Doc?, val from: Names, val to
             value("Company", "companyName")
         else value("Company", "company")
         value("App activity", "phase") { rulePhases[it].orEmpty() }
+        value("App to check", "observedApp")
+        value("Last observed activity", "observedPhase") { rulePhases[it].orEmpty() }
         value("Hours", "hours")
+        value("Budget exhausted", "budgetId") { if (it.isEmpty()) "" else budgets[it] ?: "Missing budget" }
+        val prior = before?.trafficSummary().orEmpty()
+        val next = after?.trafficSummary().orEmpty()
+        if (prior != next) fields += SnapshotField("App traffic", prior, next)
         targets()
         if (stateConditionFields.any { before?.text(it).orEmpty() != after?.text(it).orEmpty() }) {
             value("Power", "charging") { stateChoice(it, "Charging or full", "Not charging") }
@@ -189,6 +209,7 @@ private fun <T : Any> Pairing.collection(
 private fun Pairing.ruleChange(profile: String, profileId: String?): SnapshotChange? {
     toggle("Enabled", "enabled")
     routing(rule = true)
+    selectionFields("Server selection", before?.selectionOverride, after?.selectionOverride)
     toggle("Targets", "matchAnyTarget", "Match any", "Match all")
     toggle("Skip filter lists", "bypass")
     value("Stop later rules", "stop") {
@@ -245,6 +266,38 @@ private fun Pairing.groupChange(kind: SharedGroup, profile: String, profileId: S
     return change(row.name, kind.title, profile, profileId?.let { RestoreTarget(RestoreKind.GROUP, it, row.id) })
 }
 
+private fun Pairing.budgetChange(profile: String, profileId: String?): SnapshotChange? {
+    if (both) value("Name", "name")
+    toggle("Enabled", "enabled")
+    value("Allowance", "limit") { byteAmountLabel(it.toLong()) }
+    fun Doc.schedule() = when (text("period")) {
+        "week" -> "Weekly · ${dayNames[optInt("day") - 1]}"
+        "month" -> "Monthly · Day ${optInt("day")}"
+        else -> "Daily"
+    }
+    val prior = before?.schedule().orEmpty()
+    val next = after?.schedule().orEmpty()
+    if (prior != next) fields += SnapshotField("Reset schedule", prior, next)
+    value("Warning", "warn") { if (it == "0") "Off" else "$it%" }
+    toggle("Block at limit", "block")
+    members("Apps", "apps", apps = true, read = { packages() })
+    value("App group", "appGroup") { if (it.isEmpty()) "" else groups[SharedGroup.APPS]?.get(it) ?: "Missing group" }
+    value("Network", "network") { budgetNetworks[it].orEmpty() }
+    value("Connection", "route") { trafficRoute(it) }
+    return change(row.name, "Data budget", profile, profileId?.let { RestoreTarget(RestoreKind.BUDGET, it, row.id) })
+}
+
+private fun Pairing.dnsExceptionChange(profile: String, profileId: String?): SnapshotChange? {
+    value("Check", "kind") { dnsExceptionKinds[it].orEmpty() }
+    value("Requested name", "domain")
+    value("CNAME target", "alias")
+    fun Doc.scope() = text("app").ifEmpty { "All apps" }.take(500)
+    if (before?.scope() != after?.scope()) fields += SnapshotField("App", before?.scope().orEmpty(), after?.scope().orEmpty())
+    value("Expires", "expires") { if (it == "0") "Never" else timestamp(it.toLong()) }
+    return change(row.text("domain"), "DNS exception", profile,
+        profileId?.let { RestoreTarget(RestoreKind.DNS_EXCEPTION, it, row.id) })
+}
+
 private fun Pairing.listChange(profile: String): SnapshotChange? {
     if (both) value("List name", "name")
     toggle("Enabled", "enabled")
@@ -286,6 +339,18 @@ private fun Pairing.firewallChanges(profile: String) = buildList {
     })
 }
 
+private fun Pairing.selectionFields(label: String, a: ServerSelection?, b: ServerSelection?) {
+    if (a == b) return
+    if (a?.summary != b?.summary) fields += SnapshotField(label, a?.summary.orEmpty(), b?.summary.orEmpty())
+    for (id in a?.weights.orEmpty().keys + b?.weights.orEmpty().keys) {
+        val left = a?.weights?.get(id) ?: 1
+        val right = b?.weights?.get(id) ?: 1
+        if (left == right) continue
+        val name = if (right == 1) from.route(id) else to.route(id)
+        fields += SnapshotField("$label · Weight · $name", left.toString(), right.toString())
+    }
+}
+
 private fun Pairing.profileChanges(): List<SnapshotChange> {
     val profile = row.name
     val id = row.id.takeIf { both }
@@ -294,10 +359,12 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
     val section = Pairing(before, after, old, next)
     val children = buildList {
         addAll(section.collection("rules", ordered = true) { ruleChange(profile, id) })
+        addAll(section.collection(BUDGETS) { budgetChange(profile, id) })
         for (kind in SharedGroup.entries) {
             addAll(section.collection(kind.collection) { groupChange(kind, profile, id) })
         }
         addAll(section.collection("lists") { listChange(profile) })
+        addAll(section.collection(DNS_EXCEPTIONS) { dnsExceptionChange(profile, id) })
         val a = before?.interactive ?: Doc()
         val b = after?.interactive ?: Doc()
         if (a !== b) addAll(Pairing(a, b, old, next).firewallChanges(profile))
@@ -309,6 +376,9 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
     }
     if (both) value("Profile name", "name")
     routing(rule = false)
+    for ((key, label) in dnsAnswerChecks) {
+        if (both || row.has(key)) value("DNS · $label", key, "off") { dnsCheckChoices[it].orEmpty() }
+    }
     if (before?.opt(ON_DEMAND) !== after?.opt(ON_DEMAND)) {
         fun Int.idleLabel() = if (this == 0) "Off" else timeoutLabel(this * 60)
         val ids = before?.onDemandIds().orEmpty() + after?.onDemandIds().orEmpty()
@@ -319,13 +389,19 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
             if (a != b) fields += SnapshotField("On demand · $name", a.idleLabel(), b.idleLabel())
         }
     }
-    if (before?.has("serverSelection") == true || after?.has("serverSelection") == true) {
-        val a = before?.serverSelection?.summary.orEmpty()
-        val b = after?.serverSelection?.summary.orEmpty()
-        if (a != b) fields += SnapshotField("Server selection", a, b)
+    if (before?.opt("serverSelection") !== after?.opt("serverSelection")) {
+        selectionFields("Server selection", before?.serverSelection, after?.serverSelection)
+    }
+    if (before?.opt(POOL_SELECTIONS) !== after?.opt(POOL_SELECTIONS)) {
+        val oldPools = before?.poolSelections.orEmpty()
+        val newPools = after?.poolSelections.orEmpty()
+        for (pool in oldPools.keys + newPools.keys) {
+            selectionFields(poolTitle(pool), oldPools[pool], newPools[pool])
+        }
     }
     toggle("Block traffic outside the VPN", "noDirect")
     toggle("Require a known app", "requireOwner")
+    toggle("Isolate DNS by app", ISOLATE_DNS)
     toggle("Default connection chosen", "explicitRoute")
     value("Network trigger", "trigger") { activityNetworkLabel(it) }
     value("Wi-Fi trigger", "wifi")
@@ -340,6 +416,7 @@ private fun Pairing.profileChanges(): List<SnapshotChange> {
         when (category) {
             "Default settings" -> "Firewall settings"
             "Connections" -> "Saved custom mode"
+            "DNS exception" -> if (n == 1) "1 DNS exception" else "$n DNS exceptions"
             else -> "$n ${category.replaceFirstChar { it.lowercase() }}${if (n == 1) "" else "s"}"
         }
     }
@@ -396,7 +473,15 @@ internal fun snapshotDifferences(before: Doc, after: Doc): List<SnapshotChange> 
                 value("Exit node", "exit") { if (it.isEmpty()) "Off" else "Selected" }
                 if (both && this.before?.text("config") != this.after?.text("config"))
                     fields += SnapshotField("WireGuard configuration changed")
-                change(row.name, if (row.isTail) "Tailscale" else "WireGuard")
+                if (!sameContent(this.before?.opt("hops"), this.after?.opt("hops")))
+                    fields += SnapshotField("Hop order",
+                        this.before?.values("hops").orEmpty().joinToString(" → ", transform = from::route),
+                        this.after?.values("hops").orEmpty().joinToString(" → ", transform = to::route))
+                change(row.name, when {
+                    row.isTail -> "Tailscale"
+                    row.isChain -> "WireGuard chain"
+                    else -> "WireGuard"
+                })
             })
         }
     }

@@ -56,6 +56,37 @@ class NetServiceTest {
     }
 
     @Suppress("DEPRECATION")
+    @Test fun rulesObserveOnlySelectedAppsWithBothPermissions() {
+        val app = RuntimeEnvironment.getApplication() as NetApplication
+        val ops = shadowOf(app.getSystemService(AppOpsManager::class.java))
+        fun permission(mode: Int) = ops.setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, mode)
+        val usage = shadowOf(app.getSystemService(UsageStatsManager::class.java))
+        val now = System.currentTimeMillis()
+        val cfg = initial()
+        val pkg = "example.player"
+        val rule = newRule().change("observedApp" to pkg, "observedPhase" to "foreground")
+        val profile = cfg.profiles.single().change("rules" to JSONArray().put(rule)
+            .put(rule.change("observedApp" to "example.unseen"))
+            .put(rule.change("observedApp" to "example.expired", "expires" to now - 10_000))
+            .put(rule.change("observedApp" to "example.disabled", "enabled" to false)))
+        fun sample() = app.deviceReadings.sample(profile.observedApps()).optJSONObject("appForeground")
+        usage.addEvent(pkg, now - 1000, UsageEvents.Event.ACTIVITY_RESUMED)
+        usage.addEvent("example.disabled", now - 500, UsageEvents.Event.ACTIVITY_RESUMED)
+        usage.addEvent("example.expired", now - 250, UsageEvents.Event.ACTIVITY_RESUMED)
+        permission(AppOpsManager.MODE_ALLOWED)
+        app.settings.value = cfg
+        assertNull(sample())
+        app.settings.value = cfg.change("importance" to true)
+        assertEquals(setOf(pkg), sample()!!.keys().asSequence().toSet())
+        assertTrue(sample()!!.getBoolean(pkg))
+        permission(AppOpsManager.MODE_IGNORED)
+        assertNull(sample())
+        usage.addEvent(pkg, now - 100, UsageEvents.Event.ACTIVITY_PAUSED)
+        permission(AppOpsManager.MODE_ALLOWED)
+        assertFalse(sample()!!.getBoolean(pkg))
+    }
+
+    @Suppress("DEPRECATION")
     @Test fun restoringUsageAccessRefreshesForegroundTriggersImmediately() {
         val app = RuntimeEnvironment.getApplication() as NetApplication
         val ops = shadowOf(app.getSystemService(AppOpsManager::class.java))

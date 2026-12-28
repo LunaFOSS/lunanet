@@ -70,7 +70,11 @@ internal fun activityRouteLabel(value: String) = when {
     else -> value
 }
 
-internal val HistoryEntry.statusLabel get() = if (activeSnapshot) "Active when saved" else activityStatus(status)
+internal val HistoryEntry.statusLabel get() = when {
+    activeSnapshot -> "Active when saved"
+    stoppedByBudget -> "Stopped by budget"
+    else -> activityStatus(status)
+}
 
 internal fun activityStatus(value: String) = when (value) {
     "closed" -> "Completed"

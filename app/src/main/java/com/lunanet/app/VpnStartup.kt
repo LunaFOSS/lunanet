@@ -24,32 +24,31 @@ private fun Doc.startup(id: String) = when {
     else -> Startup.ALWAYS
 }
 
-private val idleChoices = listOf(1, DEFAULT_IDLE_MINUTES, 15, 30, 60, 240, MAX_IDLE_MINUTES)
-    .associate { it.toString() to timeoutLabel(it * 60) } + ("" to "Custom")
-
 @Composable
 internal fun VpnStartupRow(
     app: NetApplication, cfg: Doc, p: Doc, live: Doc, c: Doc, phase: Phase, onSaved: () -> Unit = {},
 ) {
     val mode = live.startup(c.id)
     val idle = if (mode == Startup.DEMAND) "Disconnect after ${timeoutLabel(live.onDemandMinutes(c.id) * 60)} idle" else ""
+    val hop = remember(cfg, c.id) { cfg.isWireHop(c.id) }
+    val title = if (hop) "Standalone use" else "When to connect"
     val owner = app.automationControls(p)["link/${c.id}"]
     if (owner != null) {
-        Line("When to connect", joinFields(mode.label, idle, "Controlled by $owner"), Icons.Outlined.Bolt)
+        Line(title, joinFields(mode.label, idle, "Controlled by $owner"), Icons.Outlined.Bolt)
         return
     }
     var open by rememberMenuState(false, p.id to c.id)
     val available = phase != Phase.STARTING && phase != Phase.STOPPING
-    Line("When to connect", joinFields(mode.label, idle), Icons.Outlined.Schedule,
+    Line(title, joinFields(mode.label, idle), Icons.Outlined.Schedule,
         onClick = if (available) ({ open = true }) else null)
-    if (open) Sheet("When to connect", { open = false }) {
-        Caption(joinFields(c.displayServer(), p.name, cfg.connectionUse(p, c)))
+    if (open) Sheet(title, { open = false }) {
+        Caption(joinFields(cfg.wireServerLabel(c), p.name, cfg.connectionUse(p, c)))
+        if (hop) Caption("Chains can start and keep this VPN connected even when standalone use is off.")
         val original = p.startup(c.id)
         val saved = p.savedIdleMinutes(c.id)
         val fixed = p.internet == c.id
         var choice by retain(p, c.id) { mutableStateOf(original) }
-        var minutes by retain(p, c.id) { mutableStateOf((saved.takeIf { it > 0 } ?: DEFAULT_IDLE_MINUTES).toString()) }
-        var custom by retain(p, c.id) { mutableStateOf(minutes !in idleChoices) }
+        val idleTimer = retain(p, c.id) { VpnTimerInput(saved.takeIf { it > 0 } ?: DEFAULT_IDLE_MINUTES) }
 
         Panel {
             for (option in Startup.entries) {
@@ -58,7 +57,8 @@ internal fun VpnStartupRow(
                     Startup.ALWAYS -> "Keep this VPN connected while Luna Net is running."
                     Startup.DEMAND -> if (fixed) "Choose another default connection to use this VPN on demand."
                         else "Connect when needed, including for rules, backups and DNS lookups."
-                    Startup.OFF -> "Keep this VPN disconnected in this profile."
+                    Startup.OFF -> if (hop) "Use this VPN only as a hop in a chain."
+                        else "Keep this VPN disconnected in this profile."
                 }
                 Line(option.label, detail, onClick = if (enabled) ({ choice = option }) else null) {
                     RadioButton(choice == option, null, Modifier.semantics { selected = choice == option }, enabled = enabled)
@@ -66,16 +66,11 @@ internal fun VpnStartupRow(
             }
         }
         if (fixed && saved > 0) Caption("On demand resumes when this VPN is no longer the default.")
-        val idleMinutes = minutes.toIntOrNull()?.takeIf { it in 1..MAX_IDLE_MINUTES }
+        val idleMinutes = idleTimer.minutes
         if (choice == Startup.DEMAND) {
             Panel {
-                Pick("Disconnect when idle for", if (custom) "" else minutes, idleChoices) {
-                    custom = it.isEmpty()
-                    if (!custom) minutes = it
-                }
-                if (custom) NumberField("Minutes (1–1,440)", minutes) { minutes = it }
-                if (idleMinutes == null) RuleWarning("Enter 1 to 1,440 minutes.")
-                else Caption("The timer starts after the last connection or DNS lookup ends.")
+                idleTimer.Field("Disconnect when idle for")
+                if (idleMinutes != null) Caption("The timer starts after the last connection or DNS lookup ends.")
             }
         }
         val next = when (choice) {
@@ -88,8 +83,10 @@ internal fun VpnStartupRow(
             CustomModeNotice(cfg, p, next)
             if (choice == Startup.OFF) cfg.disconnectWarning(p, c, phase != Phase.OFF)?.let { RuleWarning(it) }
         }
-        val title = if (choice == Startup.OFF && changed) "Turn off VPN" else "Apply"
-        PolicySubmit(app, p, { open = false; onSaved() }, available && changed && next != null, title, null) { current ->
+        val button = if (choice == Startup.OFF && changed) {
+            if (hop) "Turn off standalone use" else "Turn off VPN"
+        } else "Apply"
+        PolicySubmit(app, p, { open = false; onSaved() }, available && changed && next != null, button, null) { current ->
             if (app.currentProfile(current, app.network()) !== p || current.connections != cfg.connections)
                 throw InvalidSettings("Connections changed. Try again.")
             current.withProfile(requireNotNull(next))
@@ -98,7 +95,7 @@ internal fun VpnStartupRow(
 }
 
 private val demandClock = DateTimeFormatter.ofPattern("MMM d, HH:mm:ss")
-private fun demandTime(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(demandClock)
+internal fun demandTime(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(demandClock)
 
 @Composable
 private fun DemandReason(reason: String, title: String = "", time: String = "") {
@@ -106,6 +103,7 @@ private fun DemandReason(reason: String, title: String = "", time: String = "") 
     val name = when {
         pkg != null && reason.startsWith("dns:") -> joinFields(appDisplayName(pkg), "DNS lookup")
         pkg != null -> appDisplayName(pkg)
+        reason == "chain" -> "WireGuard chain"
         reason == "dns" -> "DNS lookup"
         reason == "check" -> "Connection check"
         reason == "download" -> "Download"

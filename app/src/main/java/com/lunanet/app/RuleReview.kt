@@ -16,7 +16,8 @@ import kotlinx.coroutines.withContext
 internal enum class RuleCheck(val title: String) {
     SKIPPED("Skipped by an earlier rule"), IMPOSSIBLE("Conflicting conditions"),
     MISSING("Missing connections"), DUPLICATE("Duplicate rules"),
-    ROUTES("Competing routes"), DNS("Competing DNS settings"),
+    ROUTES("Competing routes"), DNS("Competing DNS settings"), PRIORITY("Competing traffic priorities"),
+    NO_LIMIT("Priority without a speed limit"),
     REDUNDANT("Redundant website names"), DIRECT("Outside the default VPN"), SEPARATE_DNS("Separate DNS routes"),
 }
 
@@ -51,18 +52,17 @@ private data class DnsAction(val path: String, val server: String, val answer: S
 private fun Doc.dnsAction() = DnsAction(text("dns"), text("resolver"), text("answer"), optBoolean("dnsNoFallback"))
 
 private data class ActionKey(
-    val route: String, val backup: String, val lookup: DnsAction,
-    val stop: String, val bypass: Boolean, val expires: Long,
+    val route: String, val backup: String, val lookup: DnsAction, val bandwidth: Map<String, String>,
+    val stop: String, val bypass: Boolean, val expires: Long, val selection: ServerSelection?,
 )
 
 private class EarlierChoices {
     val actions = mutableMapOf<ActionKey, Int>()
+    val priorities = mutableMapOf<String, Int>()
     var route: Int? = null
     var dns: Int? = null
     var stop: Int? = null
 }
-
-private fun Doc.until() = optLong("expires").takeIf { it != 0L } ?: Long.MAX_VALUE
 
 private fun ScopeKey.coveringStops(choices: Map<ScopeKey, EarlierChoices>, stopOnMiss: Boolean) = buildList<Int> {
     choices[allTraffic]?.stop?.let(::add)
@@ -98,6 +98,8 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
         val findings = mutableListOf<RuleFinding>()
         val seen = mutableMapOf<ScopeKey, EarlierChoices>()
         val routes = cfg.routes()
+        val trafficRoutes = cfg.trafficRoutes()
+        val hasLimit = rules.speedLimitUntil() > now
         val hasTail = cfg.connections.any { it.isTail }
         val vpnDefault = profile.internet in routes && !profile.internet.directRoute && profile.internet != "block"
         fun missing(target: String) = when (target) {
@@ -108,7 +110,7 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
 
         for ((index, rule) in rules.withIndex()) {
             if (index % 64 == 0) ensureActive()
-            if (!rule.optBoolean("enabled") || rule.until() <= now) continue
+            if (!rule.optBoolean("enabled") || rule.ruleExpiry() <= now) continue
             fun add(check: RuleCheck, detail: String, earlier: Int? = null) {
                 findings += RuleFinding(check, index, detail, earlier)
             }
@@ -119,7 +121,8 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
                 rule.reviewFields(ruleConditionFields + listOf("exceptNetworkGroup", "exceptTrustedNetwork")),
                 rule.optBoolean("matchAnyTarget"))
             val action = ActionKey(rule.text("route"), rule.text("fallback"), rule.dnsAction(),
-                rule.text("stop"), rule.optBoolean("bypass"), rule.until())
+                rule.reviewFields(bandwidthFields), rule.text("stop"), rule.optBoolean("bypass"), rule.ruleExpiry(),
+                rule.selectionOverride)
             val dnsPath = action.lookup.path
             val choices = seen.getOrPut(scope) { EarlierChoices() }
             val duplicate = choices.actions[action]
@@ -130,29 +133,41 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
             // A stop on a match does not cover the other rule's stop on a miss.
             // A shorter-lived stop cannot make a longer-lived rule unreachable.
             val stop = scope.coveringStops(seen, action.stop == "miss")
-                .filter { rules[it].until() >= action.expires }.minOrNull()
+                .filter { rules[it].ruleExpiry() >= action.expires }.minOrNull()
             if (stop != null) {
                 add(RuleCheck.SKIPPED, "The first rule stops checking before the second can apply. Review Later rules or change the priority.", stop)
                 continue
             }
-            val conflict = rule.sharedReferenceProblem(profile, cfg)
+            val conflict = rule.sharedReferenceProblem(profile, cfg) ?: profile.budget(rule.text("budgetId"))
+                ?.takeUnless { it.optBoolean("enabled") }?.let { "The data budget “${it.name}” is off." }
             if (conflict != null || rule.text("ssid").isNotEmpty() && rule.text("network") !in listOf("", "wifi")) {
                 val note = if (action.stop == "miss") " This still skips later rules when the targets match." else ""
                 add(RuleCheck.IMPOSSIBLE, (conflict ?: "A Wi-Fi name can only match on Wi-Fi.") + note)
                 continue
             }
             choices.actions[action] = index
-            if (action.stop == "match" && action.expires > (choices.stop?.let { rules[it].until() } ?: 0L)) {
+            if (action.stop == "match" && action.expires > (choices.stop?.let { rules[it].ruleExpiry() } ?: 0L)) {
                 choices.stop = index
             }
             redundantWebsite(rule.text("domains"))?.let { add(RuleCheck.REDUNDANT, it) }
+            val bandwidthRoute = rule.text("bandwidthRoute")
             val missingFields = buildList {
                 if (missing(action.route)) add("route")
                 if (missing(action.backup)) add("backup")
+                if (bandwidthRoute !in trafficRoutes) add("bandwidth controls")
                 if (!rule.localAnswer && missing(dnsPath)) add("DNS")
                 if (rule.text("tunnelId").isNotEmpty() && cfg.connection(rule.text("tunnelId")) == null) add("VPN status")
             }
             if (missingFields.isNotEmpty()) add(RuleCheck.MISSING, "Choose a saved connection for " + missingFields.joinToString() + ".")
+            // Rate limits stack. Only priority competes, after checking the actual route.
+            val priority = rule.text("trafficPriority")
+            if (priority.isNotEmpty() && bandwidthRoute in trafficRoutes) {
+                if (!hasLimit) add(RuleCheck.NO_LIMIT, PRIORITY_NEEDS_LIMIT)
+                val previous = choices.priorities[bandwidthRoute] ?: choices.priorities[""]
+                if (previous == null) choices.priorities[bandwidthRoute] = index
+                else if (rules[previous].text("trafficPriority") != priority)
+                    add(RuleCheck.PRIORITY, "These rules set different priorities for the same traffic. The first priority applies. Any matching speed limits still apply.", previous)
+            }
             val route = choices.route
             val dns = choices.dns
             if (action.route.isNotEmpty()) {
@@ -170,7 +185,7 @@ internal suspend fun reviewRules(cfg: Doc, profile: Doc, rules: List<Doc>, now: 
             if (vpnDefault && !profile.optBoolean("noDirect") && action.route != "block") {
                 val outside = buildList {
                     if (route == null && action.route.directRoute) add(if (action.route == "lan") "Local access" else "Regular internet")
-                    if (route == null && action.backup.directRoute) add("Backup")
+                    if (route == null && cfg.directRuleBackup(profile, rule) != null) add("Backup")
                     if (dns == null && dnsPath.directRoute) add("DNS")
                 }
                 if (outside.isNotEmpty()) add(RuleCheck.DIRECT, outside.joinToString(" · ") + " selected outside the VPN.")
@@ -196,7 +211,7 @@ internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) ->
     LaunchedEffect(cfg, profile) {
         while (true) {
             val now = System.currentTimeMillis()
-            checked = rules.count { it.optBoolean("enabled") && it.until() > now }
+            checked = rules.count { it.optBoolean("enabled") && it.ruleExpiry() > now }
             groups = reviewRules(cfg, profile, rules, now).groupBy { it.check }
             val next = rules.asSequence().filter { it.optBoolean("enabled") }.map { it.optLong("expires") }
                 .filter { it > now }.minOrNull() ?: break
@@ -216,6 +231,7 @@ internal fun RuleReview(cfg: Doc, profile: Doc, rules: List<Doc>, edit: (Doc) ->
             Line("$checked of ${rules.size} rules checked", "Enabled and unexpired · All folders") {
                 HelpButton("What Review checks") {
                     Line("Rule priority", "Checks for duplicates, conflicting choices with the same targets and conditions, and earlier stops that always skip another rule.")
+                    Line("Traffic priority", "Flags competing priorities or a priority with no enabled speed limits anywhere in this profile.")
                     Line("Connections", "Checks for missing routes and backups, direct exceptions to a default VPN and conflicting Wi-Fi settings.")
                     Line("Website names", "Flags names already included by a broader website entry.")
                     Caption("Partial overlaps may still matter. Open a rule and choose Preview changes to test it against History.")

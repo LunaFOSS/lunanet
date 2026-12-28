@@ -93,6 +93,20 @@ internal class ConnectionTimelineTest {
         assertTrue(spans[4].gap.isNotBlank())
     }
 
+    @Test fun revisionIgnoresDeviceFieldOrderButTracksChangesToPathPriority() {
+        val settings = initial()
+        val revisions = RuleRevisions()
+        val tail = newId()
+        val device = doc("id" to newId(), "route" to "lan", "ip" to "192.168.1.42")
+        val remote = doc("route" to tail, "ip" to "100.64.0.2")
+        val local = doc("route" to "lan", "ip" to "192.168.1.43")
+        fun profile(vararg paths: Doc) = settings.profiles.single()
+            .replace("devices", device.change("paths" to JSONArray(paths.toList())))
+        revisions.applied(settings, profile(remote, local), 1)
+        assertEquals(1L, revisions.next(profile(doc("ip" to remote.text("ip"), "route" to tail), local)))
+        assertEquals(2L, revisions.next(profile(local, remote)))
+    }
+
     @Test fun revisionTracksInstalledPriorityCriteriaAndFiltersWithoutLoggingCosmeticEdits() {
         val revisions = RuleRevisions()
         val settings = initial()

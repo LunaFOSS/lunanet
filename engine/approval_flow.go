@@ -119,10 +119,15 @@ func (r *router) samePolicy(ev *event, p packet, route string, match association
 	if d.Route == "block" || !d.sameDevice(ev.d) || d.Route != ev.d.Route || d.Fallback != ev.d.Fallback || d.directSkipped != ev.d.directSkipped {
 		return false
 	}
+	// A state change during approval or dialing can add a limit without
+	// changing the route. Never start with the stale allowance.
+	if !slices.EqualFunc(d.bandwidth, ev.d.bandwidth, func(a, b *bandwidthRule) bool { return *a == *b }) {
+		return false
+	}
 	if p.Query {
 		before, wasMagic := r.dnsRoute(ev.d, ev.d.automatic)
 		after, magic := r.dnsRoute(d, tail)
-		return before == route && after == route && magic == wasMagic && d.Resolver == ev.d.Resolver &&
+		return before == route && after == route && magic == wasMagic && d.Bypass == ev.d.Bypass && d.Resolver == ev.d.Resolver &&
 			d.dnsNoFallback == ev.d.dnsNoFallback && slices.Equal(d.answers, ev.d.answers)
 	}
 	return true

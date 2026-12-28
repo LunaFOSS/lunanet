@@ -1,13 +1,11 @@
 package com.lunanet.app
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -29,145 +27,8 @@ private fun LaterRules(draft: Doc, hasConditions: Boolean, choose: (String) -> U
 }
 
 @Composable
-internal fun Doc.appLabels(): String {
-    val apps = packages()
-    if (apps.size > 2) return "${apps.size} apps"
-    val labels = mutableListOf<String>()
-    for (pkg in apps) labels += if (pkg == "?") "Unknown apps" else appDisplayName(pkg)
-    return labels.joinToString()
-}
-
-@Composable
-private fun TargetMatch(draft: Doc, choose: (Boolean) -> Unit) {
-    val any = draft.optBoolean("matchAnyTarget")
-    val apps = draft.text("apps").isNotBlank() || draft.text("appGroup").isNotEmpty()
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        for ((index, label) in listOf("All lists (AND)", "Any list (OR)").withIndex()) {
-            SegmentedButton(index == (if (any) 1 else 0), { choose(index == 1) },
-                shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
-        }
-    }
-    Caption(when {
-        apps && any -> "Selected apps to any destination, plus any app to the listed destinations."
-        apps -> "Only selected apps going to the listed destinations. Every list must match."
-        any -> "Any destination list can match."
-        else -> "Every destination list must match."
-    })
-    if (any && (draft.hasOperatorScope() || draft.hasDomainScope() || draft.text("countries").isNotEmpty())) {
-        Caption("Country, operator, company and category filters still apply.")
-    }
-}
-
-@Composable
-private fun TailDestinationPicker(
-    app: NetApplication, cfg: Doc, p: Doc, devicesOnly: Boolean = false, choose: (String, String) -> Unit,
-) {
-    val networks = rememberTailNetworks(app, cfg, p)
-    val options = remember(networks, devicesOnly) {
-        buildMap {
-            put("", "Choose a destination")
-            for (network in networks) for (target in network.targets) {
-                if (devicesOnly && target.subnet) continue
-                put(network.id + "|" + target.addresses.joinToString(), network.name + " · " + target.label)
-            }
-        }
-    }
-    val title = if (devicesOnly) "Fill address and route from Tailscale" else "Tailscale device or network"
-    if (options.size > 1) Pick(title, "", options) {
-        if (it.isNotEmpty()) choose(it.substringBefore("|"), it.substringAfter("|"))
-    }
-}
-
-@Composable
-private fun LocalAnswerFields(app: NetApplication, cfg: Doc, p: Doc, draft: Doc, update: (Doc) -> Unit) {
-    Field("IP addresses to return", draft.text("answer"), lines = 3, placeholder = "e.g. 192.168.1.42", trailingIcon = {
-        HelpButton("How local DNS answers work") {
-            Line("Addresses", "Enter up to eight IPv4 or IPv6 addresses, separated by spaces or commas. Luna returns only the requested address type.")
-            Line("Connections", "Choose a route separately. Selecting a Tailscale device copies its current addresses and selects its network.")
-            Line("Conditions", "A lookup uses port 53. A port condition for a website, such as 443, won’t match its DNS lookup.")
-            Line("Private names", "While enabled in this profile, these names stay local for every app unless another DNS rule for the name wins.")
-        }
-    }) { update(draft.change("answer" to it)) }
-    DevicePicker(cfg, "Fill virtual IP and route") { device, _ ->
-        update(draft.change("answer" to device.text("virtual"), "route" to device.text("route"), "fallback" to ""))
-    }
-    TailDestinationPicker(app, cfg, p, devicesOnly = true) { network, addresses ->
-        update(draft.change("answer" to addresses, "route" to network, "fallback" to ""))
-    }
-    Caption("Luna answers on this device. If conditions don’t match, lookups stay blocked unless another DNS rule covers the name.")
-}
-
-@Composable
-private fun RuleDnsFields(app: NetApplication, cfg: Doc, p: Doc, draft: Doc, update: (Doc) -> Unit) {
-    val server = draft.text("resolver")
-    val lookup = draft.text("dns").ifBlank { if (server.isNotBlank()) "route" else "" }
-    val choices = buildMap {
-        put("", "Use profile settings")
-        if (draft.text("task") != "ip") put(LOCAL_ANSWER, LOCAL_ANSWER_LABEL)
-        putAll(cfg.lookupChoices())
-    }
-    RoutePick(cfg, "Where DNS lookups go", lookup, choices) {
-        update(draft.withDnsChoice(it))
-    }
-    if (draft.localAnswer) {
-        LocalAnswerFields(app, cfg, p, draft, update)
-        return
-    }
-    if (lookup == "block") return
-    RouteAdvice(cfg, p, lookup, dns = true)
-    Disclosure("Custom DNS server", server) {
-        ResolverFields(server) { resolver ->
-            update(draft.change("resolver" to resolver))
-        }
-    }
-    if (lookup.isNotEmpty() && (cfg.connection(lookup)?.isTail != true || server.isNotBlank())) {
-        val backup = p.text("dnsFallback")
-        val detail = when {
-            draft.optBoolean("dnsNoFallback") -> "If the selected DNS servers fail, stop the lookup."
-            backup.isBlank() || backup == "block" -> "No backup set in this profile."
-            else -> "If the selected DNS servers fail, try ${cfg.routeName(backup)}."
-        }
-        Toggle("Use profile DNS backup", detail, !draft.optBoolean("dnsNoFallback")) { enabled ->
-            update(draft.change("dnsNoFallback" to if (enabled) null else true))
-        }
-    }
-}
-
-@Composable
-internal fun RuleApps(
-    app: NetApplication, p: Doc?, draft: Doc, labels: String, appRequired: Boolean, choose: () -> Unit,
-    set: (String, Any) -> Unit,
-) {
-    val packages = remember(draft.text("apps")) { draft.packages() }
-    if (packages.isEmpty()) {
-        Line("Choose apps", when {
-            draft.text("appGroup").isNotEmpty() -> "Add individual apps"
-            !appRequired -> "All apps"
-            else -> ""
-        },
-            Icons.Outlined.Widgets, choose)
-    } else {
-        Line(labels, onClick = choose, leading = {
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                packages.take(3).forEach { AppIcon(it, if (packages.size == 1) 32.dp else 24.dp) }
-            }
-        }) {
-            CompactAction("Edit apps", Icons.Outlined.Edit, onClick = choose)
-            if (packages.size == 1) IconButton(onClick = { set("apps", "") }) {
-                Icon(Icons.Outlined.Close, "Remove ${packages.first()}")
-            }
-        }
-    }
-    if (p != null) SharedGroupPicker(app, p, SharedGroup.APPS, draft.text("appGroup")) { set("appGroup", it) }
-    if (draft.text("appGroup").isNotEmpty() && packages.isNotEmpty()) Caption("Includes the group and the apps above.")
-    Disclosure("Enter package names") {
-        RuleListField(RuleList.APPS, draft.text("apps")) { set("apps", it) }
-    }
-}
-
-@Composable
 private fun RuleConditions(
-    app: NetApplication, cfg: Doc, p: Doc, draft: Doc, set: (String, Any) -> Unit, update: (Doc) -> Unit,
+    app: NetApplication, cfg: Doc, p: Doc, draft: Doc, amount: TrafficAmount, set: (String, Any) -> Unit, update: (Doc) -> Unit,
 ) {
     Caption("All selected conditions must match.")
     Section("Network and Wi-Fi")
@@ -183,20 +44,38 @@ private fun RuleConditions(
     SharedGroupPicker(app, p, SharedGroup.SERVICES, draft.text("serviceGroup")) { set("serviceGroup", it) }
     HorizontalDivider()
     Section("App activity and time")
-    Pick("When the app is", draft.text("phase"), rulePhases) { set("phase", it) }
+    Pick("App making the connection", draft.text("phase"), rulePhases) { set("phase", it) }
     if (draft.text("phase").isNotBlank() && !cfg.optBoolean("importance")) RuleWarning("Enable app state access in Settings for this condition.")
+    OtherAppCondition(app, cfg, draft, set)
     Field("Time of day", draft.text("hours"), trailingIcon = { TimeFormatHelp() }) { set("hours", it) }
     SharedGroupPicker(app, p, SharedGroup.SCHEDULE, draft.text("schedule")) { set("schedule", it) }
     HorizontalDivider()
+    TrafficConditions(app, cfg, p, draft, amount, update)
     StateConditions(cfg, p, draft, set)
+}
+
+@Composable
+private fun PriorityWarning(profile: Doc, draft: Doc) {
+    if (draft.text("trafficPriority").isEmpty() || !draft.optBoolean("enabled") || draft.hasSpeedLimit()) return
+    val limitUntil = remember(profile, draft.id) { profile.rows("rules").speedLimitUntil(draft.id) }
+    val priorityUntil = draft.ruleExpiry()
+    if (priorityUntil <= limitUntil) return
+    val now by produceState(System.currentTimeMillis(), limitUntil, priorityUntil) {
+        for (boundary in listOf(limitUntil, priorityUntil)) {
+            if (boundary == Long.MAX_VALUE) break
+            delay(boundary - System.currentTimeMillis())
+            value = System.currentTimeMillis()
+        }
+    }
+    if (now in limitUntil until priorityUntil) RuleWarning(PRIORITY_NEEDS_LIMIT)
 }
 
 @Composable
 internal fun RuleEditor(
     app: NetApplication, cfg: Doc, p: Doc, initial: Doc,
-    onSaved: ((String) -> Unit)? = null, source: HistoryEntry? = null, close: () -> Unit,
+    onSaved: ((String) -> Unit)? = null, sourceId: String? = null, close: () -> Unit,
 ) {
-    SheetWindow(close) { RuleEditorPage(app, cfg, p, initial, onSaved, source, close) }
+    SheetWindow(close) { RuleEditorPage(app, cfg, p, initial, onSaved, sourceId, close) }
 }
 
 @Composable
@@ -207,7 +86,7 @@ internal fun RulePage(title: String, close: () -> Unit, visit: SheetVisit? = nul
 @Composable
 internal fun RuleEditorPage(
     app: NetApplication, cfg: Doc, p: Doc, initial: Doc,
-    onSaved: ((String) -> Unit)? = null, source: HistoryEntry? = null, close: () -> Unit,
+    onSaved: ((String) -> Unit)? = null, sourceId: String? = null, close: () -> Unit,
 ) {
     val profileId = retain(initial) { p.id }
     if (profileId != p.id) {
@@ -221,141 +100,52 @@ internal fun RuleEditorPage(
         mutableStateOf(if (initial.optBoolean("generatedName")) initial.change("name" to "") else initial)
     }
     val existing = retain(initial) { p.rows("rules").any { it.id == initial.id } }
+    val duplicate = initial.optBoolean("duplicate")
     val task = initial.text("task")
     val shortcut = task == LOCAL_ANSWER
+    val bandwidthTask = task == "bandwidth"
     val local = draft.localAnswer
-    val appRequired = task in appTasks
-    val siteRequired = task == "site"
-    val catalogRule = task == "category"
-    val prominentScope = catalogRule || initial.hasDomainScope()
     val countryRule = task == "country"
-    val showAllTargets = task.isEmpty() || task == "targets"
-    val showApps = showAllTargets || appRequired || initial.packages().isNotEmpty() || initial.text("appGroup").isNotBlank()
-    val showSites = local || showAllTargets || siteRequired || initial.text("domains").isNotBlank()
-    val showIPs = if (local) draft.text("ips").isNotBlank()
-        else showAllTargets || task == "ip" || initial.text("ips").isNotBlank()
     val connectionRequired = task in connectionTasks
     val showActionFirst = local || connectionRequired || task.isEmpty()
-    val action = draft.text("route")
-    val dnsOnly = action.isEmpty() && !draft.needsAction()
+    val routes = rememberRuleRouteOptions(cfg, draft)
+    val pools = draft.rulePools(p, routes.deviceTarget)
+    val action = routes.action
+    val noRoute = action.isEmpty() && !draft.needsAction()
     val connectionOnly = draft.text("countries").isNotBlank() || countryRule || draft.hasOperatorScope()
-    val showDns = !connectionOnly || draft.text("dns").isNotBlank() || draft.text("resolver").isNotBlank()
-    val hasFailover = action !in listOf("block", "", "default")
-    val backup = draft.text("fallback")
-    val deviceRoutes = remember(cfg, draft) {
-        cfg.deviceTargets(draft).flatMap { it.devicePaths() }.map { it.text("route") }.toSet()
-    }
-    val backupChoices = remember(cfg, action, backup, deviceRoutes) {
-        cfg.ruleFailureChoices(action, backup).forDeviceRoutes(deviceRoutes, backup)
-    }
-    val tailBackup = cfg.tailBackupName(action, backup) != null
-    var allTraffic by retain(initial) { mutableStateOf(existing && !initial.hasRuleScope()) }
-    var chooseApp by retain { mutableStateOf(false) }
-    var remove by remember { mutableStateOf(false) }
-    var add by retain { mutableStateOf(emptyMap<String, Int>()) }
-    val targets = listOf(action, backup, draft.text("dns"))
-    val groupId = draft.text("destinationGroup")
-    val problem = draft.sharedReferenceProblem(p, cfg) ?: draft.stateConditionProblem() ?: draft.ruleProblem(allTraffic)
+    val hasDns = draft.text("dns").isNotBlank() || draft.text("resolver").isNotBlank()
+    val showDns = !connectionOnly || hasDns
+    val dnsOnly = noRoute && !bandwidthTask && !draft.hasBandwidth() && hasDns
+    val primaryDns = local || noRoute && showDns && !bandwidthTask && !initial.hasBandwidth()
+    var allTraffic by retain(initial) { mutableStateOf((existing || duplicate) && !initial.hasRuleScope()) }
+    val amount = retain(initial) { TrafficAmount(initial) }
+    val bandwidth = retain(initial) { BandwidthEditor(initial) }
+    var remove by remember(initial) { mutableStateOf(false) }
+    var add by retain(initial) { mutableStateOf(emptyMap<String, Int>()) }
+    val targets = listOf(action, routes.backup, draft.text("dns"))
+    val problem = bandwidth.problem ?: draft.sharedReferenceProblem(p, cfg) ?: draft.stateConditionProblem()
+        ?: draft.bandwidthRouteProblem(cfg) ?: draft.ruleProblem(allTraffic)
     val labels = draft.appLabels()
     val autoName = remember(cfg, p, draft, labels) { draft.ruleName(cfg, labels, p) }
     val keyCount = ruleConditionFields.count { draft.text(it).isNotBlank() }
     fun update(next: Doc) {
-        draft = next
-        if (draft.text("stop") == "miss" && ruleConditionFields.none { draft.text(it).isNotBlank() }) {
-            draft = draft.change("stop" to null)
-        }
-        if (draft.hasRuleScope()) allTraffic = false
+        val missingCondition = next.text("stop") == "miss" && ruleConditionFields.none { next.text(it).isNotBlank() }
+        draft = if (missingCondition) next.change("stop" to null) else next
+        if (next.hasRuleScope()) allTraffic = false
     }
     fun set(key: String, value: Any) = update(draft.change(key to value))
-    val apps: @Composable () -> Unit = {
-        RuleApps(app, p, draft, labels, appRequired, { chooseApp = true }, ::set)
-    }
-    val sites: @Composable () -> Unit = {
-        if (shortcut) {
-            Field("Hostnames", draft.text("domains"), lines = 2, placeholder = "e.g. jellyfin.home", trailingIcon = {
-                HelpButton("Local name formats") {
-                    Line("jellyfin.home", "Only this exact name. Separate multiple names with spaces or commas.")
-                    Line("*.home", "All names ending in .home, excluding home itself.")
-                    Line(".example.org", "The name example.org and its subdomains.")
-                }
-            }) { set("domains", it) }
-        } else RuleListField(RuleList.SITES, draft.text("domains")) { set("domains", it) }
-    }
-    val ips: @Composable () -> Unit = {
-        RuleListField(RuleList.IPS, draft.text("ips")) { set("ips", it) }
-        if (!local && !dnsOnly) {
-            val services = listOf("ips", "ports", "protocol", "serviceGroup").all { draft.text(it).isBlank() }
-            DevicePicker(cfg, if (services) "Add device or service" else "Add device", services) { device, service ->
-                update(draft.targetDevice(device, service))
-            }
-            val entries = ruleItems(draft.text("ips"))
-            for (device in cfg.rows("devices").filter { it.text("virtual") in entries }) {
-                val paths = device.devicePaths()
-                val info = joinFields(device.name, paths.joinToString(" → ") { cfg.deviceRouteLabel(it) })
-                if (action !in listOf("", "block", "default") && paths.none {
-                        it.text("route") == action || it.text("route") == "lan" && action == "direct"
-                    }) RuleWarning("$info · This route is unavailable for this device.")
-                else Caption(info)
-            }
-        }
-    }
-    val actionPanel: @Composable () -> Unit = {
-        val options = remember(cfg, connectionOnly, shortcut, deviceRoutes, action) {
-            when {
-                shortcut -> mapOf("" to "Keep existing routing rules") + (cfg.ruleChoices() - "" - "block")
-                connectionOnly -> cfg.ruleChoices() - ""
-                else -> cfg.ruleChoices()
-            }.forDeviceRoutes(deviceRoutes, action)
-        }
-        val label = when (task) {
-            LOCAL_ANSWER -> "Route for connections"
-            "route" -> "Connection for these apps"
-            else -> "What should happen?"
-        }
-        RoutePick(cfg, label, action, options,
-            placeholder = if (draft.needsAction()) "Choose a connection" else null,
-            defaultDetail = when {
-                deviceRoutes.isNotEmpty() -> "Try the device’s available paths in order."
-                p.awaitingMode() -> "Set in Network → Default connection"
-                else -> cfg.defaultDescription(p)
-            }) {
-            set("route", it)
-            if (it in listOf("block", "", "default", backup) || backup == TAIL_BACKUP && !it.directRoute)
-                set("fallback", "")
-            if (it == "") set("bypass", false)
-        }
-        if ((dnsOnly || local) && !shortcut) RuleDnsFields(app, cfg, p, draft, ::update)
-        if (local && dnsOnly && p.internet == "block" && !p.awaitingMode()) {
-            Caption("This profile blocks by default. Choose a route here or allow the lookup in a separate routing rule.")
-        }
-        if (action == "default" && deviceRoutes.isEmpty()) {
-            Caption(cfg.accessDescription(p))
-            if (p.optBoolean("tailRoutes")) Caption("Automatic Tailscale routing still applies to private devices and shared networks.")
-        }
-        if (draft.needsAction() && cfg.connections.isEmpty()) Caption("Add a VPN or Tailscale under Network.")
-        if (deviceRoutes.isEmpty() && (!tailBackup || p.optBoolean("noDirect"))) RouteAdvice(cfg, p, action)
-        if (deviceRoutes.isNotEmpty() && action.directRoute && p.optBoolean("noDirect"))
-            RuleWarning("This profile blocks the local path.")
-        if (hasFailover && (backupChoices.size > 1 || backup.isNotBlank())) {
-            RoutePick(cfg, "If that fails", backup, backupChoices) { set("fallback", it) }
-            when {
-                deviceRoutes.isNotEmpty() -> if (backup.isNotEmpty() && backup !in deviceRoutes && backup != TAIL_BACKUP)
-                    RuleWarning("This backup isn’t a saved path for the device.")
-                tailBackup -> if (!p.optBoolean("noDirect")) TailBackupAdvice(cfg, p, backup)
-                backup == "direct" && !p.optBoolean("noDirect") -> RuleWarning("These apps can go online without a VPN if this fails.")
-                else -> RouteAdvice(cfg, p, backup)
-            }
-        }
-    }
+    val actionPanel: @Composable () -> Unit = { routes.Fields(app, p, draft, primaryDns, ::update) }
     val title = when {
         existing -> "Edit rule"
+        duplicate -> "Duplicate rule"
         shortcut -> LOCAL_ANSWER_LABEL
+        bandwidthTask -> "New bandwidth rule"
         task == "app" && action == "block" -> "Block an app"
         task == "site" && action == "block" -> "Block a website"
-        catalogRule && action == "block" -> "Block a category or company"
+        task == "category" && action == "block" -> "Block a category or company"
         countryRule && action == "block" -> "Block by country"
         task == "ip" && action == "block" -> "Block IP addresses"
-        dnsOnly -> "DNS rule"
+        dnsOnly || noRoute && task.isEmpty() && initial.text("route").isEmpty() && !draft.hasBandwidth() -> "DNS rule"
         connectionRequired -> "Choose a connection"
         else -> "New rule"
     }
@@ -371,49 +161,11 @@ internal fun RuleEditorPage(
                     RuleGroupField(p, draft.ruleGroup) { draft = draft.withRuleGroup(it) }
                 }
             }
-            if (prominentScope) Panel { DomainScopeFields(draft, ::set) }
-            if (countryRule) RuleCountries(draft, ::set)
-            if (showApps) Panel { apps() }
-            if (showSites) sites()
-            if (shortcut) LocalAnswerFields(app, cfg, p, draft, ::update)
-            if (showIPs) ips()
-            val moreTargets = buildList {
-                if (!showApps) add(draft.appTargets(labels, p))
-                if (!showSites) add(RuleList.SITES.summary(draft.text("domains")))
-                if (!showIPs) add(RuleList.IPS.summary(draft.text("ips")))
-                p.sharedGroup(SharedGroup.DESTINATIONS, groupId)?.let { add(it.name) }
-                if (!countryRule) add(draft.countryScope())
-                if (!prominentScope) add(draft.domainScope())
-                add(draft.operatorScope())
-            }.filter(String::isNotBlank).joinToString(" · ")
-            val targetOptions = buildList {
-                if (!showApps) add("apps")
-                if (!showSites) add("websites")
-                if (!showIPs && !local) add("IP addresses")
-                if (!shortcut) add("destination groups")
-                if (!dnsOnly && !countryRule) add("countries")
-                if (!prominentScope) add("categories and companies")
-                if (!dnsOnly) add("operators")
-            }
-            Disclosure("More targets", moreTargets.ifEmpty { targetOptions.joinToString().replaceFirstChar(Char::uppercase) }) {
-                if (!showApps) apps()
-                if (!showSites) sites()
-                if (!showIPs && !local) ips()
-                if (!local) TailDestinationPicker(app, cfg, p) { network, addresses ->
-                    set("ips", addresses)
-                    if (action != "block" && action != "") {
-                        set("route", network)
-                        set("fallback", "")
-                    }
-                }
-                if (!shortcut) SharedGroupPicker(app, p, SharedGroup.DESTINATIONS, groupId) { set("destinationGroup", it) }
-                if (!countryRule && (!dnsOnly || draft.text("countries").isNotEmpty())) RuleCountries(draft, ::set)
-                if (!prominentScope) DomainScopePicker(draft, ::set)
-                if (!dnsOnly || draft.hasOperatorScope()) OperatorScopeFields(draft, ::update)
-            }
-            if (draft.targetCount() > 1) TargetMatch(draft) { set("matchAnyTarget", it) }
+            RuleTargets(app, cfg, p, initial, draft, labels, dnsOnly, ::set, ::update)
         }, second = {
             if (showActionFirst) Panel { actionPanel() }
+            if (pools.isNotEmpty() || draft.has("serverSelection") && draft.selectionTargets(routes.deviceTarget).isNotEmpty())
+                RuleSelectionField(cfg, p, draft, pools, ::update)
             val conditions = if (keyCount > 0) draft.ruleConditions(p, cfg).ifBlank { "$keyCount set" } else null
             val expires = draft.optLong("expires")
             val expiration = when {
@@ -422,15 +174,20 @@ internal fun RuleEditorPage(
                 else -> Instant.ofEpochMilli(expires).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm"))
             }
             DisclosureGroup {
-                Disclosure("Conditions", conditions ?: "Network, ports, app activity, time and device state") {
-                    RuleConditions(app, cfg, p, draft, ::set, ::update)
+                Disclosure("Conditions", conditions ?: "Network, ports, time, app traffic, budgets and device state") {
+                    RuleConditions(app, cfg, p, draft, amount, ::set, ::update)
                 }
-                key(dnsOnly) {
+                val controls = bandwidth.problem ?: draft.bandwidthSummary(cfg).ifBlank { "Speed limits and traffic priority" }
+                Disclosure("Bandwidth and priority", controls, initiallyOpen = bandwidthTask || initial.hasBandwidth()) {
+                    if (action == "block") Caption("Block stops transfers. Choose Keep existing routing rules to limit speed without changing the route.")
+                    bandwidth.Fields(cfg, draft, ::update)
+                }
+                key(noRoute && !bandwidthTask) {
                     val summary = if (!showActionFirst) "Action, later rules, time limit" else "Later rules, time limit"
-                    val extraDns = showDns && !dnsOnly && !local
+                    val extraDns = showDns && !primaryDns
                     Disclosure("More options", if (extraDns) "$summary, DNS" else summary,
-                        initiallyOpen = !showActionFirst && dnsOnly || existing && (draft.optBoolean("bypass") ||
-                            extraDns && draft.text("dns").isNotEmpty() || expires > 0)) {
+                        initiallyOpen = !showActionFirst && noRoute && !bandwidthTask || (existing || duplicate) && (draft.optBoolean("bypass") ||
+                            extraDns && hasDns || expires > 0)) {
                         if (!showActionFirst) actionPanel()
                         LaterRules(draft, keyCount > 0) { set("stop", it) }
                         Pick("Expires", "current", mapOf("current" to expiration, "0" to "Never", "15" to "In 15 minutes",
@@ -438,12 +195,12 @@ internal fun RuleEditorPage(
                             if (it != "current") set("expires", if (it == "0") 0L else System.currentTimeMillis() + it.toLong() * 60000)
                         }
                         if (extraDns) RuleDnsFields(app, cfg, p, draft, ::update)
-                        if (!dnsOnly) Toggle("Skip filter lists", "Block rules still apply.",
+                        if (!noRoute) Toggle("Skip filter lists", "Block rules still apply.",
                             draft.optBoolean("bypass")) { set("bypass", it) }
                     }
                 }
             }
-            if (task.isEmpty() && !draft.hasRuleScope() && !local) {
+            if ((task.isEmpty() || bandwidthTask) && !draft.hasRuleScope() && !local) {
                 Toggle("Apply to all traffic", "Every app and destination in ${p.name}",
                     allTraffic) { allTraffic = it }
             }
@@ -454,8 +211,11 @@ internal fun RuleEditorPage(
                 if (conditions != null) Caption("Conditions · $conditions")
                 draft.ruleStopSummary().takeIf(String::isNotBlank)?.let { Caption(it) }
                 draft.dnsSummary(cfg).takeIf(String::isNotBlank)?.let { Caption(it) }
-                if (hasFailover && (!tailBackup || deviceRoutes.isNotEmpty())) Caption("If unavailable · ${backupChoices[backup] ?: "Block"}")
-                if (draft.optBoolean("bypass") && !dnsOnly) RuleWarning("Filter lists won’t apply.")
+                draft.bandwidthSummary(cfg).takeIf(String::isNotBlank)?.let { Caption(it) }
+                if (pools.isNotEmpty()) draft.selectionOverride?.let { Caption("Server selection · ${it.summary}") }
+                if (noRoute && draft.hasBandwidth()) Caption("Your profile and other rules still decide which connections are allowed and where they go.")
+                routes.backupSummary?.let { Caption(it) }
+                if (draft.optBoolean("bypass") && !noRoute) RuleWarning("Filter lists won’t apply.")
                 if (action == "block" && p.internet == "block" && draft.hasRuleScope() && !p.awaitingMode() && !p.optBoolean("tailRoutes")) {
                     RuleWarning("This profile already blocks traffic by default.")
                 }
@@ -467,29 +227,37 @@ internal fun RuleEditorPage(
         val submitted = draft
         val activate = add
         val folder = submitted.ruleGroup
-        SavePolicy(app, p, { if (onSaved != null) onSaved(folder) else close() }, problem == null, "Save rule",
-            previewRulesIn = cfg, source = source) { cur ->
-            cur.checkPolicyEdit("rules", initial, existing)
-            cur.saveRule(submitted.preparedRule(autoName), first = true).connectChosen(activate, targets)
+        if (problem == null) PriorityWarning(p, submitted)
+        PolicySubmit(app, p, { if (onSaved != null) onSaved(folder) else close() }, problem == null, "Save rule",
+            previewRulesIn = cfg, sourceId = sourceId) { latest ->
+            submitted.bandwidthRouteProblem(latest)?.let { throw InvalidSettings(it) }
+            latest.updateProfile(p.id) { cur ->
+                cur.checkPolicyEdit("rules", initial, existing)
+                val rule = submitted.preparedRule(autoName, routes.deviceTarget)
+                val cleaned = if (rule.optJSONObject("serverSelection")?.has("weights") == true)
+                    rule.pruneRuleWeights(latest.connections.associateBy { it.id }) else rule
+                cur.saveRule(cleaned, first = true).connectChosen(activate, targets)
+            }
         }
         if (existing) TextButton(onClick = { remove = true }) { Text("Remove rule", color = MaterialTheme.colorScheme.error) }
     }
-    if (remove) {
-        val proposed: (Doc) -> Doc = { cfg ->
-            cfg.updateProfile(p.id) { cur ->
-                cur.checkPolicyEdit("rules", initial, existing)
-                cur.removeRule(initial.id)
-            }
-        }
-        HistoryConfirm("Remove ${initial.name}?", "Remove", { remove = false }, extra = {
-            RulePreviewButton(app, cfg, p, label = "Preview removal", proposed = proposed)
-        }) {
-            app.save(edit = proposed)
-            close()
+    if (remove) RemoveRuleDialog(app, cfg, p, initial, { remove = false }, close)
+}
+
+@Composable
+internal fun RemoveRuleDialog(
+    app: NetApplication, cfg: Doc, p: Doc, rule: Doc, dismiss: () -> Unit, removed: () -> Unit = dismiss,
+) {
+    val proposed: (Doc) -> Doc = { latest ->
+        latest.updateProfile(p.id) { cur ->
+            cur.checkPolicyEdit("rules", rule, existing = true)
+            cur.removeRule(rule.id)
         }
     }
-    if (chooseApp) RuleAppPicker(app, draft.packages(), { chooseApp = false }) { selected ->
-        set("apps", selected.joinToString())
-        chooseApp = false
+    HistoryConfirm("Remove ${rule.name}?", "Remove", dismiss, extra = {
+        RulePreviewButton(app, cfg, p, label = "Preview removal", proposed = proposed)
+    }) {
+        app.save(edit = proposed)
+        removed()
     }
 }

@@ -14,6 +14,79 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+func TestRuleBackupFollowsCurrentDefaultOnce(t *testing.T) {
+	r := selectionRouter(t, "app")
+	pr := &r.conf.Profile
+	pr.Rules = []rule{{Name: "Reader", Enabled: true, Apps: "example.reader", Route: guardOne, Fallback: "default"}}
+	pr.Fallback = "direct"
+	if err := pr.compile(); err != nil {
+		t.Fatal(err)
+	}
+	addTestLink(r, connection{ID: "direct"}, &testPath{})
+	var tried []string
+	for id, l := range r.links {
+		l.wire.(*testPath).dial = func(context.Context) (net.Conn, error) {
+			tried = append(tried, id)
+			if id == guardOne {
+				return nil, errOffline
+			}
+			return new(previewWire), nil
+		}
+	}
+	for _, route := range []string{guardTwo, travelPool, "provider:Example", guardOne, "block"} {
+		pr.Route, tried = route, nil
+		c, err := r.dial(t.Context(), "tcp", source, target)
+		if c != nil {
+			c.Close()
+		}
+		row := r.stats.poll()[0]
+		info := row["details"].(map[string]any)
+		if route == guardOne || route == "block" {
+			if err == nil || !slices.Equal(tried, []string{guardOne}) || info["fallbackRoute"] != nil {
+				t.Fatal("repeated the primary or inherited an extra backup", route, tried, row)
+			}
+		} else if err != nil || !slices.Equal(tried, []string{guardOne, guardTwo}) || row["route"] != guardTwo ||
+			info["backupUsed"] != true || info["fallbackRoute"] != route || info["defaultBackup"] != true {
+			t.Fatal("did not retry through the current default", route, tried, row, err)
+		}
+	}
+}
+
+func TestRuleDefaultBackupChecksPrivateRoutesAgainBeforeRetry(t *testing.T) {
+	r, path := directFirstRouter(t)
+	r.conf.Profile.Rules = []rule{{Name: "First VPN", Enabled: true, Route: "vpn", Fallback: "default"}}
+	r.conf.Profile.Route = "direct"
+	if err := r.conf.Profile.compile(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet{IP: netip.MustParseAddr("192.168.42.5"), Protocol: "tcp", Port: 443}
+	d := r.choose(p)
+	if d.Route != "vpn" || d.Fallback != "home" {
+		t.Fatal("ignored private destination", d)
+	}
+	addTestLink(r, connection{ID: "work", Kind: "tail"}, &testPath{status: path.status})
+	if r.routeChange(p, d, attempt{id: "home", alternate: true}) == "" || r.choose(p).Fallback != "" {
+		t.Fatal("overlapping private routes must cancel the retry")
+	}
+}
+
+func TestRuleDefaultBackupDoesNotRepeatLocalSocket(t *testing.T) {
+	r, _ := directFirstRouter(t)
+	r.conf.Profile.Route = "direct"
+	r.conf.Profile.Rules[0].Route, r.conf.Profile.Rules[0].Fallback = "lan", "default"
+	if err := r.conf.Profile.compile(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet{IP: netip.MustParseAddr("192.168.99.5"), Protocol: "tcp", Port: 445}
+	if got := r.attempts(p, r.choose(p)); !slices.Equal(got, []attempt{{id: "lan"}}) {
+		t.Fatal("repeated the same LAN path", got)
+	}
+	p.IP = netip.MustParseAddr("192.168.42.5")
+	if got := r.attempts(p, r.choose(p)); !slices.Equal(got, []attempt{{id: "lan"}, {id: "home", alternate: true}}) {
+		t.Fatal("lost automatic Tailscale backup", got)
+	}
+}
+
 func TestSplitTunnelLaterBlockPreventsDial(t *testing.T) {
 	r := testRouter(t, profile{Route: "vpn", DNS: "vpn", Rules: []rule{
 		{Name: "Split", Enabled: true, Apps: "music, browser", Route: "direct", Fallback: "vpn", DNS: "direct"},

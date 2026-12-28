@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"maps"
+	"regexp"
 	"strconv"
 	"time"
 )
@@ -17,6 +18,8 @@ type stateCondition struct {
 	BatteryMax       string `json:"batteryMax,omitempty"`
 	TunnelID         string `json:"tunnelId,omitempty"`
 	TunnelState      string `json:"tunnelState,omitempty"`
+	ObservedApp      string `json:"observedApp,omitempty"`
+	ObservedPhase    string `json:"observedPhase,omitempty"`
 	minimum, maximum int
 	active           bool
 }
@@ -26,13 +29,17 @@ type stateCondition struct {
 type deviceState struct {
 	ScreenOn, Locked, Charging *bool
 	Battery                    *int
+	AppForeground              map[string]bool
 }
 
 func (s *stateCondition) needsDevice() bool {
-	return s.ScreenOn != "" || s.Locked != "" || s.Charging != "" || s.BatteryMin != "" || s.BatteryMax != ""
+	return s.ScreenOn != "" || s.Locked != "" || s.Charging != "" || s.BatteryMin != "" || s.BatteryMax != "" ||
+		s.ObservedApp != "" || s.ObservedPhase != ""
 }
 
 func (s *stateCondition) hasState() bool { return s.active }
+
+var observedPackage = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)*$`)
 
 func (s *stateCondition) compileState() error {
 	s.active = s.needsDevice() || s.Metered != "" || s.Roaming != "" || s.TunnelState != "" || s.TunnelID != ""
@@ -47,6 +54,11 @@ func (s *stateCondition) compileState() error {
 	if s.TunnelID != "" || s.TunnelState != "" {
 		if !validID.MatchString(s.TunnelID) || s.TunnelState != "up" && s.TunnelState != "down" {
 			return errors.New("Choose a VPN and its status")
+		}
+	}
+	if s.ObservedApp != "" || s.ObservedPhase != "" {
+		if !observedPackage.MatchString(s.ObservedApp) || s.ObservedPhase != "foreground" && s.ObservedPhase != "background" {
+			return errors.New("Choose an app to check and its activity")
 		}
 	}
 	level := func(text string, fallback int) int {
@@ -78,6 +90,11 @@ func (s *stateCondition) stateMatches(p *packet) bool {
 	if b := p.Battery; b != nil && *b >= 0 && *b <= 100 && (*b < s.minimum || *b > s.maximum) {
 		return false
 	}
+	if s.ObservedApp != "" {
+		if foreground, known := p.AppForeground[s.ObservedApp]; known && foreground != (s.ObservedPhase == "foreground") {
+			return false
+		}
+	}
 	if s.TunnelID != "" {
 		up, known := p.TunnelStates[s.TunnelID]
 		return !known || up == (s.TunnelState == "up")
@@ -89,6 +106,9 @@ func (s *stateCondition) stateMatches(p *packet) bool {
 // target matched. A missing reading must not fire either type of stop.
 func (r *rule) unknownCondition(p *packet) string {
 	if issue := r.unknownWiFi(p); issue != "" {
+		return issue
+	}
+	if issue := r.missingTraffic(p); issue != "" {
 		return issue
 	}
 	if !r.hasState() {
@@ -107,7 +127,13 @@ func (r *rule) unknownCondition(p *packet) string {
 		return "Charging status unavailable"
 	case (r.BatteryMin != "" || r.BatteryMax != "") && (p.Battery == nil || *p.Battery < 0 || *p.Battery > 100):
 		return "Battery level unavailable"
-	case r.TunnelID != "":
+	}
+	if r.ObservedApp != "" {
+		if _, ok := p.AppForeground[r.ObservedApp]; !ok {
+			return "App activity unavailable"
+		}
+	}
+	if r.TunnelID != "" {
 		if _, ok := p.TunnelStates[r.TunnelID]; !ok {
 			return "VPN status unavailable"
 		}
@@ -141,7 +167,7 @@ func (r *router) publishTunnels() {
 		if !needed[c.ID] {
 			continue
 		}
-		l := r.links[c.ID]
+		l := r.monitoredLink(c.ID)
 		out.states[c.ID] = r.conf.Env.Network != "offline" && l != nil && l.confirmed.Load()
 		out.names[c.ID] = eventLabel(c.Name)
 	}
@@ -161,7 +187,8 @@ func sameReading[T comparable](a, b *T) bool {
 
 func (s deviceState) same(other deviceState) bool {
 	return sameReading(s.ScreenOn, other.ScreenOn) && sameReading(s.Locked, other.Locked) &&
-		sameReading(s.Charging, other.Charging) && sameReading(s.Battery, other.Battery)
+		sameReading(s.Charging, other.Charging) && sameReading(s.Battery, other.Battery) &&
+		maps.Equal(s.AppForeground, other.AppForeground)
 }
 
 // An upstream dial or resolver handshake can cross a schedule boundary.
@@ -199,5 +226,8 @@ func (p *packet) noteState(details map[string]any) {
 	}
 	if len(p.TunnelStates) != 0 {
 		details["tunnelStates"] = p.TunnelStates
+	}
+	if len(p.AppForeground) != 0 {
+		details["appForeground"] = p.AppForeground
 	}
 }

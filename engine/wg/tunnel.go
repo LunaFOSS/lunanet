@@ -29,6 +29,7 @@ type Tunnel struct {
 	ip        *stack.Stack
 	allowed   []route
 	endpoints []string
+	mtu       int
 	v4, v6    bool
 	ctx       context.Context
 	stop      context.CancelFunc
@@ -42,15 +43,23 @@ type route struct {
 }
 
 func New(ctx context.Context, c Config) (*Tunnel, error) {
+	return newTunnel(ctx, c, nil, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	})
+}
+
+type endpointLookup func(context.Context, string) ([]netip.Addr, error)
+
+func newTunnel(ctx context.Context, c Config, parent *Tunnel, lookup endpointLookup) (*Tunnel, error) {
 	if len(c.Addresses) == 0 || len(c.Peers) == 0 || c.private == [32]byte{} || c.MTU < 576 || c.MTU > 9000 {
 		return nil, errors.New("invalid WireGuard configuration")
 	}
-	t := new(Tunnel)
+	t := &Tunnel{mtu: c.MTU}
 	var setup bytes.Buffer
 	defer func() { clear(setup.Bytes()) }()
 	fmt.Fprintf(&setup, "private_key=%x\nlisten_port=%d\n", c.private, c.port)
 	for _, peer := range c.Peers {
-		endpoint, err := resolveEndpoint(ctx, peer.Endpoint)
+		endpoint, err := resolveEndpoint(ctx, peer.Endpoint, parent, lookup)
 		if err != nil {
 			return nil, err
 		}
@@ -73,8 +82,16 @@ func New(ctx context.Context, c Config) (*Tunnel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	link := newLink(c.MTU)
-	t.ctx, t.stop = context.WithCancel(context.Background())
+	var bind conn.Bind
+	if parent == nil {
+		bind = conn.NewDefaultBind()
+		t.ctx, t.stop = context.WithCancel(context.Background())
+	} else {
+		bind = &tunnelBind{parent: parent}
+		t.mtu = nestedMTU(parent, c)
+		t.ctx, t.stop = context.WithCancel(parent.ctx)
+	}
+	link := newLink(t.mtu)
 	t.ip = stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -83,7 +100,7 @@ func New(ctx context.Context, c Config) (*Tunnel, error) {
 		t.Close()
 		return nil, err
 	}
-	t.device = device.NewDevice(link, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	t.device = device.NewDevice(link, bind, device.NewLogger(device.LogLevelSilent, ""))
 	if t.device.IpcSetOperation(bytes.NewReader(setup.Bytes())) != nil || t.device.Up() != nil {
 		t.Close()
 		return nil, errors.New("WireGuard device setup failed")
@@ -107,18 +124,30 @@ func (t *Tunnel) Endpoints() []string {
 	return t.endpoints
 }
 
-func resolveEndpoint(ctx context.Context, endpoint string) (netip.AddrPort, error) {
+func resolveEndpoint(ctx context.Context, endpoint string, parent *Tunnel, lookup endpointLookup) (netip.AddrPort, error) {
+	if err := ctx.Err(); err != nil {
+		return netip.AddrPort{}, err
+	}
 	host, port, ok := splitEndpoint(endpoint)
 	if !ok {
 		return netip.AddrPort{}, errors.New("invalid WireGuard endpoint")
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
+		if parent != nil && !parent.Allows(ip) {
+			return netip.AddrPort{}, errHopRoute
+		}
 		return netip.AddrPortFrom(ip, port), nil
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if lookup == nil {
+		return netip.AddrPort{}, errors.New("missing WireGuard endpoint resolver")
+	}
+	addrs, err := lookup(ctx, host)
+	if ctx.Err() != nil {
+		return netip.AddrPort{}, ctx.Err()
+	}
 	if err == nil {
 		for _, ip := range addrs {
-			if ip = ip.Unmap(); usable(ip) {
+			if ip = ip.Unmap(); usable(ip) && (parent == nil || parent.Allows(ip)) {
 				return netip.AddrPortFrom(ip, port), nil
 			}
 		}
@@ -226,10 +255,11 @@ func (t *Tunnel) Close() {
 	})
 }
 
-// Read only timestamps from UAPI. The other fields include secret key material.
+// Read only timestamps and the selected peer endpoint from UAPI. The other fields include secret key material.
 type handshake struct {
-	key    string
-	latest time.Time
+	key      string
+	endpoint netip.Addr
+	latest   time.Time
 }
 
 func (h *handshake) Write(b []byte) (int, error) {
@@ -244,6 +274,11 @@ func (h *handshake) Write(b []byte) (int, error) {
 		case "public_key":
 			match = h.key == "" || string(value) == h.key
 			sec = 0
+		case "endpoint":
+			if match && h.key != "" {
+				endpoint, _ := netip.ParseAddrPort(string(value))
+				h.endpoint = endpoint.Addr().Unmap()
+			}
 		case "last_handshake_time_sec":
 			sec, _ = strconv.ParseInt(string(value), 10, 64)
 		case "last_handshake_time_nsec":
@@ -256,13 +291,14 @@ func (h *handshake) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (t *Tunnel) HasRecentHandshake(addr netip.Addr) bool {
+// PeerHandshake follows AllowedIPs and reports the peer's current endpoint,
+// which can change after roaming. It is the destination on the outer hop.
+func (t *Tunnel) PeerHandshake(addr netip.Addr) (time.Time, netip.Addr) {
 	h := handshake{key: t.peerFor(addr)}
 	if h.key == "" || t.ctx.Err() != nil || t.device.IpcGetOperation(&h) != nil {
-		return false
+		return time.Time{}, netip.Addr{}
 	}
-	age := time.Since(h.latest)
-	return age >= 0 && age < 3*time.Minute
+	return h.latest, h.endpoint
 }
 
 func (t *Tunnel) LastHandshake() time.Time {

@@ -238,7 +238,7 @@ internal class SystemRuleScreenTest {
             "IPs" to JSONArray(listOf("100.64.0.12")))
         val tail = doc("State" to "Running", "Peers" to JSONArray(listOf(router, server)))
         app.settings.value = cfg
-        app.appliedProfile.value = cfg.profiles.single()
+        app.applyTestProfile(cfg.profiles.single())
         app.links.value = listOf(doc("ID" to tailId, "State" to "Running", "Tail" to tail))
         app.phase.value = Phase.ON
         ui.onNodeWithText("Rules").performClick()
@@ -260,7 +260,7 @@ internal class SystemRuleScreenTest {
             "Routes" to JSONArray(listOf(subnet)))
         val tail = doc("State" to "Running", "Suffix" to "home.ts.net", "Peers" to JSONArray(listOf(nas)))
         app.settings.value = cfg
-        app.appliedProfile.value = p
+        app.applyTestProfile(p)
         app.environment.value = doc("network" to "wifi")
         app.links.value = listOf(doc("ID" to "vpn", "State" to "Handshake"),
             doc("ID" to tailId, "State" to "Running", "Tail" to tail))

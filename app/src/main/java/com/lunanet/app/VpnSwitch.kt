@@ -82,7 +82,7 @@ internal fun VpnSwitchPicker(
     }
     val keepChoice: @Composable () -> Unit = {
         if (required) PreviousNeeded(profile, previous)
-        else KeepPreviousChoice(profile, previous, running, keep) { keep = it }
+        else KeepPreviousChoice(cfg, profile, previous, running, keep) { keep = it }
     }
     val filterChoice: @Composable () -> Unit = {
         if (options.size > 6 && filters.size > 1) VpnFilterBar(filter, filters) { filter = it }
@@ -91,7 +91,8 @@ internal fun VpnSwitchPicker(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = canSplitPage(maxWidth)
             val short = maxHeight < 380.dp * LocalDensity.current.fontScale
-            val current = if (running) "Current default · ${previous.displayServer()}" else "Default on start · ${previous.displayServer()}"
+            val label = if (running) "Current default" else "Default on start"
+            val current = "$label · ${cfg.wireServerLabel(previous)}"
             val scroll = key(query, filter) { rememberLazyListState() }
             Row {
                 if (wide) Box(Modifier.weight(1f)) {
@@ -131,7 +132,7 @@ private fun LazyListScope.switchOptions(cfg: Doc, profile: Doc, matches: List<Do
     items(matches, key = { it.id }) { c ->
         val review = remember(cfg, c, profile) { cfg.needsSwitchReview(profile, c) }
         val detail = if (review) joinFields(c.infoLine(), "Review settings") else c.infoLine()
-        Line(c.name, detail, if (c.optBoolean("favorite")) Icons.Outlined.Star else Icons.Outlined.VpnKey,
+        Line(c.name, joinFields(detail, cfg.wirePathLabel(c.id)), if (c.optBoolean("favorite")) Icons.Outlined.Star else Icons.Outlined.VpnKey,
             onClick = { choose(c) }) {
             Icon(if (review) Icons.Outlined.Tune else Icons.Outlined.SwapHoriz, null)
         }
@@ -143,8 +144,13 @@ internal data class ServerChoice(val server: Doc, val connect: Boolean, val keep
 
 @Composable
 internal fun KeepPrevious(cfg: Doc, previous: Doc, next: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
-    if (!cfg.canRelease(next, previous)) PreviousNeeded(next, previous)
-    else KeepPreviousChoice(next, previous, running, keep, set)
+    val conflict = previous.conflictsWithWireRoute(cfg.connection(next.internet))
+    when {
+        conflict && !cfg.canRelease(next, previous) -> RuleWarning("${previous.name} can’t run alongside this VPN. Change the settings that still need it or turn it off in Network before switching.")
+        conflict -> Caption("Switching turns off ${previous.name}. These routes use the same WireGuard server through different paths.")
+        !cfg.canRelease(next, previous) -> PreviousNeeded(next, previous)
+        else -> KeepPreviousChoice(cfg, next, previous, running, keep, set)
+    }
 }
 
 @Composable
@@ -154,8 +160,9 @@ private fun PreviousNeeded(profile: Doc, previous: Doc) {
 }
 
 @Composable
-private fun KeepPreviousChoice(profile: Doc, previous: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
+private fun KeepPreviousChoice(cfg: Doc, profile: Doc, previous: Doc, running: Boolean, keep: Boolean, set: (Boolean) -> Unit) {
     Toggle("Keep ${previous.name} on", when {
+        !keep && cfg.isWireHop(previous.id) -> "Chains can still use this VPN when needed."
         !keep && running -> "${previous.name} will disconnect."
         !keep -> "${previous.name} won’t connect on start."
         profile.savedIdleMinutes(previous.id) > 0 -> "Connect on demand"
@@ -168,7 +175,7 @@ private fun KeepPreviousChoice(profile: Doc, previous: Doc, running: Boolean, ke
 internal fun SwitchServer(cfg: Doc, p: Doc, running: Boolean, choice: ServerChoice, close: () -> Unit, confirm: (Boolean) -> Unit) {
     val dest = choice.server
     val previous = cfg.connection(p.internet)?.takeIf { it.id != dest.id && it.id in p.activeIds }
-    var keep by remember { mutableStateOf(choice.keepPrevious) }
+    var keep by remember { mutableStateOf(choice.keepPrevious && !dest.conflictsWithWireRoute(previous)) }
     val next = cfg.chooseServer(p.id, dest.id, keep).profiles.first { it.id == p.id }
     val warning = cfg.planWarning(next)
     Sheet("Use ${dest.name} as default?", close) {

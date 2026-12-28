@@ -64,7 +64,7 @@ internal class LocalNetworkPermissionTest {
         ui.onNodeWithText("Starting…").assertExists()
         assertNull(shadowOf(ui.activity).lastRequestedPermission)
         ui.runOnIdle {
-            app.appliedProfile.value = firewall.profiles.single()
+            app.applyTestProfile(firewall.profiles.single())
             app.phase.value = Phase.ON
         }
         ui.onNodeWithText("Firewall is on").assertIsDisplayed()
@@ -116,7 +116,7 @@ internal class LocalNetworkPermissionTest {
         val usingVpn = config.commitMode(config.profiles.single(), ModeChoice(NetMode.VPN, vpn.id))
         ui.runOnIdle {
             app.settings.value = usingVpn
-            app.appliedProfile.value = usingVpn.profiles.single()
+            app.applyTestProfile(usingVpn.profiles.single())
             app.phase.value = Phase.ON
         }
         ui.onNodeWithContentDescription("Choose mode").performClick()
@@ -126,7 +126,7 @@ internal class LocalNetworkPermissionTest {
         val direct = usingVpn.commitMode(usingVpn.profiles.single(), ModeChoice(NetMode.FIREWALL))
         ui.runOnIdle {
             app.settings.value = direct
-            app.appliedProfile.value = direct.profiles.single()
+            app.applyTestProfile(direct.profiles.single())
             app.environment.value = app.network()
         }
         ui.onNodeWithText("Firewall is on").assertExists()

@@ -1,27 +1,42 @@
 package main
 
 import (
-	"container/list"
 	"errors"
+	"maps"
 	"net/netip"
-	"slices"
 	"sort"
-	"strings"
-	"sync"
 	"time"
 )
 
 type selectionPreferences struct {
-	Strategy string `json:"strategy,omitempty"`
-	Stick    string `json:"stick,omitempty"`
-	Minutes  int    `json:"minutes,omitempty"`
+	Rotation       string         `json:"rotation,omitempty"`
+	Weights        map[string]int `json:"weights,omitempty"`
+	IncludeWaiting bool           `json:"includeWaiting,omitempty"`
+	Strategy       string         `json:"strategy,omitempty"`
+	Stick          string         `json:"stick,omitempty"`
+	Minutes        int            `json:"minutes,omitempty"`
 }
 
 func (s selectionPreferences) validate() error {
 	switch s.Strategy {
 	case "", "balanced", "latency", "speed", "reliability":
+		if s.IncludeWaiting {
+			return errors.New("invalid server selection mode")
+		}
+	case "roundRobin", "weighted", "leastBusy", "lowestTraffic", "random":
 	default:
 		return errors.New("invalid server selection strategy")
+	}
+	if s.Rotation != "" && (s.Stick != "app" || s.Rotation != "interval" && s.Rotation != "session") {
+		return errors.New("invalid VPN rotation")
+	}
+	if s.Strategy != "weighted" && s.Weights != nil {
+		return errors.New("unexpected VPN weights")
+	}
+	for id, weight := range s.Weights {
+		if !validID.MatchString(id) || weight < 1 || weight > 100 {
+			return errors.New("invalid VPN weight")
+		}
 	}
 	switch s.Stick {
 	case "", "app", "destination", "appDestination":
@@ -32,6 +47,19 @@ func (s selectionPreferences) validate() error {
 		return errors.New("invalid server assignment duration")
 	}
 	return nil
+}
+
+func (s selectionPreferences) stateful() bool {
+	return s.Stick != "" || s.usesTurns()
+}
+
+func (s selectionPreferences) usesTurns() bool {
+	return s.Strategy == "roundRobin" || s.Strategy == "weighted" || s.Strategy == "leastBusy" || s.Strategy == "lowestTraffic"
+}
+
+func (s selectionPreferences) equal(t selectionPreferences) bool {
+	return s.Strategy == t.Strategy && s.Stick == t.Stick && s.Minutes == t.Minutes && s.Rotation == t.Rotation &&
+		s.IncludeWaiting == t.IncludeWaiting && maps.Equal(s.Weights, t.Weights)
 }
 
 func (s selectionPreferences) defaults() selectionPreferences {
@@ -48,11 +76,21 @@ func (s selectionPreferences) defaults() selectionPreferences {
 // nor its per-app and destination keys leave the live router.
 type serverChoice struct {
 	selectionPreferences
-	Pool       string         `json:"pool"`
-	Reason     string         `json:"reason"`
-	Quality    *tunnelQuality `json:"quality,omitempty"`
-	UnknownApp bool           `json:"unknownApp,omitempty"`
-	previous   uint64
+	Pool          string         `json:"pool"`
+	Reason        string         `json:"reason"`
+	Quality       *tunnelQuality `json:"quality,omitempty"`
+	UnknownApp    bool           `json:"unknownApp,omitempty"`
+	Override      bool           `json:"override,omitempty"`
+	RuleOverride  bool           `json:"ruleOverride,omitempty"`
+	Weight        int            `json:"weight,omitempty"`
+	TotalWeight   int            `json:"totalWeight,omitempty"`
+	Candidates    int            `json:"candidates,omitempty"`
+	Load          int64          `json:"load,omitempty"`
+	previous      uint64
+	id            string
+	ruleID        string
+	first, usable bool
+	tier          int
 }
 
 func (e *event) noteServerChoice(choice *serverChoice) {
@@ -63,7 +101,15 @@ func (e *event) noteServerChoice(choice *serverChoice) {
 	}
 }
 
-type assignmentKey struct{ pool, app, destination string }
+type assignmentKey struct{ pool, app, destination, rule string }
+
+func (c *serverChoice) assignmentKey(p packet) assignmentKey {
+	key := p.assignmentKey(c.Pool, c.Stick)
+	if key.pool != "" {
+		key.rule = c.ruleID
+	}
+	return key
+}
 
 func (p packet) attributedApp() string {
 	if p.Query && (p.App == "android" || p.App == "com.android.resolv") {
@@ -95,193 +141,117 @@ func (p packet) assignmentKey(pool, stick string) assignmentKey {
 	return key
 }
 
-type assignment struct {
-	key        assignmentKey
-	server     string
-	until      time.Time
-	generation uint64
-}
-
-const assignmentLimit = 4096
-
-// All entries in this router have the same lifetime. Keep them in insertion
-// order so neither expiry nor limiting memory requires a map scan per flow.
-type serverAssignments struct {
-	mu         sync.Mutex
-	index      map[assignmentKey]*list.Element
-	queue      list.List
-	generation uint64
-}
-
-func (a *serverAssignments) remove(e *list.Element) {
-	delete(a.index, a.queue.Remove(e).(assignment).key)
-}
-
-func (a *serverAssignments) expire(now time.Time) {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for e := a.queue.Front(); e != nil && !now.Before(e.Value.(assignment).until); e = a.queue.Front() {
-		a.remove(e)
-	}
-}
-
-func (a *serverAssignments) lookup(key assignmentKey, now time.Time) assignment {
-	if a == nil || key.pool == "" {
-		return assignment{}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if e := a.index[key]; e != nil && now.Before(e.Value.(assignment).until) {
-		return e.Value.(assignment)
-	}
-	return assignment{}
-}
-
-// Commit after the final policy check. A slower concurrent attempt must
-// never displace a newer choice, and reuse must not extend its lifetime.
-func (a *serverAssignments) record(p packet, id string, choice *serverChoice, now time.Time) {
-	if a == nil || choice == nil || choice.Stick == "" || choice.UnknownApp {
-		return
-	}
-	key := p.assignmentKey(choice.Pool, choice.Stick)
-	if key.pool == "" {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if e := a.index[key]; e != nil {
-		old := e.Value.(assignment)
-		if now.Before(old.until) && (old.server == id || old.generation != choice.previous) {
-			return
-		}
-		a.remove(e)
-	}
-	if a.index == nil {
-		a.index = make(map[assignmentKey]*list.Element)
-	}
-	if len(a.index) >= assignmentLimit {
-		a.remove(a.queue.Front())
-	}
-	a.generation++
-	a.index[key] = a.queue.PushBack(assignment{key, id, now.Add(time.Duration(choice.Minutes) * time.Minute), a.generation})
-}
-
 func (s settings) sameSelection(other settings) bool {
-	return s.Profile.ID == other.Profile.ID && s.Profile.ServerSelection == other.Profile.ServerSelection &&
+	return s.Profile.wirePaths.equal(other.Profile.wirePaths) && s.Profile.ID == other.Profile.ID && s.Profile.ServerSelection.equal(other.Profile.ServerSelection) &&
+		maps.EqualFunc(s.Profile.PoolSelections, other.Profile.PoolSelections, selectionPreferences.equal) &&
+		maps.EqualFunc(s.Profile.ruleSelections, other.Profile.ruleSelections, selectionPreferences.equal) &&
 		s.Env.Handle == other.Env.Handle && s.Env.Network == other.Env.Network && s.Env.SSID == other.Env.SSID
 }
 
+// Compare availability first, then failures, running state and handshakes.
+// A lower tier has fewer reasons to defer a server.
+const (
+	unconfirmedPeer = 1 << iota
+	waitingServer
+	repeatedFailures
+	unavailablePeer
+)
+
 type poolMember struct {
-	id                               string
-	ready, running, stable, onDemand bool
-	cost                             int64
-	choice                           *serverChoice
-	resolvers                        []resolver
+	id                       string
+	ready, running, onDemand bool
+	cost                     int64
+	choice                   *serverChoice
+	resolvers                []resolver
 }
 
 func (r *router) member(id string, ip netip.Addr, checkHandshake bool) (poolMember, bool) {
 	l := r.links[id]
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	m := poolMember{id: id, running: l.wire != nil, onDemand: l.onDemand()}
+	m := poolMember{id: id, running: l.wire != nil, onDemand: l.onDemand() && !time.Now().Before(l.life.retryAt)}
 	if !m.running && !l.covers(ip) {
 		return m, false
 	}
 	if m.running {
-		if ip.IsValid() {
-			if !wireAllows(l.wire, ip) {
-				return m, false
-			}
-			m.ready = checkHandshake && l.wire.HasRecentHandshake(ip)
-		} else if checkHandshake {
-			age := time.Since(l.wire.LastHandshake())
-			m.ready = age >= 0 && age < 3*time.Minute
+		if ip.IsValid() && !l.wire.Allows(ip) {
+			return m, false
 		}
+		m.ready = checkHandshake && l.wireReady(l.wire, ip)
 	}
 	return m, true
 }
 
-// Never add candidates here. Policy, the selected pool, AllowedIPs and
-// resolver restrictions decide eligibility before preferences are applied.
-func (r *router) rankPool(pool string, p packet, members []poolMember, now time.Time) {
-	if len(members) == 0 {
-		return
+func (pr *profile) selectionFor(pool, ruleID string) (selectionPreferences, bool) {
+	if prefs, ok := pr.ruleSelections[ruleID]; ok {
+		return prefs.defaults(), false
 	}
-	prefs := r.conf.Profile.ServerSelection.defaults()
-	var previous assignment
-	unknown := false
-	if prefs.Stick != "" {
-		key := p.assignmentKey(pool, prefs.Stick)
-		unknown = prefs.Stick != "destination" && p.attributedApp() == ""
-		previous = r.assignments.lookup(key, now)
+	prefs, override := pr.PoolSelections[pool]
+	if !override {
+		prefs = pr.ServerSelection
 	}
-	// A one-off address or resolver restriction shouldn't displace a
-	// healthy assignment for the app's other connections.
-	replace := previous.generation
-	if previous.server != "" && !slices.ContainsFunc(members, func(m poolMember) bool { return m.id == previous.server }) &&
-		r.links[previous.server] != nil && r.metadata(previous.server).inPool(pool) {
-		replace = 0
-	}
-	// A sleeping server remains eligible for its assignment. On demand UDP
-	// waits for the peer during the attempt, before releasing the datagram.
+	return prefs.defaults(), override
+}
+
+// Policy, AllowedIPs and resolver restrictions have already narrowed this pool.
+// Give retries a health-aware order, then let the scheduler choose within a
+// tier only when a request actually reaches it (including a backup).
+func (r *router) rankPool(pool, ruleID string, p packet, members []poolMember, now time.Time) {
+	prefs, override := r.conf.Profile.selectionFor(pool, ruleID)
+	weights := prefs.Weights
+	prefs.Weights = nil // Don't retain the server list in each Activity record.
 	udp := p.Protocol == "udp" && !p.Query
 	for i := range members {
 		m := &members[i]
-		q := r.links[m.id].quality.snapshot(now)
-		m.choice = &serverChoice{selectionPreferences: prefs, Pool: pool, Quality: q, UnknownApp: unknown, previous: replace}
-		m.stable = previous.server == m.id && !q.degraded() && (m.onDemand || m.running && (!udp || m.ready))
-		m.cost = qualityCost(q, prefs.Strategy)
+		l := r.links[m.id]
+		q := l.quality.snapshot(now)
+		c := &serverChoice{selectionPreferences: prefs, Pool: pool, Quality: q, Override: override,
+			ruleID: ruleID, RuleOverride: ruleID != "",
+			id: m.id, Reason: "retry", UnknownApp: prefs.Stick != "" && prefs.Stick != "destination" && p.attributedApp() == ""}
+		m.choice = c
+		c.usable = (m.running || m.onDemand) && (!udp || m.ready || m.onDemand)
+		if !c.usable {
+			c.tier |= unavailablePeer
+		}
+		if q.degraded() {
+			c.tier |= repeatedFailures
+		}
+		if !m.running && !prefs.IncludeWaiting {
+			c.tier |= waitingServer
+		}
+		if !m.ready && !(prefs.IncludeWaiting && m.onDemand) {
+			c.tier |= unconfirmedPeer
+		}
+		switch prefs.Strategy {
+		case "weighted":
+			c.Weight = max(1, weights[m.id])
+		case "leastBusy", "lowestTraffic":
+			busy, bps := l.loadAt(now)
+			c.Load = bps
+			if prefs.Strategy == "leastBusy" {
+				c.Load = int64(busy)
+			}
+			m.cost = c.Load
+		case "roundRobin", "random":
+		default:
+			m.cost = qualityCost(q, prefs.Strategy)
+		}
 	}
 	sort.SliceStable(members, func(i, j int) bool {
-		a, b := &members[i], &members[j]
-		if a.stable != b.stable {
-			return a.stable
-		}
-		if available, other := a.running || a.onDemand, b.running || b.onDemand; available != other {
-			return available
-		}
-		if udp && a.ready != b.ready {
-			return a.ready
-		}
-		if a.choice.Quality.degraded() != b.choice.Quality.degraded() {
-			return !a.choice.Quality.degraded()
-		}
-		if a.running != b.running {
-			return a.running
-		}
-		if a.ready != b.ready {
-			return a.ready
+		a, b := members[i], members[j]
+		if a.choice.tier != b.choice.tier {
+			return a.choice.tier < b.choice.tier
 		}
 		return a.cost < b.cost
 	})
-	for i, m := range members {
-		switch {
-		case i > 0:
-			m.choice.Reason = "retry"
-		case m.stable:
-			m.choice.Reason = "stable"
-		case previous.server != "" && previous.server != m.id:
-			m.choice.Reason = "unavailable"
-		case len(members) == 1:
-			m.choice.Reason = "only"
-		case m.ready && !members[1].ready:
-			m.choice.Reason = "handshake"
-		case m.running && !members[1].running && members[1].onDemand && m.choice.Quality.degraded() == members[1].choice.Quality.degraded():
-			m.choice.Reason = "running"
-		case m.choice.Quality == nil && members[1].choice.Quality == nil:
-			m.choice.Reason = "unmeasured"
-		default:
-			m.choice.Reason = "performance"
-		}
+	if len(members) > 0 {
+		members[0].choice.first = true
 	}
 }
 
 // Keep a server's resolvers together and in configured order. A DNS backup
 // is an independent route, even when both routes contain the same VPN.
-func (r *router) rankResolvers(p packet, primary, backup string, targets []resolver) []resolver {
+func (r *router) rankResolvers(p packet, primary, backup, ruleID string, targets []resolver) []resolver {
 	if !pooled(primary) && !pooled(backup) {
 		return targets
 	}
@@ -296,10 +266,8 @@ func (r *router) rankResolvers(p packet, primary, backup string, targets []resol
 				out = append(out, t)
 				continue
 			}
-			raw, _, _ := strings.Cut(t.server, "#")
-			ip, _ := netip.ParseAddr(raw)
 			first := len(members) == 0 || members[len(members)-1].id != t.c.ID
-			m, ok := r.member(t.c.ID, ip, first)
+			m, ok := r.member(t.c.ID, t.endpoint.addr.Addr(), first)
 			if !ok {
 				continue
 			}
@@ -309,11 +277,13 @@ func (r *router) rankResolvers(p packet, primary, backup string, targets []resol
 			last := &members[len(members)-1]
 			last.resolvers = append(last.resolvers, t)
 		}
-		r.rankPool(pool, p, members, time.Now())
+		if i == 1 {
+			ruleID = "" // DNS backup belongs to the profile.
+		}
+		r.rankPool(pool, ruleID, p, members, time.Now())
 		for _, m := range members {
 			for _, t := range m.resolvers {
 				t.choice = m.choice
-				t.fallback = t.backupRoute || len(out) > 0
 				out = append(out, t)
 			}
 		}

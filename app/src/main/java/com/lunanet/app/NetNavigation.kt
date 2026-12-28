@@ -108,6 +108,7 @@ internal class NetNavigation(private val saved: SavedStateHandle) : ViewModel() 
 
     var transfer: TransferVisit? = null
     var homeRequest by mutableIntStateOf(0)
+    var budgetRequest by mutableStateOf(false)
     var alertRequest by mutableStateOf<String?>(null)
     var firewallRequest by mutableStateOf<String?>(null)
     var handledHomeRequest by mutableIntStateOf(0)
@@ -149,7 +150,9 @@ internal class NetNavigation(private val saved: SavedStateHandle) : ViewModel() 
         val home = intent.action == TileService.ACTION_QS_TILE_PREFERENCES
         val alert = intent.alertToken()
         val firewall = intent.firewallToken()
-        if (!home && alert == null && firewall == null) return
+        val budgets = intent.action == OPEN_BUDGETS
+        if (!home && alert == null && firewall == null && !budgets) return
+        budgetRequest = budgets
         alertRequest = alert
         firewallRequest = firewall
         if (home) homeRequest++ else handledHomeRequest = homeRequest

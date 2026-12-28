@@ -51,6 +51,7 @@ The [Android build](engine/android.sh) links the engine into `liblunanet.so`. It
 | Tailscale tsnet, peer credentials | BSD-3-Clause | [Tailscale v1.106.7](https://github.com/tailscale/tailscale/tree/v1.106.7), [peercred](https://github.com/tailscale/peercred) |
 | WireGuard userspace client, Tailscale's WireGuard fork | MIT | [WireGuard](https://git.zx2c4.com/wireguard-go/), [Tailscale fork](https://github.com/tailscale/wireguard-go) |
 | gVisor network stack | Apache-2.0 with additional MIT and BSD terms | [gVisor](https://github.com/google/gvisor) |
+| DNS over QUIC | MIT | [quic-go v0.67.0](https://github.com/quic-go/quic-go/tree/v0.67.0) |
 | QUIC server name detection | MIT | [wzshiming/sni v0.0.10](https://github.com/wzshiming/sni/tree/v0.0.10) |
 | Groupcache, B-tree, go4 memory helpers | Apache-2.0 | [Groupcache](https://github.com/golang/groupcache), [B-tree](https://github.com/google/btree), [mem](https://pkg.go.dev/go4.org/mem) |
 | IP sets, Go JSON, Edwards25519 and Ed25519 consensus verification | BSD-3-Clause and component notices | [netipx](https://pkg.go.dev/go4.org/netipx), [JSON](https://github.com/go-json-experiment/json), [Edwards25519](https://pkg.go.dev/filippo.io/edwards25519), [Ed25519 consensus](https://github.com/hdevalence/ed25519consensus) |

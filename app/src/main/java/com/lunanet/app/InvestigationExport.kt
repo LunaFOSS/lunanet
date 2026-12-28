@@ -32,7 +32,7 @@ internal fun InvestigationExport(bookmarks: List<Bookmark>, library: Investigati
     })
 }
 
-internal fun writeBookmarkIndex(out: OutputStream, marks: List<Bookmark>, cases: List<Investigation>) {
+private fun writeBookmarkIndex(out: OutputStream, marks: List<Bookmark>, cases: List<Investigation>) {
     val used = marks.flatMapTo(mutableSetOf()) { it.caseIds }
     val included = cases.filter { it.id in used }
     val ids = included.mapTo(mutableSetOf()) { it.id }
@@ -60,9 +60,8 @@ internal suspend fun writeInvestigation(out: OutputStream, marks: List<Bookmark>
         zip.closeEntry()
         for ((i, mark) in marks.withIndex()) {
             val row = mark.entry
-            if (!row.hasPackets && !row.hasPayload) continue
-            val data = requireNotNull(library.captureParts(row))
-            for (part in listOf("sent", "received")) {
+            val data = library.bookmarkCapture(row) ?: continue
+            for (part in captureStreams) {
                 if (data.count(part) == 0) continue
                 zip.putNextEntry(ZipEntry("${i + 1}/$part.bin"))
                 data.writeStream(part, zip)

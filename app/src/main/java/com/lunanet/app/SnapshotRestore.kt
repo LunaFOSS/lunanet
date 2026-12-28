@@ -2,7 +2,7 @@ package com.lunanet.app
 
 import org.json.JSONArray
 
-internal enum class RestoreKind { NETWORK, PROFILE, RULE, GROUP }
+internal enum class RestoreKind { NETWORK, PROFILE, RULE, GROUP, BUDGET, DNS_EXCEPTION }
 internal data class RestoreTarget(val kind: RestoreKind, val profileId: String = "", val itemId: String = "")
 internal class RestorePlan(val proposed: Doc, val warnings: List<String>, val blockers: List<String>)
 
@@ -27,13 +27,17 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         val proposed = when (target.kind) {
             RestoreKind.NETWORK -> network()
             RestoreKind.PROFILE -> profile(target.profileId)
-            RestoreKind.RULE, RestoreKind.GROUP -> {
+            RestoreKind.RULE, RestoreKind.GROUP, RestoreKind.BUDGET, RestoreKind.DNS_EXCEPTION -> {
                 val p = current.profiles.find { it.id == target.profileId }
                     ?: throw InvalidSettings("Restore the profile first.")
                 val source = saved.profiles.find { it.id == p.id }
                     ?: throw InvalidSettings("This profile wasn’t in the snapshot.")
-                current.withProfile(if (target.kind == RestoreKind.RULE) rule(p, source, target.itemId)
-                    else group(p, source, target.itemId))
+                current.withProfile(when (target.kind) {
+                    RestoreKind.RULE -> rule(p, source, target.itemId)
+                    RestoreKind.BUDGET -> budget(p, source, target.itemId)
+                    RestoreKind.DNS_EXCEPTION -> dnsException(p, source, target.itemId)
+                    else -> group(p, source, target.itemId)
+                })
             }
         }
         if (blockers.isNotEmpty()) return RestorePlan(current, warnings.toList(), blockers.toList())
@@ -53,6 +57,7 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         val references = when (target.kind) {
             RestoreKind.RULE -> setOf(p.rows("rules").find { it.id == target.itemId }?.text("trustedNetwork"))
             RestoreKind.GROUP -> p.rows("networkGroups").find { it.id == target.itemId }?.values(TRUSTED).orEmpty().toSet()
+            RestoreKind.BUDGET, RestoreKind.DNS_EXCEPTION -> return proposed
             else -> p.trustedReferences()
         }
         var updated = proposed
@@ -87,7 +92,9 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         if (recovered.isNotEmpty()) warnings += "Sign in again to ${recovered.names()}. These Tailscale networks will be off with no exit node."
         val removed = currentClients.values.filter { it.isTail && savedClients[it.id]?.isTail != true }
         if (removed.isNotEmpty()) warnings += "This removes the Tailscale sign-in for ${removed.names()}. Undo can’t recover sign-ins."
-        val keys = savedClients.values.count { it.isVpn && currentClients[it.id]?.text("config") != it.text("config") }
+        if (currentClients.values.any { it.isChain && !currentClients.sameWireRoute(savedClients, it.id) })
+            warnings += "This changes or removes a WireGuard chain. Check the hop order before restoring."
+        val keys = savedClients.values.count { it.isWireServer && currentClients[it.id]?.text("config") != it.text("config") }
         if (keys > 0) warnings += if (keys == 1) "Restores one WireGuard configuration and its private key."
             else "Restores $keys WireGuard configurations and their private keys."
 
@@ -95,15 +102,20 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
             val old = currentClients[c.id]
             if (old != null && c.isTail != old.isTail)
                 throw InvalidSettings("A VPN and Tailscale network share an ID. Restore a different snapshot.")
-            if (c.id in fresh) c.change("id" to fresh.getValue(c.id), "exit" to "", "recent" to null)
-            else c.change("recent" to old?.opt("recent"))
+            val restored = c.remapWireHops(fresh)
+            if (c.id in fresh) restored.change("id" to fresh.getValue(c.id), "exit" to "", "recent" to null)
+            else restored.change("recent" to old?.opt("recent"))
         }
         val profiles = current.profiles.associateBy { it.id }
         val routes = saved.routes().keys + builtIn + if (savedClients.values.any { it.isTail }) setOf(TAIL_BACKUP) else emptySet()
         val restored = saved.profiles.map { source ->
             val p = if (fresh.isEmpty()) source else source.remapProfileTargets(fresh, retained)
-            if (source.linkedIds().any { it !in routes })
+            if (source.linkedIds(includeTrafficFilters = false).any { it !in routes })
                 warnings += "“${p.name}” already had an unavailable VPN or group. Affected traffic will be blocked or use its saved backup."
+            if (source.rows(BUDGETS).any { it.text("route") !in routes })
+                warnings += "A data budget in “${p.name}” counts a connection that’s unavailable."
+            if (source.rows("rules").any { it.text("bandwidthRoute") !in routes })
+                warnings += "A bandwidth rule in “${p.name}” only applies to an unavailable connection."
             if (source.activeIds.any { it in recoveredIds } && (source.optBoolean("tailRoutes") ||
                     source.rows("rules").any { it.text("fallback") == TAIL_BACKUP })) {
                 warnings += "In “${p.name}”, automatic Tailscale routes can only use networks that are still on. Review shared subnets before connecting."
@@ -142,23 +154,35 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         if (via == "direct") return true
         val client = currentClients[via] ?: return false
         if (!restoreClients) return true
-        val restored = savedClients[via] ?: return false
-        return client.text("config") == restored.text("config") && client.text("exit") == restored.text("exit")
+        return if (client.isVpn) currentClients.sameWireRoute(savedClients, via)
+            else savedClients[via]?.isTail == true && client.text("exit") == savedClients[via]?.text("exit")
     }
 
     private fun prepareProfile(source: Doc, old: Doc?, restoreClients: Boolean = false): Doc {
         val previous = old?.rows("lists").orEmpty().associateBy { it.id }
-        var result = source.change("learning" to old?.opt("learning"))
+        var result = source.withLocalBudgetResets(old).change("learning" to old?.opt("learning"))
+        val localBudgets = old?.rows(BUDGETS).orEmpty().associateBy { it.id }
+        if (source.rows(BUDGETS).any { it.changedBudgetPeriod(localBudgets[it.id]) })
+            warnings += "Changing the reset period starts a new count for affected data budgets in “${source.name}”."
         val lists = source.rows("lists").map { list ->
             if (!list.optBoolean("auto") || sameSubscription(list, previous[list.id], restoreClients)) return@map list
             warnings += "Automatic updates for “${list.name}” will stay off. Turn them on again in Rules."
             list.change("auto" to false)
         }
         if (lists.isNotEmpty()) result = result.change("lists" to JSONArray(lists))
+        for ((key, label) in dnsAnswerChecks) {
+            if (old?.dnsCheck(key) == "block" && source.dnsCheck(key) != "block")
+                warnings += "“${source.name}” will stop blocking DNS replies flagged by the $label check."
+        }
+        if (old?.optBoolean(ISOLATE_DNS) == true && !source.optBoolean(ISOLATE_DNS))
+            warnings += "“${source.name}” will allow DNS matches from the shared Android resolver again."
+        if (old != null && '#' in old.text("resolver") && '#' !in source.text("resolver") && source.text("dns") != "block")
+            warnings += "“${source.name}” will stop using its encrypted DNS server."
+        source.plainBackupWarning()?.let { warnings += "“${source.name}” · $it" }
         if (old?.optBoolean("noDirect") == true && !source.optBoolean("noDirect"))
             warnings += "“${source.name}” will no longer block all traffic outside the VPN."
         if (!source.optBoolean("noDirect") && (source.text("fallback").directRoute ||
-                source.text("dnsFallback").directRoute || source.rows("rules").any { it.optBoolean("enabled") && it.text("fallback").directRoute }))
+                source.text("dnsFallback").directRoute || source.rows("rules").any { it.optBoolean("enabled") && current.directRuleBackup(source, it) != null }))
             warnings += "A backup in “${source.name}” can send traffic or DNS outside the VPN."
         return result
     }
@@ -170,13 +194,23 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
             if (old == null) throw InvalidSettings("This profile is unavailable.")
             if (current.profiles.size == 1 || current.text("selected") == id || current.manualProfile?.id == id)
                 throw InvalidSettings("Choose a different current and default profile before removing “${old.name}”.")
-            warnings += "This removes “${old.name}” and its rules. Your saved VPNs will stay."
+            warnings += "This removes “${old.name}” and its rules and budgets. Your saved VPNs will stay."
             return current.without("profiles", id)
         }
         if (current.profileNameTaken(source.name, id))
             throw InvalidSettings("Rename the other “${source.name}” profile first.")
         val profile = prepareProfile(source, old)
         dependencies(profile, source, source)
+        source.rows(BUDGETS).forEach { trafficFilterConnection(it, "route") }
+        source.rows("rules").forEach { trafficFilterConnection(it, "bandwidthRoute") }
+        val folders = current.values("vpnFolders").toSet()
+        for ((pool, selection) in source.poolSelections) {
+            val name = pool.substringAfter(':')
+            if (pool.startsWith("group:") && name !in folders)
+                blockers += "The VPN folder “$name” is missing. Restore the network setup first."
+            else if (selection.weights.keys.any { currentClients[it]?.matchesConnection(pool) == false })
+                blockers += "Some weighted VPNs no longer belong to “$name”. Restore the network setup first."
+        }
         val profiles = restorePosition(current.profiles, saved.profiles, profile)
         return current.change("profiles" to JSONArray(profiles))
     }
@@ -190,7 +224,8 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
             return p.removeRule(id)
         }
         dependencies(p, source, savedRule)
-        if (!p.optBoolean("noDirect") && savedRule.optBoolean("enabled") && savedRule.text("fallback").directRoute)
+        trafficFilterConnection(savedRule, "bandwidthRoute")
+        if (!p.optBoolean("noDirect") && savedRule.optBoolean("enabled") && current.directRuleBackup(p, savedRule) != null)
             warnings += "This rule’s backup can send traffic outside the VPN."
         var rule: Doc = savedRule
         for (kind in SharedGroup.entries) {
@@ -202,6 +237,16 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
             else if (previous.toString() != group.toString()) {
                 rule = rule.refreshGroupName(kind, previous, group)
                 warnings += "This rule will use the current ${kind.shortTitle} “${group.name}”, which differs from the snapshot."
+            }
+        }
+        val budgetId = rule.text("budgetId")
+        if (budgetId.isNotEmpty()) {
+            val prior = source.budget(budgetId) ?: throw InvalidSettings("The snapshot is missing a data budget.")
+            val local = p.budget(budgetId)
+            if (local == null) blockers += "Restore the data budget “${prior.name}” first."
+            else if (prior.toString() != local.change("reset" to null).toString()) {
+                rule = rule.refreshBudgetName(prior, local)
+                warnings += "This rule will use the current data budget “${local.name}”, which differs from the snapshot."
             }
         }
         rule.sharedReferenceProblem(p)?.let { if (blockers.isEmpty()) blockers += it }
@@ -216,12 +261,63 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
         val savedGroup = source.sharedGroup(kind, id)
         val uses = p.sharedUses(kind, id).size
         if (savedGroup == null) {
-            if (uses > 0) throw InvalidSettings("Remove references to “${old?.name}” from rules or firewall decisions first.")
+            if (uses > 0) throw InvalidSettings("Remove references to “${old?.name}” before restoring this change.")
             warnings += "This removes “${old?.name}” from “${p.name}”."
             return p.removeSharedGroup(kind, id)
         }
-        if (uses > 0) warnings += "“${savedGroup.name}” will change everywhere it’s used in “${p.name}”, including rules and firewall decisions."
+        if (uses > 0) warnings += "“${savedGroup.name}” will change everywhere it’s used in “${p.name}”."
         return p.saveSharedGroup(kind, old, savedGroup)
+    }
+
+    // A route filter can be restored even when all matching VPNs are off.
+    private fun trafficFilterConnection(owner: Doc, field: String) {
+        val route = owner.text(field)
+        if (route.isEmpty() || route == "direct") return
+        if (route.isServerPool) {
+            val label = route.substringAfter(':')
+            val before = savedClients.values.filter { it.matchesConnection(route) }.map { it.id }.toSet()
+            val now = currentClients.values.filter { it.matchesConnection(route) }.map { it.id }.toSet()
+            if (route.startsWith("group:") && label !in current.values("vpnFolders"))
+                blockers += "The VPN folder “$label” is missing. Restore the network setup first."
+            else if (before != now) warnings += "“${owner.name}” will cover a different set of VPNs in “$label”."
+        } else {
+            val old = savedClients[route]
+            val client = currentClients[route]
+            if (old == null || client == null || old.isTail != client.isTail || old.isVpn && !currentClients.sameWireRoute(savedClients, route))
+                blockers += "Restore the connection used by “${owner.name}” from the network setup first."
+        }
+    }
+
+    private fun dnsException(p: Doc, source: Doc, id: String): Doc {
+        val prior = source.rows(DNS_EXCEPTIONS).find { it.id == id }
+        if (prior == null) {
+            val old = p.rows(DNS_EXCEPTIONS).find { it.id == id } ?: throw InvalidSettings("This exception is unavailable.")
+            warnings += "This removes the DNS exception from “${p.name}”."
+            return p.removeDnsException(old)
+        }
+        if (prior.optLong("expires") in 1..System.currentTimeMillis())
+            warnings += "This DNS exception has expired. Restoring it keeps its original expiry."
+        return p.withDnsException(prior)
+    }
+
+    private fun budget(p: Doc, source: Doc, id: String): Doc {
+        val old = p.budget(id)
+        val prior = source.budget(id)
+        if (prior == null) {
+            if (old == null) throw InvalidSettings("This data budget is unavailable.")
+            warnings += "This removes “${old.name}” from “${p.name}”."
+            return p.removeBudget(id)
+        }
+        trafficFilterConnection(prior, "route")
+        val groupId = prior.text("appGroup")
+        if (groupId.isNotEmpty()) {
+            val previous = source.appGroup(groupId) ?: throw InvalidSettings("The snapshot is missing an app group.")
+            val group = p.appGroup(groupId) ?: throw InvalidSettings("Restore the app group “${previous.name}” first.")
+            if (previous.toString() != group.toString()) warnings += "This budget will use the current app group “${group.name}”."
+        }
+        if (prior.changedBudgetPeriod(old)) warnings += "Changing the reset period starts a new count for “${prior.name}”."
+        if (p.budgetUses(id).isNotEmpty()) warnings += "Rules that check “${prior.name}” will use the restored budget."
+        return p.withBudget(prior.change("reset" to null))
     }
 
     private fun preserveViews(proposed: Doc): Doc {
@@ -246,16 +342,26 @@ private class SnapshotRestore(private val current: Doc, private val saved: Doc) 
     private fun dependencies(p: Doc, source: Doc, item: Doc) {
         val enabled = p.activeIds.toSet()
         val previous = source.activeIds.toSet()
-        val ids = item.linkedIds()
+        val ids = item.linkedIds(includeTrafficFilters = false)
+        val rules = if (item === source) source.rows("rules") else listOf(item)
+        if (rules.any { it.pruneRuleWeights(currentClients) !== it })
+            blockers += "Some weighted VPNs are missing or no longer belong to this rule’s providers or folders. Restore the network setup first."
+        fun checkChain(id: String) {
+            if (currentClients[id]?.isChain != true && savedClients[id]?.isChain != true) return
+            if (!currentClients.sameWireRoute(savedClients, id))
+                blockers += "The WireGuard chain for “${savedClients.getValue(id).name}” changed. Restore the network setup first."
+        }
         for (id in ids) {
             if (id in builtIn) continue
             val savedClient = savedClients[id]
             val selected = currentClients[id]
+            if (savedClient?.isVpn == true && selected?.isVpn == true) checkChain(id)
             when {
                 id.startsWith("group:") || id.startsWith("provider:") || id == TAIL_BACKUP -> {
                     val title = if (id == TAIL_BACKUP) "Tailscale backup" else "“${id.substringAfter(':')}”"
                     val was = savedClients.values.filter { it.id in previous && it.matchesConnection(id) }.map { it.id }.toSet()
                     val now = currentClients.values.filter { it.id in enabled && it.matchesConnection(id) }.map { it.id }.toSet()
+                    for (vpn in was.intersect(now)) checkChain(vpn)
                     if (now.isEmpty()) blockers += "No matching VPN is on for $title. Check Network or restore the network setup."
                     else if (was.isNotEmpty() && now.none { it in was })
                         blockers += "$title has none of its original VPNs turned on. Check Network or restore the network setup."

@@ -19,7 +19,7 @@ internal fun VpnGroupField(cfg: Doc, draft: Doc, choose: (String) -> Unit) {
         choose(it)
     }
     val affected = remember(cfg, group) { cfg.affectedVpnGroups(setOf(draft.id), group) }
-    if (affected.isNotEmpty()) RuleWarning("Changes which VPNs can carry traffic for ${affected.joinToString()}.")
+    if (affected.isNotEmpty()) RuleWarning("Changes which VPNs are covered by routes, bandwidth controls or data budgets for ${affected.joinToString()}.")
 }
 
 @Composable

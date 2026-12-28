@@ -65,7 +65,7 @@ internal fun LazyListScope.vpnRows(
 @Composable
 internal fun RoutePick(
     cfg: Doc?, title: String, selected: String, options: Map<String, String>,
-    placeholder: String? = null, defaultDetail: String = "", choose: (String) -> Unit,
+    placeholder: String? = null, defaultDetail: String = "", profile: Doc? = null, choose: (String) -> Unit,
 ) {
     val saved = remember(cfg) { cfg?.connections.orEmpty().associateBy { it.id } }
     if (saved.isEmpty() && TAIL_BACKUP !in options) {
@@ -84,7 +84,7 @@ internal fun RoutePick(
     Line(title, placeholder ?: selectedName ?: "Unavailable", onClick = { show = true }) {
         Icon(Icons.Outlined.ExpandMore, title)
     }
-    if (show) RoutePickerSheet(cfg, title, selected.takeIf { placeholder == null }, options, defaultDetail,
+    if (show) RoutePickerSheet(cfg, title, selected.takeIf { placeholder == null }, options, defaultDetail, profile,
         close = { show = false }) {
         show = false
         choose(it)
@@ -94,7 +94,7 @@ internal fun RoutePick(
 @Composable
 internal fun RoutePickerSheet(
     cfg: Doc?, title: String, current: String?, options: Map<String, String>, defaultDetail: String = "",
-    close: () -> Unit, choose: (String) -> Unit,
+    profile: Doc? = null, close: () -> Unit, choose: (String) -> Unit,
 ) {
     val saved = remember(cfg) { cfg?.connections.orEmpty().associateBy { it.id } }
     val folders = remember { VpnFolders() }
@@ -146,7 +146,7 @@ internal fun RoutePickerSheet(
                     option(server.id, server.name, when {
                         server.id in exits -> "Tailscale · ${exits[server.id]}"
                         server.isTail -> "Saved Tailscale network · Use only this one"
-                        else -> server.infoLine()
+                        else -> joinFields(server.infoLine(), saved.wirePathLabel(server.id))
                     })
                 }
             }

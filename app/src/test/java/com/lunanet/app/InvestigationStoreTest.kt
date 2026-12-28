@@ -139,6 +139,20 @@ internal class InvestigationStoreTest {
         }
     }
 
+    @Test fun bookmarksRejectMissingStreamButAllowPacketOnlyRecords() = runBlocking {
+        withTimeout(20_000) {
+            val library = History(activity.store(), archive = archive::store).investigations
+            val trace = CapturedBytes.read(doc("pcap" to Base64.getEncoder().encodeToString(packet)))
+            val event = HistoryEntry("flow", 1L, status = "closed", payload = requireNotNull(trace))
+            assertNotNull(library.save(event.copy(storedPayload = true), "", emptyList(), emptySet()))
+            assertTrue(library.library.value.bookmarks.isEmpty())
+
+            assertNull(library.save(event, "", emptyList(), emptySet()))
+            val saved = library.state.value.events.single()
+            assertArrayEquals(packet, library.captureParts(saved)?.read("pcap", 0))
+        }
+    }
+
     @Test fun missingCaptureRollsBackBulkCopyAndAllowsRetryBeforeAutomaticCleanup() = runBlocking {
         withTimeout(20_000) {
             val history = History(activity.store(), archive = archive::store)

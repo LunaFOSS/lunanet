@@ -210,7 +210,7 @@ private fun ReportSections(
     }
     @Composable fun Leaders(field: HistoryField, items: List<HistoryGroup>) {
         if (items.isEmpty()) return
-        Section(breakdowns.getValue(field))
+        Section(reportBreakdowns.getValue(field))
         Panel {
             for (row in items) {
                 val app = field == HistoryField.APP
@@ -220,7 +220,7 @@ private fun ReportSections(
                 Line(name, detail, leading = if (app) ({ AppIcon(row.name) }) else null,
                     onClick = { select(ReportSelection(name, groupSelector(field, row.name))) })
             }
-            Line("All ${breakdowns.getValue(field).lowercase()}", icon = Icons.AutoMirrored.Outlined.List, onClick = { group(field) })
+            Line("All ${reportBreakdowns.getValue(field).lowercase()}", icon = Icons.AutoMirrored.Outlined.List, onClick = { group(field) })
         }
     }
     if (!subject.app) Leaders(HistoryField.APP, statistics.apps)
@@ -230,7 +230,7 @@ private fun ReportSections(
         for (field in listOf(HistoryField.TUNNEL, HistoryField.PROVIDER, HistoryField.COUNTRY, HistoryField.COMPANY,
             HistoryField.SERVICE, HistoryField.OPERATOR, HistoryField.ASN, HistoryField.GHOSTERY_OWNER, HistoryField.RADAR_OWNER)) {
             if (field == subject.field || field.source != null && field.source !in context.available) continue
-            Line(breakdowns.getValue(field), onClick = { group(field) }) { Icon(Icons.Outlined.ChevronRight, null) }
+            Line(reportBreakdowns.getValue(field), onClick = { group(field) }) { Icon(Icons.Outlined.ChevronRight, null) }
         }
         if (report.rules.isNotEmpty()) Line("Matched rules", report.rules.first().title, onClick = { matches(report.rules) })
         if (report.decisions.isNotEmpty()) Line("Firewall decisions", report.decisions.first().title, onClick = { matches(report.decisions) })

@@ -15,7 +15,7 @@ Start in **Activity → History**. A DNS event records a name lookup. A connecti
 
 Suppose a browser looks up `news.example` and then `photos.example`. Both resolve to `192.0.2.17`. When the browser connects, History may show **≈ photos.example**. If the browser sends `news.example` in a readable Host header or TLS handshake, the connection shows that name and keeps the DNS evidence in the details.
 
-Luna Net checks answers for the originating app before shared resolver answers. Associations expire at the DNS record’s lifetime or five minutes, whichever comes first. Conflicting answers can provide a display hint but cannot select a route.
+Luna Net checks answers for the originating app first. [Isolate DNS by app](GUIDE.md#dns-cache) disables the fallback to shared resolver answers. Associations expire at the DNS record’s lifetime or five minutes, whichever comes first. Conflicting answers can provide a display hint but cannot select a route.
 
 **Routing and firewall → Name at rule check** shows a name Luna read before opening the outbound connection. **DNS name also checked** appears if Luna considered a separate DNS name alongside an outer TLS or QUIC name. A name learned after forwarding begins can still appear in the overview. See [website matching](PROTECTIONS.md#website-matching) for limits.
 

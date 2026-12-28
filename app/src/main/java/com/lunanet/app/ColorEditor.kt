@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.lunanet.app
 
 import androidx.compose.foundation.background
@@ -36,7 +34,7 @@ import kotlin.math.round
 internal fun Int.colorHex() = String.format(Locale.ROOT, "#%06X", this and 0xFFFFFF)
 
 @Stable
-internal class ColorDraft(initial: Int) {
+private class ColorDraft(initial: Int) {
     var color by mutableIntStateOf(initial)
         private set
     var hex by mutableStateOf(initial.colorHex())
@@ -94,11 +92,7 @@ private val presets = listOf(
 internal fun ColorChoice(
     label: String, color: Color, selected: Boolean, icon: ImageVector? = null, choose: () -> Unit,
 ) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-    ) {
+    ActionTooltip(label) {
         Box(Modifier.size(48.dp).clip(CircleShape)
             .selectable(selected, role = Role.RadioButton, onClick = choose)
             .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
@@ -166,6 +160,7 @@ private fun ColorPicker(draft: ColorDraft) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ColorSlider(label: String, value: Float, colors: List<Color>, maximum: Float = 1f, onChange: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {

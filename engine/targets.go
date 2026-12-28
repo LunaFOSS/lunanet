@@ -69,7 +69,7 @@ func (r *rule) compileOwner() error {
 	if !r.hasOwner() {
 		return nil
 	}
-	if r.Route == "" || r.DNS != "" || r.Resolver != "" {
+	if r.Route == "" && !r.bandwidthAction.enabled() || r.DNS != "" || r.Resolver != "" {
 		return errors.New("Network operator rules cannot change DNS lookups")
 	}
 	if r.Operators != "" {

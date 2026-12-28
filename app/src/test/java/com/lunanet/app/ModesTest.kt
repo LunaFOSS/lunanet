@@ -80,7 +80,8 @@ class ModesTest {
     @Test fun customDnsAndBackupAreRestorableAndNeverSilentlyFollowAnotherMode() {
         val custom = p.change("enabled" to JSONArray(listOf(vpn.id, standby.id, home.id)),
             "route" to vpn.id, "fallback" to "direct", "dns" to standby.id,
-            "resolver" to "192.0.2.1#dns.example", "dnsFallback" to "direct")
+            "resolver" to "192.0.2.1#dns.example", "dnsFallback" to "direct",
+            "backupResolver" to "192.0.2.2#quic://alt.example")
         assertEquals(NetMode.CUSTOM, cfg.modeOf(custom))
         val prior = cfg.withProfile(custom)
         val request = ModeRequest(prior, custom, vpnChoice, true)
@@ -90,6 +91,7 @@ class ModesTest {
         assertEquals("route", next.text("dns"))
         assertTrue(next.text("resolver").isEmpty())
         assertTrue(next.text("dnsFallback").isEmpty())
+        assertTrue(next.text("backupResolver").isEmpty())
         assertTrue(next.text("fallback").isEmpty())
         val customChoice = ModeChoice(NetMode.CUSTOM)
         assertTrue(ModeRequest(basic, next, customChoice, true).needsReview)
@@ -98,6 +100,7 @@ class ModesTest {
         val catalog = TransferCatalog(basic)
         val imported = initial().restoreSettings(catalog, catalog.network, replace = true)
         val snapshot = imported.profiles.single().getJSONObject("customPlan")
+        assertEquals(custom.text("backupResolver"), snapshot.text("backupResolver"))
         assertFalse(snapshot.activeIds.contains(home.id))
         assertTrue(imported.profiles.single().values("lastTails").isEmpty())
     }

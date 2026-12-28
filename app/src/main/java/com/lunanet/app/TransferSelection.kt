@@ -24,12 +24,16 @@ private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
     if (file.profiles.isNotEmpty()) put("Profiles", file.profiles.map {
         val rules = it.rows("rules").size
         val lists = it.rows("lists").size
-        SettingItem(it.id, it.name, listOf(routes[it.internet] ?: "Unavailable",
+        val budgets = it.rows(BUDGETS).size
+        val chains = it.activeIds.count { id -> file.data.connection(id)?.isChain == true }
+        SettingItem(it.id, it.name, listOfNotNull(routes[it.internet] ?: "Unavailable",
             if (rules == 1) "1 rule" else "$rules rules",
-            if (lists == 1) "1 list" else "$lists lists").joinToString(" · "))
+            if (lists == 1) "1 list" else "$lists lists",
+            when (chains) { 0 -> null; 1 -> "1 WireGuard chain"; else -> "$chains WireGuard chains" },
+            when (budgets) { 0 -> null; 1 -> "1 budget"; else -> "$budgets budgets" }).joinToString(" · "))
     })
     if (file.links.isNotEmpty()) put("VPNs and Tailscale", file.links.map {
-        SettingItem(it.id, it.name, listOf(it.infoLine(), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
+        SettingItem(it.id, it.name, listOf(it.infoLine(), file.data.wirePathLabel(it.id), it.vpnGroup).filter(String::isNotBlank).joinToString(" · "))
     })
     if (file.trusted.isNotEmpty()) put("Trusted networks", file.trusted.map { entry ->
         val checks = trustFields.filterKeys { entry.values(it).isNotEmpty() }.values
@@ -90,6 +94,14 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
             }
         }
         if (review.error.isNotBlank()) item { RuleWarning(review.error) }
+        if (file.links.any { it.isChain && it.id in selected }) item {
+            Caption("Each chain includes all of its VPNs and their WireGuard keys.")
+        }
+        if (file.profiles.any { it.id in selected && it.rows(BUDGETS).isNotEmpty() }) item {
+            Caption(if (review.replace) "Matching budgets keep their local usage unless the reset schedule changes."
+                else if (review.importing) "Copied budgets start at zero."
+                else "Includes data budget settings. Usage totals stay on this device.")
+        }
         if (file.complete(selected) && file.data.rows(AUTOMATIONS).isNotEmpty()) item {
             Caption(if (!review.importing) "Includes automations with the full network setup."
                 else if (review.replace) "Restores automations. Review actions and priority before starting Luna Net."
@@ -126,7 +138,7 @@ internal fun TransferSelection(review: TransferReview, running: Boolean) {
                 }
                 Panel {
                     Line(title, when (title) {
-                        "Profiles" -> "$count of ${rows.size} · Rules and filter lists"
+                        "Profiles" -> "$count of ${rows.size} · Rules, budgets, DNS and filter lists"
                         "VPNs and Tailscale", "Saved devices", "Trusted networks" -> {
                             val needed = rows.count { it.id in required }
                             "$count of ${rows.size}" + if (needed == 0) "" else " · $needed required"

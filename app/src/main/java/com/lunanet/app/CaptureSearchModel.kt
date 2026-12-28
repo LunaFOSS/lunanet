@@ -153,14 +153,14 @@ internal suspend fun searchCaptures(
             }
             report()
             val source = load(row)
-            if (source == null || source.streamSize("sent") + source.streamSize("received") == 0L) {
+            if (source == null || !source.hasStream) {
                 unavailable++
                 continue
             }
             if (source.streamSize("sent") < row.up || source.streamSize("received") < row.down) partial++
             var readable = true
             val resume = from?.takeIf { it.record == i }
-            for (part in listOf("sent", "received")) {
+            for (part in captureStreams) {
                 if (resume?.part == "received" && part == "sent") continue
                 val offset = resume?.takeIf { it.part == part }?.offset ?: 0L
                 if (!scan.direction(source, i, part, offset, ::report)) readable = false

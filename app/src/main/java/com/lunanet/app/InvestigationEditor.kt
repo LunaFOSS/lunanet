@@ -17,7 +17,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BookmarkAction(entry: HistoryEntry, history: ActivityRecords, openLibrary: (() -> Unit)? = null) {
     val library = history.investigations
@@ -25,10 +24,7 @@ internal fun BookmarkAction(entry: HistoryEntry, history: ActivityRecords, openL
     val saved = state.bookmarks[entry.id]
     var editing by rememberMenuState(false, entry.id)
     val label = if (saved == null) "Bookmark event" else "Edit bookmark"
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(),
-    ) {
+    ActionTooltip(label) {
         IconButton({ editing = true }, Modifier.size(40.dp)) {
             Icon(if (saved == null) Icons.Outlined.BookmarkBorder else Icons.Filled.Bookmark,
                 label, tint = MaterialTheme.colorScheme.primary)

@@ -35,7 +35,7 @@ internal fun NetScreen(app: NetApplication, cfg: Doc, navigation: NetNavigation,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigation: NetNavigation,
+private fun NetContent(app: NetApplication, cfg: Doc, reported: List<Doc>, navigation: NetNavigation,
     settingsNavigation: SettingsNavigation) {
     val tab = navigation.tab
     val scrollPositions = rememberSaveableStateHolder()
@@ -50,11 +50,11 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     var warn by remember { mutableStateOf<String?>(null) }
     var stop by remember { mutableStateOf(false) }
     val env by app.environment.collectAsStateWithLifecycle()
-    val applied by app.appliedProfile.collectAsStateWithLifecycle()
+    val applied by app.appliedPolicy.collectAsStateWithLifecycle()
     val p = remember(cfg, env, applied) {
-        applied?.takeIf { cfg.manualProfile == null && cfg.optBoolean("automatic") &&
-            cfg.has(AUTOMATIONS) && it in cfg.profiles } ?: cfg.profile(env)
+        cfg.currentProfile(env, applied?.profile)
     }
+    val links = remember(reported, cfg.opt("connections")) { cfg.currentLinks(reported) }
     val planKey = remember(p) { p.routingChoices().toString() }
     var draft by retain(p.id, planKey, p.has("customPlan")) { mutableStateOf<ModeChoice?>(null) }
     var confirmMode by remember(p.id) { mutableStateOf<ModeRequest?>(null) }
@@ -106,6 +106,13 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     // dialogs that were open when Luna locked.
     if (homeRequest != navigation.handledHomeRequest) return
     var alertVisit by retain { mutableIntStateOf(0) }
+    LaunchedEffect(navigation.budgetRequest) {
+        if (!navigation.budgetRequest) return@LaunchedEffect
+        navigation.budgetRequest = false
+        openFromAndroid(Screen.Activity)
+        alertVisit++
+        navigation.history.open(ActivityDestination.BUDGETS)
+    }
     LaunchedEffect(navigation.alertRequest) {
         val token = navigation.alertRequest ?: return@LaunchedEffect
         val state = app.history.state.first { it.ready || it.error != null }
@@ -190,7 +197,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     }
     fun swap(c: Doc, keep: Boolean) {
         val choice = ServerChoice(c, connect = false, keepPrevious = keep)
-        if (cfg.needsSwitchReview(p, c)) serverChoice = choice
+        if (cfg.needsSwitchReview(p, c) || keep && c.conflictsWithWireRoute(cfg.connection(p.internet))) serverChoice = choice
         else {
             switching = false
             choose(choice, keep)
@@ -331,8 +338,13 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
     LaunchedEffect(phase) { if (!on) stop = false }
     disable?.let { c ->
         val detail = cfg.disconnectWarning(p, c, on) ?: "This turns off ${c.name} for this profile."
-        DecisionDialog(if (on) "Disconnect ${c.name}?" else "Turn off ${c.name} on start?", detail,
-            if (on) "Disconnect" else "Turn off", { disable = null }) {
+        val hop = cfg.isWireHop(c.id)
+        val title = when {
+            hop -> "Turn off standalone use of ${c.name}?"
+            on -> "Disconnect ${c.name}?"
+            else -> "Turn off ${c.name} on start?"
+        }
+        DecisionDialog(title, detail, if (on && !hop) "Disconnect" else "Turn off", { disable = null }) {
             disable = null
             toggle(c, false, confirmed = true)
         }
@@ -353,7 +365,7 @@ private fun NetContent(app: NetApplication, cfg: Doc, links: List<Doc>, navigati
             editLink = null
         }
     }
-    editRule?.let { draft -> RuleEditor(app, cfg, p, draft.rule, source = draft.source) { editRule = null } }
+    editRule?.let { draft -> RuleEditor(app, cfg, p, draft.rule, sourceId = draft.sourceId) { editRule = null } }
     navigation.firewallRequest?.let { request ->
         key(request) { FirewallInbox(app, cfg, p, request) { navigation.firewallRequest = null } }
     }

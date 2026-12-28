@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.graphics.Color
+import java.util.Base64
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -15,6 +16,8 @@ import org.robolectric.util.ReflectionHelpers
 internal fun Vault.useTestKey() {
     ReflectionHelpers.setField(this, "key\$delegate", lazyOf(KeyGenerator.getInstance("AES").generateKey()))
 }
+
+internal fun NetApplication.applyTestProfile(profile: Doc) = publishPolicy(requireNotNull(settings.value), profile)
 
 internal fun eventPage(event: Doc) = doc("events" to JSONArray().put(event))
 
@@ -43,6 +46,21 @@ internal fun Application.installSample(
         pm.setApplicationIcon(pkg, drawable)
     }
     return pkg
+}
+
+internal fun testWireServer(name: String, seed: Int): Doc {
+    fun key(n: Int) = Base64.getEncoder().encodeToString(ByteArray(32) { (it + n).toByte() })
+    val config = """
+        [Interface]
+        PrivateKey = ${key(seed)}
+        Address = 10.0.0.2/32
+        DNS = 10.0.0.1
+        [Peer]
+        PublicKey = ${key(seed + 10)}
+        Endpoint = 192.0.2.$seed:51820
+        AllowedIPs = 0.0.0.0/0
+    """.trimIndent()
+    return imported(name, config, Native.request("parse", doc("text" to config))).change("provider" to "Example")
 }
 
 internal fun exampleServer() = doc("id" to "vpn", "kind" to "wg", "name" to "Zürich", "provider" to "Proton VPN",
