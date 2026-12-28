@@ -116,6 +116,8 @@ internal class SavedViewScreenTest {
         ui.onNodeWithContentDescription("Options for Data totals").performScrollTo().performClick()
         ui.onNodeWithText("Edit view").performClick()
         ui.onNodeWithText("View name").performTextReplacement("Reading")
+        ui.onNodeWithText("View icon").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Reading").performScrollTo().performClick()
         ui.onNodeWithText("Filters and sorting").performScrollTo().performClick()
         ui.onNodeWithText("Search activity").performTextInput("reader")
         ui.onNodeWithText("Apply").performClick()
@@ -124,7 +126,7 @@ internal class SavedViewScreenTest {
             ui.onAllNodesWithContentDescription("Options for Reading").fetchSemanticsNodes().isNotEmpty() &&
                 ui.onAllNodesWithText("View name").fetchSemanticsNodes().isEmpty()
         }
-        assertEquals(usage.copy(name = "Reading", query = usage.query.copy(search = "reader")),
+        assertEquals(usage.copy(name = "Reading", icon = "reading", query = usage.query.copy(search = "reader")),
             app.settings.value!!.activityViews().single())
         ui.onNodeWithContentDescription("Options for Reading").performScrollTo().performClick()
         ui.onNodeWithText("Delete view").performClick()

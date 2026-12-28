@@ -650,7 +650,9 @@ Open **Timing and data** for the interval range, data transferred, background ac
 
 ### Saved views and alerts
 
-Set up **History** or **Data usage**, then tap the list icon beside the sliders → **Save current view**. Give it a name and optionally choose an icon and **Pin to Activity**. A view remembers the filters, search, grouping, sort order and time choices. *Last hour* moves with the clock. You can change the results you’re looking at without changing the saved view. Use **Update** to keep your edits.
+Set up **History** or **Data usage**, then tap the list icon beside the sliders → **Save current view**. Give it a name. **View icon** offers the same built-in symbols and installed app icons as **Rule icon**. Turn on **Pin to Activity** for a shortcut above the results.
+
+A view remembers the filters, search, grouping, sort order and time choices. *Last hour* moves with the clock. You can change the results you’re looking at without changing the saved view. Use **Update** to keep your edits.
 
 Tap the **×** beside the view name or choose **Saved views → Exit saved view** to return to the default History or Data usage list. This keeps the saved view, its pin and its alerts. Use Back to retrace your previous views instead.
 
