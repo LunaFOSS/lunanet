@@ -116,6 +116,7 @@ internal fun Doc.modeEffects(before: Doc, after: Doc): List<String> = buildList 
             add("This mode turns off $names as separate routes. WireGuard chains can still use them as hops.")
         else add("This mode won’t use $names.")
         if (disabled.any { hasDeviceOn(it.id) }) add("Saved devices need another enabled path to stay reachable.")
+        if (disabled.any { it.isTail && hasWakeRelayOn(it.id) }) add("Wake-on-LAN relays on disabled networks will be unavailable.")
     }
     if (modeOf(before) == NetMode.CUSTOM && !before.awaitingMode() && modeOf(after) != NetMode.CUSTOM)
         add("Custom keeps your previous connections, DNS and backups.")

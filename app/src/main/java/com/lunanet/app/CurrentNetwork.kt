@@ -47,6 +47,7 @@ internal data class CurrentNetwork(
     val interfaceName: String = "",
     val interfaceDetails: NetworkFields = emptyList(),
     val routes: NetworkFields = emptyList(),
+    val wifi: WifiLink? = null,
 )
 
 private fun NetworkCapabilities.linkType() = when {
@@ -136,15 +137,13 @@ internal fun NetApplication.currentNetwork(readWifi: Boolean, identifiedWifi: Pa
     val link = cm.getLinkProperties(network)
     val type = caps.linkType()
     val access = if (type == LinkType.WIFI) wifiNameAccess(readWifi) else null
-    val radio = when (type) {
-        LinkType.WIFI -> wifiDetails(caps, access == null, identifiedWifi?.takeIf { it.first == network }?.second)
-        LinkType.MOBILE -> mobileDetails(caps)
-        else -> emptyList()
-    }
+    val wifi = if (type == LinkType.WIFI)
+        wifiDetails(caps, access == null, identifiedWifi?.takeIf { it.first == network }?.second) else null
+    val radio = if (type == LinkType.MOBILE) mobileDetails(caps) else wifi?.fields.orEmpty()
     if (cm.activeNetwork != network) return CurrentNetwork(LinkType.UNAVAILABLE)
     return CurrentNetwork(type, caps.status(), radio, access, link?.addresses().orEmpty(),
         link?.dnsDetails().orEmpty(), link?.interfaceName.orEmpty(), caps.interfaceDetails(link),
-        link?.routes.orEmpty().map { it.destination.toString() to it.nextHop() })
+        link?.routes.orEmpty().map { it.destination.toString() to it.nextHop() }, wifi?.link)
 }
 
 // Observe only while the sheet is visible. This is independent of the service's
@@ -174,7 +173,7 @@ private class NetworkObserver : NetworkCallback {
     }
 }
 
-internal fun NetApplication.networkDetails(readWifi: Boolean) = flow {
+internal fun NetApplication.networkDetails(readWifi: Boolean, pollMillis: Long = 5_000) = flow {
     val callback = if (Build.VERSION.SDK_INT >= 31 && readWifi &&
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
         NetworkObserver(NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) else NetworkObserver()
@@ -195,7 +194,7 @@ internal fun NetApplication.networkDetails(readWifi: Boolean) = flow {
             }
             emit(info)
             // Signal and link speed can change without a connectivity callback.
-            withTimeoutOrNull(5_000) { callback.changes.receive() }
+            withTimeoutOrNull(pollMillis) { callback.changes.receive() }
         }
     } finally {
         if (registered) connectivity.unregisterNetworkCallback(callback)

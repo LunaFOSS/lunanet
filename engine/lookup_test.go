@@ -60,7 +60,7 @@ func TestLookupMapChange(t *testing.T) {
 					return reply
 				}), nil
 			}
-			got, err := r.lookupDNS(r.conf.Profile.Route, tc.value, tc.record, "192.0.2.53", r.epoch, false)
+			got, err := r.lookupDNS(r.conf.Profile.Route, tc.value, tc.record, "192.0.2.53", r.epoch, false, "")
 			if tc.stage == "unrelated" {
 				if err != nil || got == nil {
 					t.Fatal("interrupted an unrelated public lookup")
@@ -151,11 +151,11 @@ func TestLookupPreviewAndPinnedRoute(t *testing.T) {
 		{id, "10.1.0.1", r.epoch},
 		{id, peerDirectory, r.epoch},
 	} {
-		if _, err := r.lookupDNS(tc.id, "www.golang.org", "A", tc.server, tc.epoch, false); err == nil || dials != 0 {
+		if _, err := r.lookupDNS(tc.id, "www.golang.org", "A", tc.server, tc.epoch, false, ""); err == nil || dials != 0 {
 			t.Fatalf("unexpected dial for %+v", tc)
 		}
 	}
-	got, err := r.lookupDNS(id, "www.golang.org", "addresses", "10.0.0.2", menu.Epoch, false)
+	got, err := r.lookupDNS(id, "www.golang.org", "addresses", "10.0.0.2", menu.Epoch, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestLookupUsesTheSameCustomResolverShownInPreview(t *testing.T) {
 		!slices.Equal(route.servers, menu.Routes[0].Servers) {
 		t.Fatalf("custom resolver wasn't pinned: %+v %v", menu, err)
 	}
-	if _, err := r.lookupDNS("direct", "data.iana.org", "A", "192.168.1.1", r.epoch, false); err == nil {
+	if _, err := r.lookupDNS("direct", "data.iana.org", "A", "192.168.1.1", r.epoch, false, ""); err == nil {
 		t.Fatal("substituted network DNS for the configured TLS resolver")
 	}
 }
@@ -311,7 +311,7 @@ func TestLookupMagicDNSIsLocalAndAccountSpecific(t *testing.T) {
 		{"home", "nas", "addresses", "100.64.0.1"}, {"work", "nas", "A", "100.64.0.2"},
 		{"work", "100.64.0.2", "PTR", "nas.work.ts.net"}, {"home", "100.64.0.2", "PTR", ""},
 	} {
-		got, err := r.lookupDNS(tc.id, tc.value, tc.kind, peerDirectory, r.epoch, false)
+		got, err := r.lookupDNS(tc.id, tc.value, tc.kind, peerDirectory, r.epoch, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,7 +320,7 @@ func TestLookupMagicDNSIsLocalAndAccountSpecific(t *testing.T) {
 			t.Errorf("wrong device for %+v: %v", tc, rows)
 		}
 	}
-	if _, err := r.lookupDNS("home", "nas", "MX", peerDirectory, r.epoch, false); err == nil {
+	if _, err := r.lookupDNS("home", "nas", "MX", peerDirectory, r.epoch, false, ""); err == nil {
 		t.Fatal("unsupported peer query succeeded")
 	}
 	r.conf.Profile.TailRoutes = false
@@ -412,7 +412,7 @@ func TestLookupComparisonOnlyUsesSelectedServer(t *testing.T) {
 	}{
 		{manual, false, r.epoch}, {manual, true, r.epoch + 1}, {"192.0.2.3#https://dns.test/?q", true, r.epoch},
 	} {
-		if _, err := r.lookupDNS(pr.Route, "web.test", "A", tc.server, tc.epoch, tc.custom); err == nil || calls != 0 {
+		if _, err := r.lookupDNS(pr.Route, "web.test", "A", tc.server, tc.epoch, tc.custom, ""); err == nil || calls != 0 {
 			t.Fatal("unexpected manual server substitution or stale check")
 		}
 	}
@@ -422,7 +422,7 @@ func TestLookupComparisonOnlyUsesSelectedServer(t *testing.T) {
 	}{
 		{manual, "QUIC", true}, {pr.BackupResolver, "QUIC", false}, {pr.Resolver, "HTTPS", false},
 	} {
-		got, err := r.lookupDNS(pr.Route, "web.test", "A", tc.server, r.epoch, tc.manual)
+		got, err := r.lookupDNS(pr.Route, "web.test", "A", tc.server, r.epoch, tc.manual, "")
 		if err != nil || calls != i+1 {
 			t.Fatalf("wanted one attempt and no backup, got %d total: %v", calls, err)
 		}
@@ -448,7 +448,7 @@ func TestLookupComparisonProtectsPrivateNamesAndResolvers(t *testing.T) {
 	}
 	const server = "192.0.2.2#https://public.test/dns-query"
 	for _, name := range []string{"nas", "app.lan", "protected.example"} {
-		if _, err := r.lookupDNS(pr.Route, name, "A", server, r.epoch, true); err == nil {
+		if _, err := r.lookupDNS(pr.Route, name, "A", server, r.epoch, true, ""); err == nil {
 			t.Fatalf("comparison exposed %s", name)
 		}
 	}
@@ -469,7 +469,7 @@ func TestLookupPoolResolverAndPrivateRoutes(t *testing.T) {
 	if !slices.Equal(lan.BackupServers, []string{r.conf.Profile.BackupResolver}) || lan.Registration {
 		t.Fatalf("wrong LAN options: %+v", lan)
 	}
-	if _, err := r.lookupDNS("lan", "site.test", "A", encrypted, r.epoch, true); err == nil {
+	if _, err := r.lookupDNS("lan", "site.test", "A", encrypted, r.epoch, true, ""); err == nil {
 		t.Fatal("LAN check accepted a public resolver")
 	}
 	const peer = "100.64.0.7"
@@ -483,10 +483,10 @@ func TestLookupPoolResolverAndPrivateRoutes(t *testing.T) {
 	if !slices.Equal(home.BackupServers, []string{peer}) || home.Registration || !home.PeerOnly {
 		t.Fatalf("wrong Tailscale options: %+v", home)
 	}
-	if _, err := r.lookupDNS("home", "web.test", "A", encrypted, r.epoch, true); err == nil || dials != 0 {
+	if _, err := r.lookupDNS("home", "web.test", "A", encrypted, r.epoch, true, ""); err == nil || dials != 0 {
 		t.Fatal("accepted an external resolver without an exit")
 	}
-	if _, err := r.lookupDNS("home", "web.test", "A", peer, r.epoch, false); err != nil || dials != 1 {
+	if _, err := r.lookupDNS("home", "web.test", "A", peer, r.epoch, false, ""); err != nil || dials != 1 {
 		t.Fatalf("peer check needs no exit: %v, dials %d", err, dials)
 	}
 }

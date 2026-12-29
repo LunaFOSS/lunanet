@@ -45,6 +45,21 @@ Ghostery TrackerDB         https://github.com/ghostery/trackerdb
 DuckDuckGo Tracker Radar   https://github.com/duckduckgo/tracker-radar
 https://creativecommons.org/licenses/by-nc-sa/4.0/
 
+MAC vendors is an optional download from the IEEE Registration Authority.
+Luna Net indexes organization names and address prefixes from the MA-L,
+MA-M, MA-S and IAB lists on the device. No IEEE lists ship in the APK.
+https://standards.ieee.org/products-programs/regauth/
+
+PORT REFERENCE
+
+Selected TCP and UDP assignments from IANA's Service Name and Transport
+Protocol Port Number Registry (CC0). Luna Net adds short descriptions
+and marks common conventions separately.
+https://www.iana.org/assignments/service-names-port-numbers
+https://www.iana.org/help/licensing-terms
+https://tailscale.com/docs/reference/faq/firewall-ports
+https://www.wireguard.com/quickstart/
+
 ANDROID COMPONENTS UNDER APACHE LICENSE 2.0
 
 androidx.activity:activity:1.11.0

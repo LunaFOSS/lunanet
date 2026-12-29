@@ -46,6 +46,7 @@ type router struct {
 	session       context.Context
 	expire        context.CancelFunc
 	pendingDNS    sync.WaitGroup
+	serviceRuns   sync.Map // request token → *serviceRun
 	claims        map[string]*tailClaims
 }
 

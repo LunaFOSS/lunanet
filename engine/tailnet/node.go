@@ -38,6 +38,7 @@ type Peer struct {
 
 type Status struct {
 	State, URL, Suffix string
+	SelfIPv4           string `json:",omitempty"`
 	ExitReady          bool
 	Peers              []Peer
 }
@@ -216,6 +217,12 @@ func fromStatus(s *ipnstate.Status, exit string) *snapshot {
 	}
 	if s.CurrentTailnet.MagicDNSEnabled {
 		result.Suffix = strings.TrimSuffix(s.CurrentTailnet.MagicDNSSuffix, ".")
+	}
+	for _, ip := range s.TailscaleIPs {
+		if ip.Is4() {
+			result.SelfIPv4 = ip.String()
+			break
+		}
 	}
 	if len(s.Peer) > 0 {
 		result.Peers = make([]Peer, 0, len(s.Peer))

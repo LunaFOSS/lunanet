@@ -44,6 +44,10 @@ The last command lets the local test peer advertise a subnet. Keep that feature 
 
 The race suite exercises simultaneous local WireGuard peers and two independent Tailscale control servers with overlapping identities. Synthetic tests cover map changes during a dial or DNS reply, account storage failures and randomized routing decisions. Android host tests exercise interface replacement and encrypted state through JNI. For changes to routing, capture or networking, check relevant scenarios on a [physical device](DEVICE_TESTS.md) and describe what remains untested.
 
+## Optional Wake-on-LAN relay
+
+On Linux, run `python3 -B tools/test_wake_relay.py -v` when changing the [relay](tools/wake-relay.py) or its packet format. These tests simulate interface changes, sender approval, target approval and repeated requests without contacting a real device. [On-device checks](DEVICE_TESTS.md) cover delivery to a sleeping computer.
+
 ## Before opening a pull request
 
 Explain the user-visible result, the checks you ran and any device-specific behavior you could not verify. Include synthetic examples for routing and filtering changes. Review [the guide](GUIDE.md) and [traffic protections](PROTECTIONS.md) for affected instructions. Contributions to Luna Net are distributed under [GPL-3.0-only](LICENSE).

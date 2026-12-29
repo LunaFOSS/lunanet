@@ -1,5 +1,9 @@
 package com.lunanet.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -14,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -222,5 +227,22 @@ internal fun MainButton(label: String, enabled: Boolean = true, icon: ImageVecto
             Spacer(Modifier.width(8.dp))
         }
         Text(label, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+internal fun CopyAddress(label: String, address: String, detail: String = address) {
+    val context = LocalContext.current
+    Line(label, detail) {
+        CompactAction("Copy $label", Icons.Outlined.ContentCopy) {
+            val message = try {
+                val clip = ClipData.newPlainText(label, address)
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                if (Build.VERSION.SDK_INT < 33) "Copied" else null
+            } catch (_: RuntimeException) {
+                "Couldn’t copy this address."
+            }
+            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
     }
 }

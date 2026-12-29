@@ -12,6 +12,12 @@ DB-IP offers [Country Lite](https://db-ip.com/db/download/ip-to-country-lite), [
 
 [Ghostery TrackerDB](https://github.com/ghostery/trackerdb) and [DuckDuckGo Tracker Radar](https://github.com/duckduckgo/tracker-radar) are separate optional downloads from their publishers. Both datasets use [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), which restricts their use to noncommercial purposes. Neither dataset is bundled in the APK. Luna Net creates local indexes of Ghostery’s explicit domain and organization fields and DuckDuckGo’s domain metrics for the selected regional samples. The indexes are excluded from app configuration backups.
 
+The optional **MAC vendors** database comes from the [IEEE Registration Authority](https://standards.ieee.org/products-programs/regauth/). Luna Net indexes the address prefixes and registered organizations from MA-L, MA-M, MA-S and IAB on your device. The APK and configuration backups exclude these lists.
+
+## Port reference
+
+The offline reference uses selected assignments from the [IANA Service Name and Transport Protocol Port Number Registry](https://www.iana.org/assignments/service-names-port-numbers) under [CC0](https://www.iana.org/help/licensing-terms). Luna Net adds short explanations and labels common conventions separately, including [Tailscale](https://tailscale.com/docs/reference/faq/firewall-ports) and [WireGuard](https://www.wireguard.com/quickstart/).
+
 ## Offline world map
 
 Made with [Natural Earth](https://www.naturalearthdata.com/). The public domain [1:10m Admin 0 map units, version 5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_10m_admin_0_map_units.geojson) are simplified by [tools/traffic_map.py](tools/traffic_map.py) for offline display. The notice check verifies the map in the source tree and APK.

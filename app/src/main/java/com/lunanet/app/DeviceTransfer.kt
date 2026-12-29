@@ -3,13 +3,14 @@ package com.lunanet.app
 import org.json.JSONArray
 import java.util.UUID
 
-private val deviceFields = devicePathFields + setOf("id", "name", "hostname", "virtual", "services", "paths")
+private val deviceFields = devicePathFields + setOf("id", "name", "hostname", "virtual", "services", "paths", "wake")
 private val serviceFields = setOf("id", "name", "protocol", "port")
 
 // The native decoder accepts case variants. A second spelling of "route"
 // could otherwise escape remapping in Kotlin and bind a local tunnel.
 internal fun Doc.checkDeviceFields() {
     require(keys().asSequence().all { it in deviceFields })
+    if (has("wake")) require(getJSONObject("wake").validWake())
     require(!has("paths") || optJSONArray("paths") != null)
     val backups = rows("paths")
     for (path in backups) require(path.keys().asSequence().all { it in devicePathFields })
@@ -76,6 +77,7 @@ internal class DeviceImport(
 }
 
 internal fun Doc.sameSavedDevice(other: Doc): Boolean {
+    if (!sameContent(optJSONObject("wake"), other.optJSONObject("wake"))) return false
     if (id != other.id || virtualAddress(text("virtual")) != virtualAddress(other.text("virtual")) ||
         text("hostname") != other.text("hostname")) return false
     val paths = devicePaths()
@@ -126,7 +128,11 @@ internal fun Doc.importDevices(incoming: Doc, clients: Map<String, String>): Dev
             val target = routes.getOrPut(route) { if (connection(route) != null) newId() else route }
             path.change("route" to target)
         }
-        val copy = device.withDevicePaths(paths).change("id" to copyId)
+        val wake = device.optJSONObject("wake")
+        val relay = wake?.text("route").orEmpty()
+        val remapped = if (relay.isEmpty()) wake else wake?.change("route" to
+            routes.getOrPut(relay) { if (connection(relay) != null) newId() else relay })
+        val copy = device.withDevicePaths(paths).change("id" to copyId, "wake" to remapped)
         copies.add(copy)
         ids[device.id] = copy.id
     }

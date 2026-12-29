@@ -20,6 +20,12 @@ private fun Doc.hasGlobals(cfg: Doc) = globalPolicyFields.all { opt(it) === cfg.
 internal fun Doc.withProtections(cfg: Doc): Doc =
     if (hasGlobals(cfg)) this else change(*globalPolicyFields.map { it to cfg.optJSONArray(it) }.toTypedArray())
 
+// Local tools check the direct-traffic switch and global protections. Leave
+// large rule lists and unrelated device settings out of these requests.
+internal fun Doc.localToolSettings(cfg: Doc) = doc("profile" to doc(
+    "noDirect" to optBoolean("noDirect"), "protections" to cfg.optJSONArray("protections"),
+))
+
 internal fun Doc.payload(profile: Doc, env: Doc) =
     doc("profile" to profile.withProtections(this), "connections" to get("connections"), "env" to env)
 

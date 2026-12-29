@@ -277,7 +277,7 @@ func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, or
 		}
 		lease = &wireLease{l: l}
 	}
-	c, err := l.dialWire(ctx, w, proto, dst.String())
+	c, err := l.dialWire(ctx, w, proto, dst.String(), origin)
 	if err != nil {
 		lease.Close()
 		return nil, err
@@ -287,13 +287,14 @@ func (l *link) dialFor(ctx context.Context, proto string, dst netip.AddrPort, or
 	return lease, nil
 }
 
-func (l *link) dialWire(ctx context.Context, w wirePath, proto, addr string) (net.Conn, error) {
+func (l *link) dialWire(ctx context.Context, w wirePath, proto, addr string, origin socketOrigin) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	start := time.Now()
 	c, err := w.Dial(ctx, proto, addr)
-	if proto == "tcp" && ctx.Err() != context.Canceled && (err == nil || countWireFailure(w, addr, err)) {
+	// A burst of manual probes must not train automatic server selection.
+	if proto == "tcp" && origin.reason != "check" && ctx.Err() != context.Canceled && (err == nil || countWireFailure(w, addr, err)) {
 		l.quality.record(time.Now(), start, err == nil)
 	}
 	return c, err

@@ -219,11 +219,23 @@ A [saved device](GUIDE.md#saved-devices-and-services) binds one virtual IP to an
 
 ## Luna Net’s own traffic
 
+[Test connection](GUIDE.md#test-connection) reads available paths locally. Starting a test can send the name to the displayed resolver and open TCP connections to the chosen service. The server can log these connections even though Luna closes each one without sending application data. A saved device uses its configured path addresses. The test rechecks path eligibility before each attempt and never switches to a backup. Timings stay in memory and the check does not replay captured requests.
+
+[Local services](GUIDE.md#local-services) uses Android’s network-bound DNS-SD browser. Starting a search can reveal the requested service type to the local network. Selecting a result asks Android to resolve the instance. Luna checks direct access and global protections for mDNS multicast before browsing. It stops browsing on pause or a network change. On Android 13 a pending resolution can finish after you leave, and Luna ignores the result. Discovery results stay in memory unless you save them.
+
+[Wake-on-LAN](GUIDE.md#wake-on-lan) exposes the target MAC to devices on the receiving LAN. Local sends require an attached private IPv4 subnet, a matching saved path and permission to use direct traffic. Common private subnets recur on unrelated networks. Use trusted network checks for a stronger restriction. A relay send requires the saved Tailscale network, peer identity and address to match a live peer. The relay sees the MAC and the sender’s Tailscale IP. Luna never sends the same request over another route automatically. Saved-device backups include wake settings. Keep the relay’s sender and MAC lists up to date.
+
+The [Wi-Fi analyzer](GUIDE.md#wi-fi-analyzer) reads Android’s cached scan results when Wi-Fi name access is enabled and Android allows it. The Android **Change Wi-Fi state** permission lets Luna request scans with **Scan now** and **Auto scan**. Neither control changes the network you join. Scan identifiers and signal history stay in memory for the current visit and do not enter Activity, backups or reports. Observation pauses in the background. The analyzer and subnet calculator work without starting a tunnel or contacting an internet service.
+
 Luna Net excludes its own package from the Android VPN so the tunnels can connect. WireGuard endpoint hostnames use system DNS. Tailscale needs network access for sign-in, coordination, peer connections and relays. Your network can see this connection traffic even when direct app access is blocked.
 
 [Manual checks and list downloads](GUIDE.md#tools-and-external-requests) use their selected route outside ordinary per-app rules. The direct access restriction and global protections covering Luna Net still apply. DNS and WHOIS tools check known private destinations even when automatic Tailscale routing is off. Activity captures and exports have [separate privacy and storage controls](GUIDE.md#privacy-and-storage).
 
-[Offline database downloads](GUIDE.md#offline-databases) only start on request. Both DNS and the HTTPS transfer use the selected connection. A stale or lost route stops the transfer. The app does not retry over direct internet. DB-IP or GitHub can see the request for a database and the selected route's public IP. Lookups against installed files happen locally and send no browsing history to a publisher.
+[Website checks](GUIDE.md#website-check) contact one destination per confirmation. Certificate-only mode performs DNS when needed and a TLS handshake. HTTPS checks require successful certificate verification before sending HTTP. HTTP sends the path and query in cleartext. Luna uses a fresh socket on the chosen connection, sends no browser cookies and asks before each redirect. It rejects private addresses from external DNS and requires separate checks for redirects to a different private host. Check URLs and response headers for secrets before sharing results.
+
+[Repeated DNS comparisons](GUIDE.md#compare-dns-servers) send the question to each selected resolver in each round. Stopping or leaving the tool cancels further checks. The [IP and ASN explorer](GUIDE.md#ip-and-asn-explorer) uses installed files and recorded Activity entirely on device.
+
+[Offline database downloads](GUIDE.md#offline-databases) only start on request. Both DNS and the HTTPS transfer use the selected connection. A stale or lost route stops the transfer. The app does not retry over direct internet. DB-IP, GitHub or IEEE can see the request for a database and the selected route's public IP. Lookups against installed files happen locally and send no queried MAC address or browsing history to a publisher.
 
 ## Configuration history
 

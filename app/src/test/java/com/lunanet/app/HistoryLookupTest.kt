@@ -24,6 +24,27 @@ internal class HistoryLookupTest {
     private val entry = HistoryEntry("demo", 30_000, domain = "reader.example", ip = "192.0.2.10",
         visibility = "inferred", route = "home", protocol = "tcp", destPort = 443)
     private val requests = CopyOnWriteArrayList<String>()
+
+    @Test fun connectionChecksUseTheRecordedIpAndPreserveVirtualDeviceOwnership() {
+        val cfg = initial().replace("connections", doc("id" to "home", "kind" to "tail"))
+        val ordinary = requireNotNull(entry.connectionTarget(cfg))
+        assertEquals(entry.ip, ordinary.host)
+        assertEquals("home", ordinary.routeId)
+        assertEquals("", entry.copy(route = "direct").connectionTarget(cfg)?.routeId)
+        assertEquals("", entry.copy(route = "deleted").connectionTarget(cfg)?.routeId)
+        assertNull(entry.copy(protocol = "udp").connectionTarget(cfg))
+        assertNull(entry.copy(dns = true, destPort = 53).connectionTarget(cfg))
+
+        val device = doc("id" to "store", "virtual" to "fd91:7573:2::2")
+        val saved = cfg.replace("devices", device)
+        val alias = entry.copy(ip = "fd91:7573:2:0:0:0:0:2", details = doc("deviceId" to "store",
+            "deviceVirtual" to "fd91:7573:2::2", "deviceIP" to "100.64.0.42").toString())
+        assertEquals("store", alias.connectionTarget(saved)?.deviceId)
+        assertNull(alias.connectionTarget(cfg))
+        assertNull(alias.connectionTarget(cfg.replace("devices", device.change("id" to "different"))))
+        assertEquals("", alias.copy(ip = "100.64.0.42").connectionTarget(saved)?.deviceId)
+    }
+
     private fun showLookup(row: HistoryEntry, request: (String, Doc) -> Doc) {
         ui.setContent {
             LunaTheme(mapOf("accent" to "TEAL")) {

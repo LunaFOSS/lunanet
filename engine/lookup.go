@@ -250,7 +250,7 @@ type lookupResponse struct {
 	Truncated                       bool
 }
 
-func (r *router) lookupDNS(id, value, record, server string, epoch uint64, custom bool) (any, error) {
+func (r *router) lookupDNS(id, value, record, server string, epoch uint64, custom bool, token string) (any, error) {
 	name, err := lookupName(value, record)
 	if err != nil {
 		return nil, err
@@ -287,6 +287,14 @@ func (r *router) lookupDNS(id, value, record, server string, epoch uint64, custo
 	r.mu.RUnlock()
 	if version != epoch || !allowed() {
 		return nil, errLookupChanged
+	}
+	if token != "" {
+		var done func()
+		ctx, done, err = dnsChecks.start(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
 	}
 	route := downloadRoute{id: id, dnsSession: dnsSession{r, ctx, epoch, r.opener(socketOrigin{reason: "check"})}}
 	return route.manualDNS(name, record, server, allowed)

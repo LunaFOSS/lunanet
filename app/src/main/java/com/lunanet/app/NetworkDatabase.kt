@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.util.BitSet
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
@@ -75,7 +76,7 @@ private fun Any?.code(): String? =
 
 internal data class NetworkOwnerRecord(val name: String, val number: String)
 
-// Read the metadata and just the nodes and values needed for one lookup.
+// Lookups read just one branch. Only an explicit operator or ASN search walks the tree.
 // File format v2, https://maxmind.github.io/MaxMind-DB/
 internal class Mmdb(source: File, expected: NetworkDatabase, private val bundled: Boolean = false) {
     private val data = source.inputStream().channel.use { channel ->
@@ -147,12 +148,16 @@ internal class Mmdb(source: File, expected: NetworkDatabase, private val bundled
     fun networkOwner(ip: ByteArray): NetworkOwnerRecord {
         val pos = position(ip) ?: return NetworkOwnerRecord("?", "?")
         owners[pos]?.let { return it }
-        val row = decode(pos)
-        val number = (row["autonomous_system_number"] as? Long)?.takeIf { it in 1..0xffffffffL }
-        val owner = NetworkOwnerRecord(row["autonomous_system_organization"].clean().ifEmpty { "?" },
-            number?.toString() ?: "?")
+        val owner = decodeOwner(pos)
         if (owners.size < 4096) owners.putIfAbsent(pos, owner)
         return owner
+    }
+
+    private fun decodeOwner(pos: Long): NetworkOwnerRecord {
+        val row = decode(pos)
+        val number = (row["autonomous_system_number"] as? Long)?.takeIf { it in 1..0xffffffffL }
+        return NetworkOwnerRecord(row["autonomous_system_organization"].clean().ifEmpty { "?" },
+            number?.toString() ?: "?")
     }
 
     fun country(ip: ByteArray): String {
@@ -165,10 +170,16 @@ internal class Mmdb(source: File, expected: NetworkDatabase, private val bundled
 
     fun find(ip: ByteArray?) = position(ip)?.let(::decode)
 
+    fun prefixLength(ip: ByteArray): Int? {
+        var prefix: Int? = null
+        position(ip) { prefix = it }
+        return prefix
+    }
+
     private fun decode(position: Long) = Decoder(data.duplicate(), treeBytes + 16, end).record(position)
 
     // A null address follows the first nonempty branch for import validation.
-    private fun position(ip: ByteArray?): Long? {
+    private inline fun position(ip: ByteArray?, prefix: (Int) -> Unit = {}): Long? {
         require(ip == null || ip.size == 4 || ip.size == 16)
         val padding = bits - (ip?.size ?: 0) * 8
         if (padding < 0) return null
@@ -180,10 +191,57 @@ internal class Mmdb(source: File, expected: NetworkDatabase, private val bundled
             if (ip == null && offset == nodes) offset = node.link(true)
             if (offset == nodes) return null
             if (offset > nodes) {
+                prefix(maxOf(0, i + 1 - padding))
                 return treeBytes + offset - nodes
             }
         }
         error("Invalid network prefix")
+    }
+
+    // A record can serve thousands of prefixes. Decode it once per search
+    // without filling the live policy cache or collecting a reverse index.
+    fun searchNetworks(
+        checkActive: () -> Unit, matches: (NetworkOwnerRecord) -> Boolean,
+        found: (ByteArray, Int) -> Unit,
+    ) {
+        val rejected = BitSet((end - treeBytes).toInt())
+        val accepted = mutableSetOf<Int>()
+        var visited = 0L
+        val limit = nodes * 6 + 1
+        fun visit(link: Long, bytes: ByteArray, depth: Int) {
+            require(++visited <= limit) // Reject pathological trees with repeated subtrees.
+            if (visited % 1024 == 0L) checkActive()
+            if (link == nodes) return
+            if (bytes.size == 16 && depth >= 32 && !bytes.publicIP()) return
+            if (link > nodes) {
+                val index = (link - nodes).toInt()
+                require(index in 16 until (end - treeBytes).toInt())
+                if (rejected[index]) return
+                if (index !in accepted) {
+                    if (!matches(decodeOwner(treeBytes + index))) {
+                        rejected.set(index)
+                        return
+                    }
+                    if (accepted.size < 4096) accepted += index
+                }
+                found(bytes, depth)
+                return
+            }
+            require(depth < bytes.size * 8)
+            val node = (link * width).toInt()
+            visit(node.link(false), bytes, depth + 1)
+            val i = depth / 8
+            val saved = bytes[i]
+            bytes[i] = (saved.toInt() or (128 shr (depth % 8))).toByte()
+            visit(node.link(true), bytes, depth + 1)
+            bytes[i] = saved
+        }
+        // IPv6 files store IPv4 below ::/96. Walk that branch once as IPv4
+        // and limit the IPv6 pass to the global unicast space used in Activity.
+        var root = 0L
+        if (bits == 128) repeat(96) { if (root < nodes) root = (root * width).toInt().link(false) }
+        visit(root, ByteArray(4), 0)
+        if (bits == 128) visit(0, ByteArray(16), 0)
     }
 
     private fun Int.link(right: Boolean): Long {

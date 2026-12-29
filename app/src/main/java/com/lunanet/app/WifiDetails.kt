@@ -9,7 +9,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 
 @RequiresApi(30)
-private fun WifiInfo.standard(): String? = when (wifiStandard) {
+internal fun wifiStandardName(standard: Int): String? = when (standard) {
     ScanResult.WIFI_STANDARD_LEGACY -> "802.11a/b/g"
     ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4 (802.11n)"
     ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5 (802.11ac)"
@@ -20,7 +20,7 @@ private fun WifiInfo.standard(): String? = when (wifiStandard) {
 }
 
 @RequiresApi(31)
-private fun WifiInfo.security(): String? = when (currentSecurityType) {
+internal fun wifiSecurityName(type: Int): String? = when (type) {
     WifiInfo.SECURITY_TYPE_OPEN -> "Open"
     WifiInfo.SECURITY_TYPE_WEP -> "WEP"
     WifiInfo.SECURITY_TYPE_PSK -> "WPA/WPA2 Personal"
@@ -37,16 +37,11 @@ private fun WifiInfo.security(): String? = when (currentSecurityType) {
     else -> null
 }
 
-private fun band(mhz: Int) = when (mhz) {
-    in 2400..2500 -> "2.4 GHz"
-    in 4900..5924 -> "5 GHz"
-    in 5925..7125 -> "6 GHz"
-    in 58320..70200 -> "60 GHz"
-    else -> ""
-}
+internal data class WifiLink(val ssid: String, val bssid: String?, val frequency: Int, val level: Int?)
+internal data class WifiRadio(val link: WifiLink, val fields: NetworkFields)
 
 @Suppress("DEPRECATION")
-internal fun Context.wifiDetails(caps: NetworkCapabilities, namesAllowed: Boolean, identified: WifiInfo?): NetworkFields {
+internal fun Context.wifiDetails(caps: NetworkCapabilities, namesAllowed: Boolean, identified: WifiInfo?): WifiRadio {
     // Before Android 12 the default link may lack transport info. Newer
     // Android versions supply identifiers via the location-aware callback.
     val legacy = if (Build.VERSION.SDK_INT < 31) try {
@@ -54,28 +49,25 @@ internal fun Context.wifiDetails(caps: NetworkCapabilities, namesAllowed: Boolea
     } catch (_: SecurityException) { null } else null
     val radio = (caps.transportInfo as? WifiInfo) ?: legacy ?: identified
     val identity = if (namesAllowed) identified ?: legacy ?: radio else null
-    return buildList {
-        if (identity != null) {
-            val name = identity.ssid?.removeSurrounding("\"")
-            if (!name.isNullOrBlank() && name != UNKNOWN_WIFI_NAME) add("Network name" to name)
-            usableBssid(identity.bssid)?.let { add("BSSID" to it) }
-        }
-        val rssi = radio?.rssi?.takeIf { it in -126..-1 } ?: caps.signalStrength
-        if (rssi in -126..-1) add("Signal" to "$rssi dBm")
+    val name = identity?.ssid?.removeSurrounding("\"")?.takeUnless { it == UNKNOWN_WIFI_NAME }.orEmpty()
+    val level = radio?.rssi?.takeIf { it in -126..-1 } ?: caps.signalStrength.takeIf { it in -126..-1 }
+    val link = WifiLink(name, usableBssid(identity?.bssid), radio?.frequency ?: 0, level)
+    val fields = buildList {
+        if (name.isNotBlank()) add("Network name" to name)
+        link.bssid?.let { add("BSSID" to it) }
+        level?.let { add("Signal" to "$it dBm") }
         if (radio == null) return@buildList
         if (radio.frequency > 0) {
             val mhz = radio.frequency
-            add("Frequency" to joinFields(band(mhz), "$mhz MHz"))
-            if (Build.VERSION.SDK_INT >= 31) {
-                val channel = ScanResult.convertFrequencyMhzToChannelIfSupported(mhz)
-                if (channel > 0) add("Channel" to channel.toString())
-            }
+            add("Frequency" to joinFields(wifiBand(mhz).title, "$mhz MHz"))
+            wifiChannel(mhz)?.let { add("Channel" to it.toString()) }
         }
-        if (Build.VERSION.SDK_INT >= 30) radio.standard()?.let { add("Standard" to it) }
-        if (Build.VERSION.SDK_INT >= 31) radio.security()?.let { add("Security" to it) }
+        if (Build.VERSION.SDK_INT >= 30) wifiStandardName(radio.wifiStandard)?.let { add("Standard" to it) }
+        if (Build.VERSION.SDK_INT >= 31) wifiSecurityName(radio.currentSecurityType)?.let { add("Security" to it) }
         if (radio.rxLinkSpeedMbps > 0) add("Receive link" to "${radio.rxLinkSpeedMbps} Mbps")
         if (radio.txLinkSpeedMbps > 0) add("Transmit link" to "${radio.txLinkSpeedMbps} Mbps")
         if (radio.rxLinkSpeedMbps <= 0 && radio.txLinkSpeedMbps <= 0 && radio.linkSpeed > 0)
             add("Link speed" to "${radio.linkSpeed} Mbps")
     }
+    return WifiRadio(link, fields)
 }

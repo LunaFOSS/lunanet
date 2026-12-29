@@ -19,6 +19,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Unit) {
     val readWifi = cfg.optBoolean("readWifi")
     var trusted by rememberMenuState(false)
+    var analyzer by rememberMenuState(false)
+    var subnet by rememberMenuState<String?>(null)
     var permissions by rememberMenuState(false)
     var revision by remember { mutableIntStateOf(0) }
     val updates = remember(app, readWifi, revision) { app.networkDetails(readWifi) }
@@ -28,18 +30,26 @@ internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Uni
     }) {
         val info = current
         if (info == null) LinearProgressIndicator() else NetworkSummary(info,
+            calculate = { subnet = it },
             permissions = { permissions = true },
             location = { app.openSettings(Settings.ACTION_LOCATION_SOURCE_SETTINGS) })
-        if (info?.type == LinkType.WIFI || cfg.rows(TRUSTED).isNotEmpty()) {
-            Panel { Line("Trusted networks", "Save current network or check a match", Icons.Outlined.Wifi, { trusted = true }) }
+        Panel {
+            val tool = NetworkTool.WIFI
+            Line(tool.title, tool.detail, tool.icon, { analyzer = true })
+            if (info?.type == LinkType.WIFI || cfg.rows(TRUSTED).isNotEmpty()) {
+                HorizontalDivider()
+                Line("Trusted networks", "Save current network or check a match", Icons.Outlined.Wifi, { trusted = true })
+            }
         }
     }
+    if (analyzer) WifiAnalyzer(app, cfg) { analyzer = false }
+    subnet?.let { SubnetCalculator(it) { subnet = null } }
     if (trusted) TrustedNetworksSheet(app, cfg, { trusted = false })
     if (permissions) PermissionsSheet(app, cfg) { permissions = false }
 }
 
 @Composable
-private fun NetworkSummary(info: CurrentNetwork, permissions: () -> Unit, location: () -> Unit) {
+private fun NetworkSummary(info: CurrentNetwork, calculate: (String) -> Unit, permissions: () -> Unit, location: () -> Unit) {
     val icon = when (info.type) {
         LinkType.WIFI -> Icons.Outlined.Wifi
         LinkType.MOBILE -> Icons.Outlined.SignalCellularAlt
@@ -59,12 +69,23 @@ private fun NetworkSummary(info: CurrentNetwork, permissions: () -> Unit, locati
             if (info.radio.isNotEmpty()) {
                 HorizontalDivider()
                 Details(info.radio)
+                info.wifi?.bssid?.let { MacVendorDetails(it) }
             }
         }
     }, second = {
         if (info.addresses.isNotEmpty()) {
             Section("Local addresses")
-            Panel { Details(info.addresses) }
+            Panel {
+                for ((label, value) in info.addresses) {
+                    if (label == "IPv4" || label == "IPv6") {
+                        for (address in value.lines()) SelectionContainer {
+                            Line(label, address) {
+                                CompactAction("Calculate subnet for $address", Icons.Outlined.Calculate) { calculate(address) }
+                            }
+                        }
+                    } else NetworkField(label, value)
+                }
+            }
         }
         if (info.dns.isNotEmpty()) {
             Section("Android network DNS")

@@ -84,7 +84,7 @@ private fun LongArray.labels(zone: ZoneId): List<ActivityBucket> {
 
 private const val TOP_GROUPS = 5
 
-private fun Sequence<HistoryGroup>.leaders(order: HistoryOrder, checkActive: () -> Unit): List<HistoryGroup> {
+internal fun Sequence<HistoryGroup>.leaders(order: HistoryOrder, checkActive: () -> Unit): List<HistoryGroup> {
     val ranking = compareBy<HistoryGroup> { it.summary.metric(order) }.thenBy { it.summary.count }
         .thenBy { it.summary.up + it.summary.down }.thenByDescending { it.name }
     val top = PriorityQueue(TOP_GROUPS, ranking)

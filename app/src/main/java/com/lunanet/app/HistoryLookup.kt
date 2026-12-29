@@ -94,8 +94,14 @@ internal fun StandaloneLookup(
     Field("Domain or IP address", input,
         placeholder = "e.g. example.org or 192.0.2.1") { if (!busy) input = it }
     val target = remember(input) { parseLookupTarget(input) }
+    if (target == null && input.contains('/')) {
+        Caption("Use Website check for a full URL.")
+        LookupShortcuts(input.trim(), "", chosenRoute.value.orEmpty(), busy)
+        return
+    }
     if (about) {
         val catalog = rememberDomainCatalog()
+        if (target != null) LookupShortcuts(target.value, target.value.takeIf { target.reverse }.orEmpty(), chosenRoute.value.orEmpty(), busy)
         when {
             input.isBlank() -> Caption("Check locations, network operators and services offline.")
             target == null -> RuleWarning("Enter an address without a path or port.")
@@ -112,6 +118,7 @@ internal fun StandaloneLookup(
         return
     }
     LookupOptions(null, target.value, target.reverse, tab == LookupTab.WHOIS, busy, { busy = it }, request, chosenRoute)
+    LookupShortcuts(target.value, target.value.takeIf { target.reverse }.orEmpty(), chosenRoute.value.orEmpty(), busy)
 }
 
 @Composable
@@ -138,11 +145,44 @@ internal fun HistoryLookup(
     val target = selected.takeIf { it in targets } ?: targets.keys.first()
     var busy by remember(entry.id, target) { mutableStateOf(false) }
     var whois by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val chosenRoute = rememberSaveable(entry.id, target) { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LookupTabs(if (whois) LookupTab.WHOIS else LookupTab.DNS, busy) { whois = it == LookupTab.WHOIS }
         if (targets.size > 1) Pick("Name or IP", target, targets) { if (!busy) selected = it }
         else DetailField("Name or IP", target)
-        LookupOptions(entry, target, target != entry.domain, whois, busy, { busy = it }, request)
+        LookupOptions(entry, target, target != entry.domain, whois, busy, { busy = it }, request, chosenRoute)
+        val ip = if (target != entry.domain) target else if (!entry.dns) entry.ip else ""
+        val web = when {
+            entry.dns || entry.destPort !in 1..65535 -> target
+            entry.applicationProtocol == "HTTP" -> "http://" + webHost(target, entry.destPort, 80)
+            entry.applicationProtocol == "TLS" -> webHost(target, entry.destPort, 443)
+            else -> target
+        }
+        LookupShortcuts(web, ip, chosenRoute.value ?: entry.route, busy)
+    }
+}
+
+private fun webHost(host: String, port: Int, standard: Int) =
+    (if (':' in host) "[$host]" else host) + (if (port == standard) "" else ":$port")
+
+@Composable
+private fun LookupShortcuts(web: String, ip: String, route: String, busy: Boolean) {
+    val app = LocalContext.current.applicationContext as? NetApplication ?: return
+    var website by rememberMenuState(false, web)
+    var explorer by rememberMenuState(false, ip)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(enabled = !busy, onClick = { website = true }) { Text(NetworkTool.WEBSITE.title) }
+        if (ip.isNotBlank()) {
+            TextButton(enabled = !busy, onClick = { explorer = true }) { Text(NetworkTool.EXPLORER.title) }
+        }
+    }
+    if (explorer) IpExplorer(ip) { explorer = false }
+    if (website) {
+        val cfg = app.settings.collectAsStateWithLifecycle().value ?: return
+        val env by app.environment.collectAsStateWithLifecycle()
+        val phase by app.phase.collectAsStateWithLifecycle()
+        val profile = app.currentProfile(cfg, env)
+        WebsiteCheck(app, cfg, app.liveProfile(cfg, profile), phase == Phase.ON, web, route) { website = false }
     }
 }
 
@@ -195,8 +235,8 @@ private fun LookupForm(
     var id by rememberSaveable {
         // Keep an explicit route across manual checks. If it goes away,
         // ask the user instead of switching silently to the default.
-        mutableStateOf(entry?.preferredLookupRoute(menu, routes.keys)
-            ?: (chosenRoute?.value ?: menu.text("Default")).takeIf { it in routes }.orEmpty())
+        val preferred = chosenRoute?.value ?: entry?.preferredLookupRoute(menu, routes.keys) ?: menu.text("Default")
+        mutableStateOf(preferred.takeIf { it in routes }.orEmpty())
     }
     val route = routes[id]
     val servers = route?.values(if (registration) "RegistryServers" else "Servers").orEmpty()

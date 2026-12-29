@@ -78,6 +78,28 @@ class NetworkDatabaseTest {
         assertEquals(NetworkOwnerRecord(name, "4000000001"), reader.networkOwner(byteArrayOf(1, 1, 1, 1)))
         assertEquals(NetworkOwnerRecord("?", "?"), reader.networkOwner(byteArrayOf(-1, 0, 0, 1)))
         assertNull(reader.read(byteArrayOf(-1, 0, 0, 1)).asn)
+        assertEquals(1, reader.prefixLength(byteArrayOf(1, 1, 1, 1)))
+        assertNull(reader.prefixLength(byteArrayOf(-1, 0, 0, 1)))
+        val operator = ReportSubject(HistoryField.OPERATOR, name)
+        val number = ReportSubject(HistoryField.ASN, "AS4000000001")
+        val suggestions = reader.explore(ReportSubject(HistoryField.OPERATOR, "EXAMPLE"), true) {}
+        assertEquals(setOf(operator), suggestions.related)
+        val networks = reader.explore(number, false) {}
+        assertEquals(setOf(operator), networks.related)
+        assertEquals("0.0.0.0/1", networks.ipv4.sample.single().cidr)
+        assertEquals("8000::/1", networks.ipv6.sample.single().cidr)
+        assertEquals(setOf(number), reader.explore(operator, false) {}.related)
+        assertTrue(reader.explore(operator.copy(value = "Example"), false) {}.related.isEmpty())
+    }
+
+    @Test fun reverseSearchRejectsACycleOutsideTheImportProbe() {
+        val data = map("autonomous_system_number" to uint(1))
+        val bytes = database("GeoLite2-ASN", data).also { it[5] = 0 }
+        asn.install(directory.root, bytes.inputStream())
+        val reader = Mmdb(asn.file(directory.root), asn)
+        assertThrows(IllegalArgumentException::class.java) {
+            reader.searchNetworks({}, { true }) { _, _ -> }
+        }
     }
 
     @Test fun cityLookupKeepsRegistrationSeparateAndReplacementDoesNotChangeOpenReaders() {

@@ -1,5 +1,6 @@
 package com.lunanet.app
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -8,6 +9,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 
@@ -92,37 +96,103 @@ internal fun ResolverForm(
         if (selected.isNotEmpty()) {
             Caption("Asks each selected server about ${target.value} via the route shown. This check bypasses app rules and filters. There’s no automatic fallback.")
         }
-        key(selected, record) {
-            val scope = rememberCoroutineScope()
-            var checking by remember { mutableIntStateOf(0) }
-            var changed by remember { mutableStateOf(false) }
-            var answers by remember { mutableStateOf<List<Doc?>?>(null) }
-            val label = when {
-                busy -> "Checking server ${checking + 1} of ${selected.size}…"
-                answers != null -> "Compare again"
-                else -> "Compare answers"
-            }
-            MainButton(label, selected.size >= 2 && !busy && !changed) {
-                if (!busy) {
-                    busy = true
-                    checking = 0
-                    answers = null
-                    scope.launch {
-                        try {
-                            answers = compareResolvers(target.value, record, options, selected, request) { checking = it }
-                        } catch (_: InvalidSettings) {
-                            changed = true
-                        } finally {
-                            busy = false
-                        }
-                    }
+        var count by remember { mutableStateOf("1") }
+        var interval by remember { mutableStateOf("30") }
+        if (selected.size >= 2) {
+            Panel {
+                Pick("Checks", count, mapOf("1" to "Once", "5" to "5 checks", "10" to "10 checks", "20" to "20 checks")) {
+                    if (!busy) count = it
                 }
+                if (count != "1") Pick("Interval", interval, mapOf(
+                    "10" to "10 seconds", "30" to "30 seconds", "60" to "1 minute", "300" to "5 minutes",
+                )) { if (!busy) interval = it }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (changed) RuleWarning("Routes or DNS settings changed. Reload and choose your servers again.")
-            answers?.let { ResolverAnswers(record, selected, it) }
+            if (count != "1") Caption("Each check asks all selected servers, then waits for the interval. Tracking stops when you leave the screen.")
+        }
+        key(selected, record, count, interval) {
+            ResolverChecks(target.value, record, options, selected, count.toInt(), interval.toLong() * 1_000, request) { busy = it }
         }
         TextButton({ revision++ }, enabled = !busy) { Text("Reload routes and DNS servers") }
+    }
+}
+
+@Composable
+private fun ResolverChecks(
+    name: String, record: String, menu: ResolverMenu, selected: List<ResolverChoice>, count: Int, intervalMs: Long,
+    request: (String, Doc) -> Doc, setBusy: (Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var job by remember { mutableStateOf<Job?>(null) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableIntStateOf(0) }
+    var nextAt by remember { mutableLongStateOf(0) }
+    var changed by remember { mutableStateOf(false) }
+    var rounds by remember { mutableStateOf(emptyList<ResolverRound>()) }
+    var timeline by remember { mutableStateOf(false) }
+    val repeated = count > 1
+    fun stop() {
+        if (job?.isActive != true) return
+        job?.cancel()
+        pending?.let { request("cancelLookup", doc("id" to it)) }
+    }
+    LifecycleResumeEffect(Unit) {
+        onPauseOrDispose { stop() }
+    }
+    val label = when {
+        job != null -> "Checking server ${checking + 1} of ${selected.size}…"
+        repeated -> "Track changes"
+        rounds.isNotEmpty() -> "Compare again"
+        else -> "Compare answers"
+    }
+    MainButton(label, selected.size >= 2 && job == null && !changed) {
+        if (job != null || lifecycle.currentState != Lifecycle.State.RESUMED) return@MainButton
+        setBusy(true)
+        rounds = emptyList()
+        timeline = repeated
+        job = scope.launch {
+            try {
+                repeat(count) { i ->
+                    if (i > 0) {
+                        nextAt = SystemClock.elapsedRealtime() + intervalMs
+                        delay(intervalMs)
+                        nextAt = 0
+                        if (resolverMenu(name, request) != menu) throw InvalidSettings("Route changed")
+                    }
+                    val round = compareResolvers(name, record, menu, selected, request, { pending = it }) { checking = it }
+                    rounds = rounds + round
+                }
+            } catch (_: InvalidSettings) {
+                ensureActive()
+                changed = true
+            } finally {
+                nextAt = 0
+                job = null
+                setBusy(false)
+            }
+        }
+    }
+    if (changed) RuleWarning("Routes or DNS settings changed. Reload and choose your servers again.")
+    if (!repeated) {
+        if (job != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        rounds.lastOrNull()?.let { ResolverAnswers(record, selected, it.answers) }
+    } else if (timeline) {
+        Sheet("DNS timeline", { stop(); timeline = false }) {
+            Caption(joinFields(name, dnsLookupTypes[record] ?: record))
+            when {
+                changed -> RuleWarning("Routes or DNS settings changed. Reload and choose your servers again.")
+                job != null -> {
+                    if (nextAt > 0) NextCheck(rounds.size, count, nextAt)
+                    else Caption("Check ${rounds.size + 1} of $count · Server ${checking + 1} of ${selected.size}")
+                    MainButton("Stop", onClick = ::stop)
+                }
+                rounds.size < count -> Caption("Stopped · ${rounds.size} of $count checks")
+                else -> Caption("$count checks completed")
+            }
+            if (rounds.isNotEmpty()) ResolverTimeline(record, selected, rounds)
+        }
+    } else if (rounds.isNotEmpty()) {
+        TextButton({ timeline = true }) { Text("Show timeline") }
     }
 }
 

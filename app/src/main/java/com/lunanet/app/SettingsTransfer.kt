@@ -47,7 +47,7 @@ internal class TransferCatalog private constructor(val data: Doc, private val pa
         profiles.associate { it.id to (it.linkedIds().intersect(clients) + aliases.required(it) + it.trustedReferences()) } +
             protections.associate { it.id to (setOf(it.text("requirement")).intersect(clients) + aliases.required(it)) } +
             devices.associate { device ->
-                device.id to (device.devicePaths().map { it.text("route") }.intersect(clients) +
+                device.id to ((device.devicePaths().map { it.text("route") } + device.optJSONObject("wake")?.text("route").orEmpty()).intersect(clients) +
                     device.devicePaths().mapNotNull { it.text("trustedNetwork").ifEmpty { null } })
             }
     }

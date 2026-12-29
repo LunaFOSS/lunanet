@@ -10,6 +10,8 @@ import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,10 +20,13 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 internal fun HistoryDetail(
@@ -73,7 +78,8 @@ internal fun HistoryDetail(
             if (dns && !daily) DnsActivity(entry, info, profile)
         }, second = {
             val canLookUp = domain.isNotBlank() || !dns && ip.isNotBlank() || dnsAnswers.isNotEmpty()
-            if (!daily && (canLookUp || dns)) {
+            val canCheckPort = destPort in 1..65535 && (protocol == "tcp" || protocol == "udp")
+            if (!daily && (canLookUp || dns || canCheckPort)) {
                 DisclosureGroup {
                     if (dns) ResolverDetails(info, capture)
                     else NameEvidence(entry, info, appLabel, history, inspect)
@@ -85,6 +91,13 @@ internal fun HistoryDetail(
                         }
                     }
                     if (canLookUp) Disclosure("DNS and WHOIS") { HistoryLookup(entry) }
+                    if (canCheckPort) {
+                        var reference by rememberMenuState(false, id)
+                        DetailAction("Port reference", "${protocol.uppercase()} $destPort · Common uses",
+                            Icons.AutoMirrored.Outlined.MenuBook) { reference = true }
+                        if (reference) PortReference(destPort, protocol) { reference = false }
+                    }
+                    if (profile != null && !dns && protocol == "tcp") HistoryConnectionTest(entry, profile)
                 }
             }
             DisclosureGroup {
@@ -111,7 +124,8 @@ internal fun HistoryDetail(
                             controls.SaveableStateProvider("bytes") { ByteView(parts, up, down, protocol, pages) }
                         }
                     }
-                    SearchCapturedData { searching = true }
+                    DetailAction("Search captured data", "All pages · Sent and received",
+                        Icons.AutoMirrored.Outlined.ManageSearch) { searching = true }
                 }
             }
         }
@@ -337,16 +351,42 @@ private fun RelatedLinks(entry: HistoryEntry, match: DomainMatch?, appLabel: Str
 }
 
 @Composable
-private fun SearchCapturedData(open: () -> Unit) {
+private fun DetailAction(title: String, detail: String, icon: ImageVector, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(colors.surfaceContainerLow)
         .clickable(role = Role.Button, onClick = open).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
-            Text("Search captured data", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-            Caption("All pages · Sent and received")
+            Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            Caption(detail)
         }
-        Icon(Icons.AutoMirrored.Outlined.ManageSearch, null, tint = colors.primary)
+        Icon(icon, null, tint = colors.primary)
+    }
+}
+
+internal fun HistoryEntry.connectionTarget(cfg: Doc): ConnectionTarget? {
+    if (dns || protocol != "tcp" || destPort !in 1..65535 || ip.isBlank()) return null
+    // Keep a virtual destination tied to its original device. A real IP can
+    // also have a device label, but the app contacted that address directly.
+    val deviceId = virtualAddress(ip)?.let { virtual ->
+        val saved = device ?: return null
+        if (virtualAddress(saved.virtual) != virtual) return null
+        cfg.rows("devices").firstOrNull { it.id == saved.id && virtualAddress(it.text("virtual")) == virtual }?.id
+            ?: return null
+    }.orEmpty()
+    return ConnectionTarget(ip, destPort, cfg.connection(route)?.id.orEmpty(), deviceId)
+}
+
+@Composable
+private fun HistoryConnectionTest(entry: HistoryEntry, profile: Doc) {
+    val app = LocalContext.current.applicationContext as? NetApplication ?: return
+    val cfg = app.settings.collectAsStateWithLifecycle().value ?: return
+    val target = remember(entry.ip, entry.destPort, entry.route, entry.device, cfg) { entry.connectionTarget(cfg) } ?: return
+    var test by rememberMenuState(false, profile.id)
+    DetailAction("Test connection", "New TCP check · Port ${entry.destPort}", Icons.Outlined.Speed) { test = true }
+    if (test) {
+        val phase by app.phase.collectAsStateWithLifecycle()
+        ConnectionTest(app, cfg, app.liveProfile(cfg, profile), phase == Phase.ON, target) { test = false }
     }
 }
 

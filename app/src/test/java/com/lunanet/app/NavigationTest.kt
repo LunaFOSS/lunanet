@@ -87,6 +87,25 @@ internal class NavigationTest {
         ui.onNodeWithText("Home").assertIsSelected()
     }
 
+    @Test fun lookupShortcutsOpenWithTheTargetAndReturnToTheOfflineLookup() {
+        ui.onNode(hasText("Tools") and hasClickAction()).performClick()
+        ui.onNodeWithText("Domain & IP lookup").performClick()
+        val lookup = hasAnyAncestor(dialogWithText("Domain & IP lookup"))
+        val field = ui.onNode(lookup and hasSetTextAction())
+        field.performTextReplacement("192.0.2.42")
+        ui.onNode(lookup and hasText("IP and ASN explorer")).performScrollTo().performClick()
+        ui.onNodeWithText("IP address, ASN or operator").assertTextContains("192.0.2.42")
+        back()
+        field.assertTextContains("192.0.2.42")
+        val url = "https://reader.example/news"
+        field.performTextReplacement(url)
+        ui.onNode(lookup and hasText("Website check")).performScrollTo().performClick()
+        ui.awaitText("Start Luna Net to check a website.")
+        ui.onNodeWithText("Website address").assertTextContains(url)
+        back()
+        field.assertTextContains(url)
+    }
+
     @Test fun homeSearchOpensFeaturesInTheirTabsAndDoesNotLeaveSettingsBehind() {
         fun search(query: String, result: String) {
             ui.onNodeWithContentDescription("Search Luna Net").performClick()
@@ -368,10 +387,10 @@ internal class NavigationTest {
         ui.onNodeWithText("Check public IP").performClick()
         ui.onNodeWithText("Custom IP website (optional)").assertIsDisplayed()
         back()
-        ui.onNodeWithText("Test a rule").performClick()
+        ui.onNodeWithText("Test a rule").performScrollTo().performClick()
         ui.onNodeWithText("DNS lookup").assertIsDisplayed()
         back()
-        ui.onNodeWithText("Domain & IP lookup").performClick()
+        ui.onNodeWithText("Domain & IP lookup").performScrollTo().performClick()
         ui.onNodeWithText("Overview").assertIsSelected()
         ui.onNodeWithText("DNS").performClick()
         ui.onNodeWithText("Go to Home").performClick()

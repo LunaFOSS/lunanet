@@ -30,6 +30,7 @@ type savedDevice struct {
 	devicePath
 	Paths    []devicePath
 	Services []deviceService
+	Wake     *wakeConfig `json:"wake,omitempty"`
 	primary  *savedDevice
 }
 
@@ -145,6 +146,9 @@ func (pr *profile) compileDevices() error {
 		}
 		if err := idx.addPaths(v, pr.shared.trusted); err != nil {
 			return err
+		}
+		if v.Wake != nil && !v.Wake.valid() {
+			return errors.New("Review the Wake-on-LAN configuration")
 		}
 		idx.virtual[v.Virtual] = v
 		if v.Hostname != "" {

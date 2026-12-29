@@ -1,19 +1,15 @@
 package com.lunanet.app
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Rule
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -135,10 +131,11 @@ internal fun SavePeerDevice(app: NetApplication, cfg: Doc, p: Doc, route: String
 }
 
 @Composable
-private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Doc, close: () -> Unit) {
+internal fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Doc, close: () -> Unit) {
     var edit by rememberMenuState(false)
     var service by rememberMenuState<Doc?>(null)
     var addService by rememberMenuState(false)
+    var wake by rememberMenuState(false)
     var rule by rememberMenuState<Doc?>(null)
     Sheet(device.name, close, titleAction = {
         CompactAction("Edit device", Icons.Outlined.Edit) { edit = true }
@@ -146,6 +143,8 @@ private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Do
         PageColumns(first = {
             DeviceConnection(app, cfg, p, device) { edit = true }
             Panel {
+                Line("Wake device", device.wakeLabel(), Icons.Outlined.PowerSettingsNew, { wake = true })
+                HorizontalDivider()
                 Line("Create a rule", joinFields(p.name, device.text("virtual")), Icons.AutoMirrored.Outlined.Rule, {
                     rule = device.deviceRule()
                 })
@@ -165,6 +164,7 @@ private fun SavedDeviceDetails(app: NetApplication, cfg: Doc, p: Doc, device: Do
             SavedDeviceActivity(app, device, p)
         })
     }
+    if (wake) WakeDevice(app, cfg, p, device) { wake = false }
     if (edit) SavedDeviceEditor(app, cfg, p, device, onSaved = { edit = false }, onRemoved = close) { edit = false }
     if (addService) DeviceServiceEditor(app, cfg, p, device) { addService = false }
     service?.let { item ->
@@ -249,7 +249,9 @@ private fun DeviceService(
     app: NetApplication, cfg: Doc, p: Doc, device: Doc, service: Doc, createRule: () -> Unit, close: () -> Unit,
 ) {
     var edit by rememberMenuState(false)
-    var test by rememberMenuState(false)
+    var preview by rememberMenuState(false)
+    var test by rememberMenuState(false, p.id)
+    var reference by rememberMenuState(false, service.id)
     Sheet(service.name, close, titleAction = {
         CompactAction("Edit service", Icons.Outlined.Edit) { edit = true }
     }) {
@@ -257,32 +259,28 @@ private fun DeviceService(
             CopyAddress("Address", device.deviceEndpoint(service))
             DetailField("Device", device.name)
             DetailField("Protocol", service.text("protocol").uppercase())
+            HorizontalDivider()
+            Line("Port reference", service.serviceLabel(), Icons.AutoMirrored.Outlined.MenuBook, { reference = true })
         }
         Panel {
-            Line("Test a new connection", service.serviceLabel(), Icons.Outlined.Science, { test = true })
+            Line("Preview rules", "Simulate this service without sending traffic", Icons.Outlined.Science, { preview = true })
+            if (service.text("protocol") == "tcp") {
+                HorizontalDivider()
+                Line("Test connection", "Check TCP port ${service.optInt("port")} on a chosen path",
+                    Icons.Outlined.Speed, { test = true })
+            }
             HorizontalDivider()
             Line("Create a rule", joinFields(p.name, service.serviceLabel()), Icons.AutoMirrored.Outlined.Rule, createRule)
             HorizontalDivider()
             SavedServiceActivity(app, device, service, p)
         }
     }
-    if (test) Trace(app, cfg, p, deviceEnvironment(app, cfg), { test = false }, device.serviceTarget(service))
-    if (edit) DeviceServiceEditor(app, cfg, p, device, service, onSaved = close) { edit = false }
-}
-
-@Composable
-private fun CopyAddress(label: String, address: String) {
-    val context = LocalContext.current
-    Line(label, address) {
-        CompactAction("Copy $label", Icons.Outlined.ContentCopy) {
-            val message = try {
-                val clip = ClipData.newPlainText(label, address)
-                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-                if (Build.VERSION.SDK_INT < 33) "Copied" else null
-            } catch (_: RuntimeException) {
-                "Couldn’t copy this address."
-            }
-            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        }
+    if (preview) Trace(app, cfg, p, deviceEnvironment(app, cfg), { preview = false }, device.serviceTarget(service))
+    if (reference) PortReference(service.optInt("port"), service.text("protocol")) { reference = false }
+    if (test) {
+        val phase by app.phase.collectAsStateWithLifecycle()
+        val target = ConnectionTarget(device.text("virtual"), service.optInt("port"), deviceId = device.id)
+        ConnectionTest(app, cfg, app.liveProfile(cfg, p), phase == Phase.ON, target) { test = false }
     }
+    if (edit) DeviceServiceEditor(app, cfg, p, device, service, onSaved = close) { edit = false }
 }

@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-private fun Doc.checkSavedDevice(id: String, original: Doc?) {
+internal fun Doc.checkSavedDevice(id: String, original: Doc?) {
     if (rows("devices").firstOrNull { it.id == id } !== original)
         throw InvalidSettings("This device changed. Open it again to review the latest settings.")
 }
@@ -20,13 +20,13 @@ private fun Doc.checkSavedDevice(id: String, original: Doc?) {
 @Composable
 internal fun SavedDeviceEditor(
     app: NetApplication, cfg: Doc, p: Doc, existing: Doc? = null, peerRoute: String = "", peer: Doc? = null,
-    onSaved: (String) -> Unit, onRemoved: () -> Unit = {}, close: () -> Unit,
+    onSaved: (String) -> Unit, onRemoved: () -> Unit = {}, suggestion: Doc? = null, close: () -> Unit,
 ) {
     val original = retain { existing }
     val env = deviceEnvironment(app, cfg)
     val links by app.links.collectAsStateWithLifecycle()
     var draft by retain {
-        mutableStateOf(original ?: doc(
+        mutableStateOf(original ?: suggestion ?: doc(
             "id" to newId(),
             "name" to peer?.text("Name")?.substringBefore('.'),
             "ip" to peer?.values("IPs")?.firstOrNull(),
@@ -69,6 +69,12 @@ internal fun SavedDeviceEditor(
     Sheet(if (original == null) "Add device" else "Edit device", close) {
         PageColumns(first = {
             Field("Device name", draft.name, placeholder = "e.g. Home NAS") { set("name", it) }
+            suggestion?.rows("services")?.singleOrNull()?.let { item ->
+                Toggle("Include ${item.name}", "${item.text("protocol").uppercase()} · Port ${item.optInt("port")}",
+                    draft.has("services")) { include ->
+                    draft = draft.change("services" to suggestion.optJSONArray("services").takeIf { include })
+                }
+            }
             Field("Hostname (optional)", draft.text("hostname"), placeholder = "e.g. nas or nas.home", trailingIcon = {
                 HelpButton("Using a hostname") {
                     Line("On this phone", "Luna answers standard DNS lookups for this exact name with the virtual IP in all profiles.")
@@ -98,6 +104,8 @@ internal fun SavedDeviceEditor(
             else if (original != null && useOld && checked != null && issue == null) {
                 updated.accessChange(original, cfg)?.let { Caption(it) }
             }
+            if (original?.has("wake") == true && validIP && !useOld)
+                RuleWarning("All device addresses changed. Saving will clear Wake-on-LAN settings for the old device.")
             if (validIP && !manual && automatic == "") RuleWarning("No free virtual IP found. Choose an address under Virtual IP.")
             else if (issue != null && (paths.size > 1 || ip.isNotEmpty() && routes.first().isNotEmpty()) && draft.name.isNotBlank() &&
                 (automatic != null || manual)) RuleWarning(issue)
@@ -108,7 +116,7 @@ internal fun SavedDeviceEditor(
                 val next = current.saveDevice(updated)
                 if (requested.keys.any { it in routes }) next.updateProfile(p.id) { it.connectChosen(requested, routes) } else next
             }
-            if (original != null) RemoveAction(app, "device",
+            if (original != null) RemoveDeviceItem(app, "device",
                 "Remove ${original.name} and its saved services? Luna will keep $oldAlias blocked. Activity and rules stay in place.",
                 onRemoved) { current ->
                 current.checkSavedDevice(original.id, original)
@@ -132,12 +140,13 @@ private fun Doc.accessChange(original: Doc, cfg: Doc): String? {
 @Composable
 internal fun DeviceServiceEditor(
     app: NetApplication, cfg: Doc, p: Doc, device: Doc,
-    service: Doc? = null, onSaved: (() -> Unit)? = null, close: () -> Unit,
+    service: Doc? = null, onSaved: (() -> Unit)? = null, suggestion: Doc? = null, close: () -> Unit,
 ) {
     val original = retain { device }
-    var name by retain { mutableStateOf(service?.name.orEmpty()) }
-    var protocol by retain { mutableStateOf(service?.text("protocol") ?: "tcp") }
-    var port by retain { mutableStateOf(service?.text("port").orEmpty()) }
+    val initial = service ?: suggestion
+    var name by retain { mutableStateOf(initial?.name.orEmpty()) }
+    var protocol by retain { mutableStateOf(initial?.text("protocol") ?: "tcp") }
+    var port by retain { mutableStateOf(initial?.text("port").orEmpty()) }
     val id = retain { service?.id ?: newId() }
     val updated = original.replace("services", doc("id" to id, "name" to name.trim(),
         "protocol" to protocol, "port" to (port.toIntOrNull() ?: 0)))
@@ -155,7 +164,7 @@ internal fun DeviceServiceEditor(
             current.checkSavedDevice(original.id, original)
             current.saveDevice(updated)
         }
-        if (service != null) RemoveAction(app, "service",
+        if (service != null) RemoveDeviceItem(app, "service",
             "Remove ${service.name} from ${original.name}? Existing rules stay in place.", finish) { current ->
             current.checkSavedDevice(original.id, original)
             current.saveDevice(original.without("services", service.id))
@@ -164,7 +173,7 @@ internal fun DeviceServiceEditor(
 }
 
 @Composable
-private fun RemoveAction(app: NetApplication, kind: String, message: String, close: () -> Unit, edit: (Doc) -> Doc) {
+internal fun RemoveDeviceItem(app: NetApplication, kind: String, message: String, close: () -> Unit, edit: (Doc) -> Doc) {
     var confirm by rememberMenuState(false)
     var saving by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }

@@ -32,7 +32,8 @@ private fun networkRecords(ip: String): Map<NetworkDatabase, NetworkRecord?> {
 }
 
 @Composable
-internal fun NetworkOwner(ip: String, label: String = "Country", showUnknown: Boolean = false) {
+internal fun NetworkOwner(ip: String, label: String = "Country", showUnknown: Boolean = false,
+    showOperator: Boolean = true) {
     if (ip.isBlank()) return
     val records = networkRecords(ip)
     if (records.isEmpty()) return
@@ -54,7 +55,7 @@ internal fun NetworkOwner(ip: String, label: String = "Country", showUnknown: Bo
         DetailField("Time zone", city.timeZone)
     }
     (country?.registeredCountry ?: city?.registeredCountry)?.let { DetailField("Registered in", countryLabel(it)) }
-    DetailField("Operator", joinFields(operator, number))
+    if (showOperator) DetailField("Operator", joinFields(operator, number))
     if (country == null || network == null) HistoryCaption("Offline IP database unavailable")
 }
 

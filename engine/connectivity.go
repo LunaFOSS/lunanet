@@ -34,14 +34,6 @@ type observation struct {
 	Duration          int64
 }
 
-var connectivityChecks sync.Map // request UUID → context.CancelFunc
-
-func cancelConnectivity(token string) {
-	if cancel, ok := connectivityChecks.Load(token); ok {
-		cancel.(context.CancelFunc)()
-	}
-}
-
 func (r *router) connectivityOptions(id string) (any, error) {
 	f, err := r.diagnosticRoute(id)
 	if err != nil {
@@ -68,12 +60,11 @@ func (r *router) checkConnectivity(check connectivityRequest) (any, error) {
 		f.servers = []string{check.Server}
 	}
 
-	ctx, cancel := context.WithCancel(f.ctx)
-	defer cancel()
-	if _, busy := connectivityChecks.LoadOrStore(check.Token, cancel); busy {
-		return nil, errOffline
+	ctx, done, err := connectivityChecks.start(f.ctx, check.Token)
+	if err != nil {
+		return nil, err
 	}
-	defer connectivityChecks.Delete(check.Token)
+	defer done()
 	f.ctx = ctx
 	observations := f.probe(check)
 	if ctx.Err() != nil {

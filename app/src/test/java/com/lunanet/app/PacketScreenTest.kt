@@ -152,6 +152,11 @@ internal class PacketScreenTest {
         ui.onNodeWithText("DNS and WHOIS").performScrollTo().performClick()
         ui.onNodeWithText("WHOIS").assertDoesNotExist()
         ui.onNodeWithText("120 seconds").assertExists()
+        ui.onNodeWithText("Test connection").performScrollTo().performClick()
+        ui.awaitText("Start Luna Net to check a connection.")
+        ui.onNodeWithText("Host or IP address").assertTextContains(entry.ip)
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("120 seconds").assertExists()
     }
 
     @Test fun liveCaptureStartsFromToolsAndKeepsStopControlsInHistory() {

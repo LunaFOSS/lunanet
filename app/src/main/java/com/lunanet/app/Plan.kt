@@ -40,6 +40,8 @@ internal fun Doc.hasDeviceOn(route: String) = rows("devices").any { device ->
     device.devicePaths().any { it.text("route") == route }
 }
 
+internal fun Doc.hasWakeRelayOn(route: String) = rows("devices").any { it.optJSONObject("wake")?.text("route") == route }
+
 internal fun Doc.canRelease(profile: Doc, previous: Doc) =
     previous.isVpn && !previous.matchesConnection(profile.internet) && !profile.refersTo(previous) && !hasDeviceOn(previous.id)
 

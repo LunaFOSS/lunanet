@@ -266,7 +266,7 @@ private fun tailPathStatus(link: Doc?, ip: InetAddress): DevicePathStatus {
     return DevicePathStatus(if (subnet) null else "No matching Tailscale device or subnet")
 }
 
-private fun Doc.localPathIssue(env: Doc, ip: InetAddress): String? {
+internal fun Doc.localPathIssue(env: Doc, ip: InetAddress): String? {
     val wifi = env.text("network") == "wifi"
     if (optBoolean("anyWifi") && !wifi) return "Waiting for Wi-Fi"
     if (has("trustedNetwork")) {
@@ -300,7 +300,8 @@ internal fun Doc.saveDevice(device: Doc): Doc {
     val saved = device.change("name" to device.name.trim(), "hostname" to device.text("hostname").trim().lowercase().removeSuffix("."))
     deviceProblem(saved)?.let { throw InvalidSettings(it) }
     val old = rows("devices").firstOrNull { it.id == saved.id }
-    if (old != null && !old.sharesDeviceEndpoint(saved)) return removeDevice(old.id).replace("devices", saved.change("id" to newId()))
+    if (old != null && !old.sharesDeviceEndpoint(saved))
+        return removeDevice(old.id).replace("devices", saved.change("id" to newId(), "wake" to null))
     val base = if (old != null && virtualAddress(old.text("virtual")) != virtualAddress(saved.text("virtual")))
         retireAddress(old) else this
     return base.replace("devices", saved)

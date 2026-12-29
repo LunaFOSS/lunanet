@@ -43,6 +43,7 @@ private fun TransferReview.groups(): Map<String, List<SettingItem>> = buildMap {
         val count = device.rows("services").size
         val label = joinFields(device.text("hostname"), device.text("virtual"),
             when (count) { 0 -> ""; 1 -> "1 service"; else -> "$count services" },
+            if (device.has("wake")) "Wake-on-LAN · Includes MAC address" else "",
             if (device.id in keptDevices) "Already saved · Keeps original paths" else "")
         val paths = device.devicePaths().joinToString("\n") { path ->
             joinFields(path.text("ip"), file.data.deviceRouteLabel(path), path.deviceWifiLabel(file.data))

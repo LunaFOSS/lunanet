@@ -150,6 +150,10 @@ internal class CurrentNetworkTest {
         ui.onNodeWithText("Gateway").assertExists()
         ui.onNodeWithText("resolver.example").assertExists()
         ui.preview("current-network-wifi", isDialog())
+        ui.onNodeWithContentDescription("Calculate subnet for 192.0.2.8/24").performClick()
+        ui.onNodeWithText("Address or subnet").assertTextContains("192.0.2.8/24")
+        ui.onNodeWithText("192.0.2.0/24").assertExists()
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Interface").performScrollTo().performClick()
         ui.onNodeWithText("1500 bytes").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Routes").performScrollTo().performClick()

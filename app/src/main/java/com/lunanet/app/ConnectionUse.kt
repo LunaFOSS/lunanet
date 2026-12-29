@@ -44,6 +44,7 @@ internal fun Doc.connectionUse(p: Doc, c: Doc): String = with(ConnectionUse(p, c
         if (isWireHop(c.id)) add("Chain hop")
         if (privateDevices) add("Private devices")
         if (hasDeviceOn(c.id)) add("Saved devices")
+        if (c.isTail && hasWakeRelayOn(c.id)) add("Wake-on-LAN")
         if (dns) add("DNS")
         if (backup) add("Backup")
         if (dnsBackup) add("DNS backup")
@@ -81,6 +82,7 @@ internal fun Doc.disconnectWarning(p: Doc, c: Doc, running: Boolean): String? {
         })
         if (hasDeviceOn(c.id)) add("Saved devices need another path while this network is off.")
         else if (use.privateDevices) add("Private devices on ${c.name} may become unreachable.")
+        if (c.isTail && hasWakeRelayOn(c.id)) add("Wake-on-LAN relays on this network will be unavailable.")
         // DNS has its own fallback even when it follows the default connection.
         val followsDefault = dns == "route" && lostDefault
         val magic = c.isTail && p.text("resolver").isEmpty()
@@ -131,6 +133,8 @@ internal fun Doc.removalDetails(profile: Doc, c: Doc, disconnect: Boolean, signi
     return listOfNotNull("$action $scope? $data", impact,
         if (impact == null && hasDeviceOn(c.id))
             "Saved devices lose this path. Devices with no other path stay blocked." else null,
+        if (impact == null && c.isTail && hasWakeRelayOn(c.id))
+            "Choose a new relay in the affected devices’ Wake-on-LAN settings." else null,
         if (rows("protections").any { it.text("requirement") == c.id })
             "Global protections keep this requirement. Choose a replacement in Rules → Firewall → Global protections." else null,
         if (status) "Rules that check its status will block matching traffic until you change or remove the condition." else null,

@@ -351,7 +351,7 @@ func TestTailnetLocalRegistration(t *testing.T) {
 	register(n.server)
 	wait(n, func() bool { return n.Status().State == "Running" })
 	original, _ := n.server.TailscaleIPs()
-	if !original.IsValid() || n.Status().Suffix != "lab.ts.net" {
+	if !original.IsValid() || n.Status().SelfIPv4 != original.String() || n.Status().Suffix != "lab.ts.net" {
 		t.Fatal("missing identity or MagicDNS suffix")
 	}
 	n.NetworkChanged()

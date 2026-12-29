@@ -3,7 +3,9 @@ package com.lunanet.app
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -119,5 +121,108 @@ internal class ResolverComparisonTest {
         assertEquals(AnswerComparison.DIFFERENT, compareAnswers("TXT", listOf(reply("TXT", "Ab"), reply("TXT", "ab")))["TXT"])
         val partial = reply("TXT", "Ab", truncated = true)
         assertEquals(AnswerComparison.INCOMPLETE, compareAnswers("TXT", listOf(partial, partial))["TXT"])
+    }
+
+    private fun round(at: Long, vararg replies: Doc?) =
+        ResolverRound(at, replies.map { ResolverReply(it, at) })
+
+    @Test fun timelineTracksCompleteAnswersThroughFailuresAndAgesEachFamilySeparately() {
+        val original = reply("A", "192.0.2.3", "192.0.2.4")
+        val reordered = reply("A", "192.0.2.4", "192.0.2.3", ttl = 45)
+        val next = reply("A", "192.0.2.5", ttl = 12)
+        val combined = doc("answers" to JSONArray(listOf(
+            next.rows("answers").single(), reply("AAAA", "2001:db8::1", ttl = 35)
+                .rows("answers").single().change("Duration" to 2_500),
+        )))
+        val rounds = listOf(round(10_000, original, next), round(20_000, reordered, null),
+            round(30_000, null, next), round(40_000, combined, next))
+        val snapshots = resolverTimeline("A", rounds)
+        assertEquals(listOf(AnswerComparison.DIFFERENT, AnswerComparison.INCOMPLETE,
+            AnswerComparison.INCOMPLETE, AnswerComparison.MATCH), snapshots.map { it.result })
+        assertFalse(snapshots[1].samples.first().changed)
+        assertNull(snapshots[2].samples.first().group)
+        assertTrue(snapshots.last().converged)
+        assertTrue(snapshots.last().samples.first().changed)
+        assertFalse(snapshots.last().samples.last().changed)
+        assertEquals(7L, snapshots.last().samples.first().remaining(43_000))
+        assertEquals(9L, snapshots.last().samples.last().remaining(43_000))
+        val ipv6 = resolverTimeline("AAAA", rounds).last()
+        assertEquals(AnswerComparison.INCOMPLETE, ipv6.result)
+        assertFalse(ipv6.converged)
+        assertEquals(32L, ipv6.samples.first().remaining(43_000))
+        assertEquals(0L, ipv6.samples.first().remaining(79_000))
+    }
+
+    @Test fun inspectAnEarlierRoundAndReturnToTheLatestCompleteComparison() {
+        val options = runBlocking { resolverMenu("reader.example") { _, _ -> menu(4) } }
+        val selected = options.routes.map { ResolverChoice(it, it.servers.single()) }
+        val a = reply("A", "192.0.2.2", ttl = 30)
+        val b = reply("A", "192.0.2.3", ttl = 90)
+        val rounds = listOf(round(10_000, a, b), round(20_000, reply("A", "192.0.2.2", ttl = 20), null),
+            round(30_000, b, b))
+        ui.setContent {
+            LunaTheme(mapOf("theme" to "DARK")) {
+                Surface { Page { ResolverTimeline("A", selected, rounds) } }
+            }
+        }
+        ui.onNodeWithText("Servers now agree").assertIsDisplayed()
+        ui.preview("dns-timeline")
+        ui.onNodeWithText("30s").performClick()
+        ui.onNodeWithText("Check 1 ·", substring = true).assertExists()
+        ui.onNodeWithText("192.0.2.2", substring = true).assertExists()
+        ui.onNodeWithText("Return to latest").performClick()
+        ui.onNodeWithText("Check 3 ·", substring = true).assertExists()
+        ui.onNodeWithText("192.0.2.2", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun stoppingATimelineCancelsTheActiveRequestAndAllRemainingQueries() {
+        val requests = CopyOnWriteArrayList<Doc>()
+        val cancelled = CountDownLatch(1)
+        val localMenu = menu(4)
+        localMenu.rows("Routes").first().put("Servers", JSONArray(listOf(configured, custom)))
+        ui.setContent {
+            LunaTheme(emptyMap()) {
+                Surface {
+                    Page {
+                        ResolverForm("reader.example", "A", null, null) { op, args ->
+                            when (op) {
+                                "lookupOptions" -> localMenu
+                                "lookupDNS" -> {
+                                    requests += args
+                                    if (requests.size == 3) check(cancelled.await(10, TimeUnit.SECONDS))
+                                    reply("A", "192.0.2.7")
+                                }
+                                "cancelLookup" -> {
+                                    if (args.id == requests.last().text("token")) cancelled.countDown()
+                                    doc()
+                                }
+                                else -> error(op)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui.awaitText("Add DNS server")
+        for (server in listOf(configured, custom)) {
+            ui.onNodeWithText("Add DNS server").performScrollTo().performClick()
+            ui.onNodeWithText(server.resolverLabel()).performScrollTo().performClick()
+        }
+        ui.onNodeWithText("Once").performScrollTo().performClick()
+        ui.onNodeWithText("5 checks").performClick()
+        ui.onNodeWithText("30 seconds").performScrollTo().performClick()
+        ui.onNodeWithText("10 seconds").performClick()
+        assertTrue(requests.isEmpty())
+        ui.onNodeWithText("Track changes").performScrollTo().performClick()
+        ui.awaitText("1 of 5 checks", substring = true)
+        assertEquals(2, requests.size)
+        ui.mainClock.advanceTimeBy(10_100)
+        ui.waitUntil(5_000) { requests.size == 3 }
+        ui.onNodeWithText("Stop").performClick()
+        ui.awaitText("Stopped", substring = true)
+        assertEquals(0L, cancelled.count)
+        ui.mainClock.advanceTimeBy(20_000)
+        assertEquals(listOf(configured, custom, configured), requests.map { it.text("server") })
+        assertEquals(3, requests.map { it.text("token") }.distinct().size)
     }
 }

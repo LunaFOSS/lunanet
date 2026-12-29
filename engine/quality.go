@@ -25,14 +25,15 @@ type tunnelQuality struct {
 
 func (q *tunnelQuality) degraded() bool { return q != nil && q.Streak >= 2 }
 
-func countWireFailure(w wirePath, addr string, err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNREFUSED) {
-		return false
-	}
+func connectionRefused(err error) bool {
 	// gonet wraps a refusal as a plain error. The remote service answered,
 	// so choosing a different tunnel won't necessarily help.
 	var op *net.OpError
-	if errors.As(err, &op) && op.Err.Error() == (&tcpip.ErrConnectionRefused{}).String() {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &op) && op.Err.Error() == (&tcpip.ErrConnectionRefused{}).String()
+}
+
+func countWireFailure(w wirePath, addr string, err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || connectionRefused(err) {
 		return false
 	}
 	target, parseErr := netip.ParseAddrPort(addr)

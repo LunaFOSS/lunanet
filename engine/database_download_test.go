@@ -52,6 +52,31 @@ func TestDatabaseArchives(t *testing.T) {
 	}
 }
 
+func TestDatabaseVendorListsStayTogetherAndStopAtFirstFailure(t *testing.T) {
+	for _, failed := range []int{-1, 2} {
+		list := []string{"oui/oui.csv", "oui28/mam.csv", "oui36/oui36.csv", "iab/iab.csv"}
+		calls := 0
+		var downloaded bytes.Buffer
+		_, err := publisher("mac").download(time.Now(), "", &downloaded, func(url string) (*http.Response, error) {
+			if url != "https://standards-oui.ieee.org/"+list[calls] {
+				t.Fatalf("unexpected download %q", url)
+			}
+			calls++
+			if calls == failed {
+				return nil, errDatabaseRoute
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("rows")), ContentLength: 4}, nil
+		})
+		if failed < 0 {
+			if err != nil || downloaded.String() != strings.Repeat("rows\n", len(list)) {
+				t.Fatalf("combined download: %q, %v", downloaded.String(), err)
+			}
+		} else if err != errDatabaseRoute || calls != failed {
+			t.Fatalf("continued after route failure: %d requests, %v", calls, err)
+		}
+	}
+}
+
 func TestDatabaseMatchesVersionLocallyBeforeStreaming(t *testing.T) {
 	now := time.Date(2027, 3, 31, 12, 0, 0, 0, time.UTC)
 	tag := strings.Repeat("0123456789abcdef", 4)

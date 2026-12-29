@@ -30,13 +30,16 @@ func call(data []byte, fd int) (any, error) {
 		Action         string
 		Seconds        int
 		Scope          *accessScope
-		ID, URL        string
+		ID, URL, Token string
 		Record, Server string
 		Custom         bool
 		Version        string
 		Epoch          uint64
 		Cache          dnsCacheFilter
 		Check          connectivityRequest
+		Service        serviceRequest
+		Website        websiteRequest
+		Wake           wakeRequest
 		Settings       settings
 		Packet         packet
 		Rows           []replayRow
@@ -77,7 +80,23 @@ func call(data []byte, fd int) (any, error) {
 	case "domainInfo":
 		return domainInfo(req.Text, req.Settings.Profile.Lists)
 	case "lookupDNS":
-		return r.lookupDNS(req.ID, req.Text, req.Record, req.Server, req.Epoch, req.Custom)
+		return r.lookupDNS(req.ID, req.Text, req.Record, req.Server, req.Epoch, req.Custom, req.Token)
+	case "cancelLookup":
+		dnsChecks.cancel(req.ID)
+		return nil, nil
+	case "websiteOptions":
+		return r.websiteOptions(req.Website.URL), nil
+	case "discoveryAllowed":
+		return map[string]bool{"allowed": r.discoveryAllowed(&req.Settings.Profile)}, nil
+	case "wakeOptions":
+		return r.prepareWake(&req.Settings.Profile, req.Wake)
+	case "wakeRelay":
+		return nil, r.wakeRelay(req.Wake, req.Epoch)
+	case "checkWebsite":
+		return r.checkWebsite(req.Website)
+	case "cancelWebsite":
+		websiteChecks.cancel(req.ID)
+		return nil, nil
 	case "registration":
 		menu := r.lookupOptions(req.Text, false)
 		if menu.Registration == "" || menu.Epoch != req.Epoch {
@@ -88,10 +107,19 @@ func call(data []byte, fd int) (any, error) {
 		return r.fetch(req.ID, req.URL)
 	case "connectivityOptions":
 		return r.connectivityOptions(req.ID)
+	case "serviceOptions":
+		return r.serviceOptions(req.Service), nil
+	case "startServiceTest":
+		return nil, r.startServiceTest(req.Service)
+	case "serviceRound":
+		return r.serviceRound(req.ID)
+	case "stopServiceTest":
+		r.stopServiceTest(req.ID)
+		return nil, nil
 	case "checkConnectivity":
 		return r.checkConnectivity(req.Check)
 	case "cancelConnectivity":
-		cancelConnectivity(req.ID)
+		connectivityChecks.cancel(req.ID)
 		return nil, nil
 	case "downloadDatabase":
 		file := fd

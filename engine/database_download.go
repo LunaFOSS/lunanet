@@ -23,6 +23,8 @@ type databaseSource struct {
 	limit      int64
 }
 
+const ieeeHost = "standards-oui.ieee.org"
+
 type databaseResult struct {
 	Version string `json:"version"`
 	Current bool   `json:"current"`
@@ -38,6 +40,8 @@ func publisher(kind string) databaseSource {
 		return databaseSource{"codeload.github.com", "/ghostery/trackerdb/zip/refs/heads/main", 32 << 20}
 	case "radar":
 		return databaseSource{"codeload.github.com", "/duckduckgo/tracker-radar/zip/refs/heads/main", 256 << 20}
+	case "mac":
+		return databaseSource{ieeeHost, "", 8 << 20}
 	}
 	return databaseSource{}
 }
@@ -97,6 +101,24 @@ func (r *router) downloadDatabase(id, kind, token, installed string, epoch uint6
 }
 
 func (s databaseSource) download(now time.Time, installed string, dst io.Writer, get func(string) (*http.Response, error)) (databaseResult, error) {
+	if s.host == ieeeHost {
+		// Preserve the four CSV headers. Android requires every registry
+		// before publishing the new index, even on the first download.
+		for _, path := range []string{"/oui/oui.csv", "/oui28/mam.csv", "/oui36/oui36.csv", "/iab/iab.csv"} {
+			s.path = path
+			if _, err := s.archive(now, "", dst, get); err != nil {
+				return databaseResult{}, err
+			}
+			if _, err := io.WriteString(dst, "\n"); err != nil {
+				return databaseResult{}, errDatabaseFile
+			}
+		}
+		return databaseResult{}, nil
+	}
+	return s.archive(now, installed, dst, get)
+}
+
+func (s databaseSource) archive(now time.Time, installed string, dst io.Writer, get func(string) (*http.Response, error)) (databaseResult, error) {
 	// The day may be absent in the previous month. Advance from the first.
 	now = now.UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)

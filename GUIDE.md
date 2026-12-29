@@ -166,6 +166,8 @@ Use **Network → Saved devices → Add device** to give a private server its ow
 3. Save the device. While Luna is running, use its hostname or virtual IP in your app. Tap the copy button beside either value. Use the IP if the app handles its own DNS. For HTTPS, use a hostname covered by the server’s certificate.
 4. Under **Add service**, give a TCP or UDP port a name. Open the service to copy its address or create a rule for its virtual IP, protocol and port. Port 53 is reserved for DNS. Naming a service leaves access to other ports unchanged.
 
+You can also [find an advertised service](#local-services) and save it from Tools. For a supported computer, open **Wake device** to configure [Wake-on-LAN](#wake-on-lan). Replacing all device endpoints clears its wake settings. Changing the path order keeps them.
+
 **One file server at home and away.** Open its Tailscale peer and tap **Save device**, or edit an existing saved device. Select **Prefer home Wi-Fi** and enter the server’s local IP. Under **Use local IP on**, choose which networks can reach the server outside the VPN.
 
 - **Trusted network** requires a [saved network](#trusted-networks) to match. For example, save *Home* with both a Wi-Fi name and an access point ID to require both before trying the local address.
@@ -181,11 +183,13 @@ Save the device and use its virtual IP or saved hostname, such as `files.home`, 
 
 Two different servers can also share a private IP such as `192.168.1.42`. Save them as separate devices on their respective networks and assign distinct virtual addresses. A connection to the original IP or a peer’s usual MagicDNS name still follows ordinary routing rules.
 
-Open the saved device or its Tailscale peer to see **Active now**. Tap a path and open a connection to see why Luna chose that route when it started. **Access paths** shows current availability, which can change during a transfer. The peer’s Tailscale link can be idle while the local path carries traffic. For retained activity, open the saved device and check **Traffic by path**, **Traffic by service**, **Observed responses** or **Device report**. In **Activity**, use **Device path** to filter or group the records. Luna sends no availability probes.
+Open the saved device or its Tailscale peer to see **Active now**. Tap a path and open a connection to see why Luna chose that route when it started. **Access paths** shows current availability, which can change during a transfer. The peer’s Tailscale link can be idle while the local path carries traffic. For retained activity, open the saved device and check **Traffic by path**, **Traffic by service**, **Observed responses** or **Device report**. In **Activity**, use **Device path** to filter or group the records. These reports use observed traffic without sending availability probes.
 
 While Luna Net is running, expand **New connection** on the saved device. Compare the first path Luna would try with **Active now**. A transfer opened on Tailscale can stay there even after local access becomes available. Check the reason beside each skipped path and open **Test another connection** to change the app, service or network. This preview sends no requests to the server.
 
-The example uses the app, protocol, port and recorded app state of the open virtual connection with the most traffic. With no such connection, Luna uses your first saved service or TCP port 443 with the app unidentified. You can also open a saved service and choose **Test a new connection**. A real connection can fail or use a backup even when the first path meets all checks.
+The example uses the app, protocol, port and recorded app state of the open virtual connection with the most traffic. With no such connection, Luna uses your first saved service or TCP port 443 with the app unidentified. You can also open a saved service and choose **Preview rules**. A real connection can fail or use a backup even when the first path meets all checks.
+
+For a live check, open a saved TCP service and choose **[Test connection](#test-connection)**. Pick one access path. For example, test a file server over the local network, go back and repeat with Tailscale selected. Each check stays on the selected path even if the other one is available.
 
 For a Tailscale peer, **Direct over Tailscale** means the two peers are communicating through Tailscale without a relay. Luna shows the relay when available. **Last TCP connect** measures how long a recent successful connection to the peer’s own address took to open. It expires after two minutes or a network change. Connections through a subnet router or exit node do not measure the peer itself.
 
@@ -702,7 +706,7 @@ If Luna can’t read the activity settings or open the database, it pauses recor
 
 ### Offline databases
 
-Open **Tools → Offline databases** to see installed files, dates and available downloads. With Luna Net running, check **Download through** and tap **Download** or **Update** beside a database. Only that file is requested. You can leave the page during a transfer and return to see progress or cancel. The current data stays in place until the replacement passes validation.
+Open **Tools → Offline databases** to see installed files, dates and available downloads. With Luna Net running, check **Download through** and tap **Download** or **Update** beside a database. Luna requests the files for that database only. You can leave the page during a transfer and return to see progress or cancel. The current data stays in place until the replacement passes validation.
 
 | Database | Used for | Manual import |
 | --- | --- | --- |
@@ -711,8 +715,11 @@ Open **Tools → Offline databases** to see installed files, dates and available
 | DB-IP City Lite | City, region and coordinates where available | City MMDB |
 | Ghostery TrackerDB | Services, categories and organization profiles | [TrackerDB](https://github.com/ghostery/trackerdb) source ZIP |
 | DuckDuckGo Tracker Radar | Site prevalence, cookie use and fingerprinting by regional website sample | [Tracker Radar](https://github.com/duckduckgo/tracker-radar) source ZIP |
+| MAC vendors | Organization registered for an address prefix | One to four IEEE CSV files |
 
 Use **⋮ → Import file** for local files even when Luna Net is off. IP files can be DB-IP or GeoLite2 in `.mmdb` or `.mmdb.gz` format, up to 256 MiB uncompressed. For a tracker file, use the project's GitHub **Code → Download ZIP** archive. Luna keeps a local index of matching domains and discards the archive. The same menu lets you remove an optional database or restore the included file.
+
+**MAC vendors** downloads the MA-L, MA-M, MA-S and IAB lists together. To install a subset, use **⋮ → Import CSV files** and select all the [IEEE lists](https://standards.ieee.org/products-programs/regauth/) you want in one operation. Each successful import replaces the previous vendor index. **Update** restores all four lists.
 
 For **DuckDuckGo Tracker Radar**, pick one or more regions when downloading or importing. The United States is selected initially. DuckDuckGo publishes all nine website samples in one ZIP. Luna keeps only the selected samples and reuses your selection on **Update**. Tap **Website samples** to remove regions offline or add more by downloading or importing the ZIP again.
 
@@ -722,15 +729,101 @@ In **History**, filter by Ghostery service, company or category and Tracker Rada
 
 ### Tools and external requests
 
+Tap the star beside a tool to move it to **Favorites** at the top of Tools. Tap the star again to move it back to its group. Favorites stay on this phone across profiles.
+
 **Tools → Record live packets** writes an unencrypted PCAP for all apps using Luna Net. Start Luna Net, open **Record live packets** and choose a file. Use **Stop recording** in Tools or Activity to finish. For a filtered PCAP of retained packets, use **Activity → History → ⋮ → Export activity**.
 
 **Tools → Current network** shows the active Android connection, local addresses, network DNS, interface and routes even when Luna Net is off. It updates while open without sending probes. For a Wi-Fi name and access point ID (BSSID), enable **Wi-Fi name access** under **Settings → Permissions and app lock** and allow precise location. Mobile details can include the carrier, roaming status and signal readings for multiple radios.
+
+**Tools → Subnet calculator** works offline. Enter an IPv4 or IPv6 address with a prefix length, such as `192.0.2.42/27`, or tap the calculator beside an address in **Current network**. You can also use a mask such as `/255.255.255.224`. Enter a second address or subnet to check for overlap. **Convert** switches between address, decimal, hexadecimal and binary forms. **Range to CIDR** gives the smallest set of prefixes covering both endpoints and everything between them.
+
+**Tools → [Wi-Fi analyzer](#wi-fi-analyzer)** shows nearby access points, channel overlap and changes to your connection. You can also open it from **Current network**.
 
 **Tools → Domain & IP lookup → Overview** checks a domain or IP locally, even while Luna Net is off. For a name it uses the bundled directory and addresses already in History. Checking a domain adds no DNS requests. **Open in browser** offers Netify for the displayed public base domain and WhoTracks.Me for selected services. Tapping a link opens the indicated page using the browser’s connection.
 
 **DNS** and **WHOIS** in Tools and inside a record let you check a name or address. **Reload routes and DNS servers** updates local choices. **Run** and **Repeat** send requests through the displayed route.
 
 DNS checks send the question to the selected resolver. WHOIS uses HTTPS [RDAP](https://www.icann.org/rdap) and the IANA directory to contact the registry for the displayed public address or registrable domain. These tools, database downloads and filter list downloads use their selected route outside ordinary per-app rules. The profile’s direct access restriction and global protections covering Luna Net still apply.
+
+### Local services
+
+On Android 13 or newer, open **Tools → Local services**. Choose the Wi-Fi or Ethernet network, select a service such as **SMB file sharing** or **Printers (IPP)** and tap **Browse services**. Use **Custom type** for another DNS-SD service such as `_music._udp`. Android asks for advertisements on that network. A computer with sharing enabled can still be missing if it does not advertise the service.
+
+Tap an advertisement to look up its addresses and port. Check the result against the device you expect. Anyone on the LAN can advertise a name. For a supported private address on the selected subnet, review the suggested device and service before saving. If the address already belongs to a saved device, check the network and add just the service. Port 53 is reserved for DNS. An advertised IP can change, so consider reserving it on your router.
+
+### Wake-on-LAN
+
+Open **Network → Saved devices → your device → Wake device** or choose the device under **Tools → Wake-on-LAN**. Enable Wake-on-LAN on the target computer and enter the MAC address of the adapter that stays powered while it sleeps. Choose one or both paths and tap **Save wake settings**.
+
+- **Local network** uses the device’s saved IPv4 LAN path. Connect to the same private subnet. The path’s selected Wi-Fi names or trusted network still apply. Luna can send a local wake while the VPN is off if the profile and global protections permit it.
+- **Tailscale relay** uses a separate, always-on computer on the target’s LAN. Connect Luna to the relay’s Tailscale network and choose the relay computer. For the included helper, select its Tailscale IPv4 address and UDP port 40009. The sleeping device itself does not need Tailscale.
+
+Review **Send through** before sending. When both paths qualify, Luna suggests local delivery on the selected Wi-Fi or trusted network. With an unrestricted local path it suggests the relay. You can change the choice. **Refresh paths** checks availability again. Only the send button transmits a wake packet. Luna sends once on that path and leaves any retry to you. A successful send cannot confirm the target woke up. Check the device or try **Test connection** on a known service after it starts.
+
+#### Set up the optional Linux relay
+
+On an always-on Linux machine with Python 3, a Tailscale interface and a private IPv4 LAN interface that supports broadcasts, run [wake-relay.py](tools/wake-relay.py). For example, replace `eth0` with the LAN interface, `100.64.0.2` with **Luna Net’s own Tailscale IPv4 address** shown under **This phone’s Tailscale IPv4** in Wake settings, and the sample MAC with your sleeping computer’s adapter address.
+
+```sh
+python3 tools/wake-relay.py --lan eth0 --phone 100.64.0.2 --mac 02:00:00:00:00:01
+```
+
+Keep the helper running. Use `--tailscale` if the Tailscale interface differs from `tailscale0` or `--port` for a different listening port. Restrict access in your tailnet policy to the intended phone and UDP port. No router port forwarding is needed. Each allowed phone can wake every MAC listed on this relay. Repeat `--phone` or `--mac` only for devices you trust. Review the phone address after signing in again or restoring a backup.
+
+The helper accepts only complete wake packets from approved addresses, limits each target to one broadcast every five seconds and sends on UDP 9. It stops on binding errors or if it detects an address change before forwarding. Press Ctrl+C to stop it.
+
+### MAC vendor lookup and port reference
+
+**Tools → MAC vendor lookup** accepts a full MAC or a 6, 7 or 9 digit hexadecimal prefix. Install **MAC vendors** in [Offline databases](#offline-databases) for organization names. The longest match identifies the prefix registrant, which may be the adapter supplier. Randomized or locally assigned addresses cannot reliably identify the manufacturer. The same information appears with Wi-Fi access point addresses and in wake settings.
+
+**Tools → Port reference** searches common assignments and conventions by name, description or exact number. Filter by TCP or UDP. You can also open it for a connection in Activity or for a saved service. A matching port is a clue about what a service might do. Both tools work offline and neither connects to the address or port you enter.
+
+### Website check
+
+Open **Tools → Website check** or use the shortcut in **Domain & IP lookup** or an Activity record’s **DNS and WHOIS** section. Choose the name if you want to check a certificate for that name. Checking an IP asks whether the certificate covers the IP itself. A new check can reach a different server from the original connection.
+
+1. Enter a host or a URL. Luna assumes HTTPS unless you specify `http://`. For a private service, use its IP address, a saved device or a Tailscale name.
+2. Check the connection, DNS server if shown and destination. For a saved device, select one access path. Preparing these choices sends nothing. The check uses this path outside ordinary app rules and may start a VPN on demand.
+3. Turn on **Certificate only** to stop after the TLS handshake. Otherwise Luna sends a GET for the displayed URL, including the path and query. Remove private tokens before you continue. Luna rejects embedded credentials and drops the fragment after `#`. A plain HTTP request is unencrypted.
+4. Start the check. For each redirect, review **Next URL** and any change of host or protocol before choosing **Follow redirect**. You can follow up to ten redirects on the same connection. Open a different private host separately. Use **Redirect chain** to revisit earlier results.
+
+**Certificate chain** shows the certificates the server sent, with issuer, validity in UTC, covered names and SHA-256 fingerprints. A failed verification stops the request. When available, Luna shows the unverified certificates so you can inspect the problem.
+
+**Timing** separates DNS, TCP setup, TLS and reading the body. Time to first byte runs from the start of the check and includes connection setup. Luna tries the first IPv4 address, then the first IPv6 address if TCP could not connect. Each hop has a 25-second limit. A fresh connection, on-demand VPN startup or a different DNS answer can affect the timing.
+
+**Response headers** and **Cookies** describe the server’s reply. Cookie values are hidden and no cookies are sent, even to the next hop. Other headers and URLs can contain private data. Luna discards the body after sampling up to 1 MiB and loads no scripts, images or linked resources. The results describe one HTTP request at a time. A browser using a login, cache or HTTP/3 can behave differently.
+
+### IP and ASN explorer
+
+Open **Tools → IP and ASN explorer** or use the shortcut for an address in **Domain & IP lookup** or **Activity → DNS and WHOIS**. Enter an IP, an autonomous system number such as `AS13335`, or part of an operator name. Choose a matching operator to see its networks. This works offline.
+
+Tap an ASN or operator to explore related ranges. The installed [ASN database](#offline-databases) supplies the prefix and address range. Its boundaries can differ from current routing announcements. Luna lists up to 100 matching names and shows the first 50 prefixes per IP version along with the totals.
+
+**Connections in Activity** shows recorded traffic and the busiest apps, domains and addresses by bytes. DNS queries are excluded. Private addresses can still have Activity even when they have no public owner. Refresh the totals, open the matching connections, view a report or draft a rule for a supported target.
+
+### Test connection
+
+With Luna running, open **Tools → Test connection**. Enter one hostname or IP address, choose the TCP port and select a connection. You can also start from a TCP connection in **Activity** to use its recorded destination IP and port. This makes a fresh check and leaves the original record alone.
+
+- **Hostname** lets you compare IPv4 and IPv6 in parallel or choose one version. Check the resolver shown before starting. Luna looks up the first address of each selected version once per run. For a known Tailscale name it uses that network’s device list.
+- **IP address** checks that address on the selected route without looking it up. For private services, enter the IP, a saved device name or its virtual IP. Luna won’t connect to private addresses returned by an external DNS server.
+- **Attempts** lets you run once or repeat 5, 10, 20 or 60 times with a one-second pause between rounds. Repeated tests use the same addresses. For a dual-stack comparison, each round can open two connections.
+
+Tap **Start test** or **Test without VPN** to send traffic. A test can start an on-demand VPN and its startup time can affect the first measurement. Luna uses the selected connection outside ordinary app rules, with no automatic fallback. The profile’s direct access restriction, global protections for Luna Net and saved device path requirements still apply. Tap **Stop**, close the results or leave the app to stop. After a network change, reload the choices before starting again.
+
+**Reading the results.** Lookup time and TCP setup time are separate. A port that accepts a TCP connection can still fail during TLS, sign-in or a file transfer. A refusal means a response came back declining the connection. A timeout means setup didn’t finish within five seconds. A missing address or an ineligible route means Luna never attempted TCP for that version.
+
+The TCP ping graph plots successful setup times. Crosses mark failed attempts. The failure rate counts failed TCP connections and cannot tell you how many packets were lost. Jitter is the average absolute change in setup time between consecutive successes. A failure breaks the sequence. Open **Attempt details** for individual results.
+
+### Wi-Fi analyzer
+
+To see nearby networks, turn on Wi-Fi, enable [Wi-Fi name access](#android-permissions) and allow precise location while using Luna Net. Keep Android Location on. You can still follow changes to your active network in **History** without granting access to Wi-Fi names.
+
+Luna starts with Android’s cached readings. **Scan now** asks Android for a new scan. **Auto scan** repeats that request about every 35 seconds and switches off when you leave the tool or put Luna in the background. [Android can limit scans](https://developer.android.com/develop/connectivity/wifi/wifi-scan). Check the age of each reading, especially after moving.
+
+- **Channels** plots signals seen in the last two minutes by channel and width. Tap a signal or its name for details. A reading closer to zero is stronger. Choose a band and open **Channel ranking** to compare common channel choices. Stronger neighbors and wider overlaps count more. The estimate excludes your access point when Android identifies it. It can’t measure airtime use or interference from other equipment. Check which channels your router allows.
+- **Nearby** groups radios with the same Wi-Fi name. Expand a group to see individual access point IDs. Open an access point and choose **Compare in History**. Repeat for up to three radios, for example two access points at opposite ends of your home.
+- **History** follows the active Wi-Fi signal and plots individual scan readings at the times Android observed them. Tap a signal’s name for timestamped readings. **Network changes** shows handoffs, interruptions and changes to addresses, gateways, DNS and connection status. A gap can mean that no reading was available. The analyzer keeps up to 15 minutes in memory for this visit. **Clear session history** starts a new timeline.
 
 ### Compare DNS servers
 
@@ -739,6 +832,10 @@ Open **Tools → Compare DNS servers**, or use the shortcut in **Network → DNS
 To compare live answers, start Luna Net, enter a name and select a record type, or enter an IP for a reverse lookup. Choose **Add DNS server** for each of two to four server and route combinations. A custom server here applies only to this comparison. Review the list, then tap **Compare answers**. Each selected resolver receives the question through the displayed connection. A selected VPN can start on demand. There is no automatic fallback or unselected comparison.
 
 Expand a result for records and lifetimes. Luna compares complete answers without relying on record order or TTL. A timeout or partial reply can leave the comparison incomplete. Different answers can be legitimate, for example when a service sends nearby users to different servers. The comparison does not change DNS settings, populate the DNS cache or add events to Activity.
+
+**Checks** defaults to **Once**. Choose 5, 10 or 20 checks, choose the pause between rounds and tap **Track changes**. The pause starts after every selected resolver has been checked. Keep the tool in the foreground. Stopping the run, closing the results or leaving the app ends the checks.
+
+In **DNS timeline**, matching numbers mean matching answers for that record type. An asterisk marks a change since the last complete reply from that server. Select a round to inspect its records. IPv4 and IPv6 are compared separately. The countdown uses the shortest returned record lifetime (TTL) from the time Luna received the reply. An expired countdown does not tell you when a particular cache will refresh. Agreement only describes the servers and times you checked.
 
 ### Check public IP
 
@@ -821,7 +918,7 @@ Android’s VPN permission lets Luna Net filter and forward traffic. The foregro
 | --- | --- |
 | Notifications | Connection status and speeds, firewall prompts, Activity alerts and data budget warnings |
 | Nearby devices on Android 17 and later | Direct access to local devices and LAN DNS servers |
-| Precise location | Wi-Fi names and access point identifiers for network details and Wi-Fi matching |
+| Precise location | Wi-Fi names and access point identifiers for network details, nearby Wi-Fi scans and Wi-Fi matching |
 | Background location | Wi-Fi name matching for rules, profiles and saved devices while other apps are open |
 | Usage access | Foreground and background estimates for app rules and Activity |
 

@@ -141,7 +141,7 @@ func TestConnectivityChecksRejectStaleChoicesAndStopInFlight(t *testing.T) {
 		if stop {
 			r.stop()
 		} else {
-			cancelConnectivity(token)
+			connectivityChecks.cancel(token)
 		}
 		select {
 		case err := <-done:

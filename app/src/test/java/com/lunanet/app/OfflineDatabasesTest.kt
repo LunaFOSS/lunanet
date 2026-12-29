@@ -66,6 +66,58 @@ internal class OfflineDatabasesTest {
         assertEquals(setOf("direct"), changed.names.keys)
         assertEquals("", changed.preferred)
         assertEquals("", downloadChoices(menu.change("Default" to "direct"), profile).preferred)
+
+        val publishers = PublisherRoutes(mapOf(
+            DatabaseSource.COUNTRY.host to DownloadChoices(7L, emptyMap(), ""),
+            DatabaseSource.MAC.host to DownloadChoices(8L, mapOf("travel" to "Travel"), "travel"),
+            DatabaseSource.RADAR.host to DownloadChoices(8L, mapOf("direct" to "Direct"), ""),
+        ))
+        assertEquals(setOf("travel", "direct"), publishers.names.keys)
+        assertEquals("travel", publishers.preferred)
+        assertEquals(8L, publishers.route(DatabaseSource.MAC, "travel")?.epoch)
+        assertNull(publishers.route(DatabaseSource.COUNTRY, "travel"))
+        assertNull(publishers.route(DatabaseSource.RADAR, "travel"))
+    }
+
+    @Test fun incompletePublisherUpdateKeepsImportedVendorFilesAndRemovalClearsThem() {
+        val header = "Registry,Assignment,Organization Name,Organization Address\n"
+        val large = header + "MA-L,001122,Example,"
+        val small = header + "MA-S,001122ABC,Example Labs,"
+        val db = OfflineDatabases(app) { _, _, _, file, _ ->
+            file.writeText(large)
+            ""
+        }
+        val source = DatabaseSource.MAC
+        db.importVendorFiles(listOf(large, small).map { text -> { text.byteInputStream() } })
+        assertFalse(db.done().failed)
+        assertTrue(db.inspect(source).installed)
+        db.download(source, via)
+        assertTrue(db.done().failed)
+        db.importFile(source) { (header + "MA-M,xxxxxxx,Bad,").byteInputStream() }
+        assertTrue(db.done().failed)
+        val index = MacVendorIndex(source.file(app.noBackupFilesDir))
+        assertEquals("Example Labs", index.lookup("001122ABCDEF")?.organization)
+        db.remove(source)
+        assertFalse(db.done().failed)
+        assertFalse(db.inspect(source).installed)
+    }
+
+    @Test fun vendorLookupFollowsEditsWithoutAConnection() {
+        ui.awaitText("Tools")
+        val csv = "Registry,Assignment,Organization Name,Organization Address\nMA-L,001122,Example Labs,"
+        app.databases.importFile(DatabaseSource.MAC) { csv.byteInputStream() }
+        assertFalse(app.databases.done().failed)
+        ui.onNodeWithText("Tools").performClick()
+        ui.onNodeWithText("MAC vendor lookup").performScrollTo().performClick()
+        val field = ui.onNodeWithText("MAC address or prefix")
+        field.performTextReplacement("00:11:22:33:44:55")
+        ui.awaitText("Example Labs")
+        ui.preview("mac-vendor", isDialog())
+        field.performTextReplacement("02:11:22:33:44:55")
+        ui.onNodeWithText("Example Labs").assertDoesNotExist()
+        ui.awaitText("Locally administered", substring = true)
+        ui.onNodeWithText("Open offline databases").performScrollTo().performClick()
+        ui.awaitText("MAC vendors")
     }
 
     @Test fun downloadAndImportValidateBeforeReplacingAndDeleteSourceZip() {

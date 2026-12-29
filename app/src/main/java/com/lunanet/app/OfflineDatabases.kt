@@ -19,12 +19,17 @@ internal enum class DatabaseSource(
     ASN("Network operator", "Network names, AS numbers and operator rules", "5 MB", NetworkDatabase.ASN),
     CITY("City and region", "Locations and coordinates", "60 MB", NetworkDatabase.CITY),
     GHOSTERY("Ghostery TrackerDB", "Services and company descriptions", "2 MB"),
-    RADAR("DuckDuckGo Tracker Radar", "Cookie use and fingerprinting", "132 MB");
+    RADAR("DuckDuckGo Tracker Radar", "Cookie use and fingerprinting", "132 MB"),
+    MAC("MAC vendors", "IEEE registrations for Wi-Fi access points and devices", "6 MB");
 
     val key get() = name.lowercase()
     val included get() = this == COUNTRY || this == ASN
-    val maxMiB get() = if (this == GHOSTERY) 32 else 256
-    val host get() = if (ip == null) "codeload.github.com" else "download.db-ip.com"
+    val maxMiB get() = if (this == GHOSTERY || this == MAC) 32 else 256
+    val host get() = when {
+        this == MAC -> "standards-oui.ieee.org"
+        ip != null -> "download.db-ip.com"
+        else -> "codeload.github.com"
+    }
     fun file(directory: File) = ip?.file(directory) ?: File(directory, "$key.index")
     fun trackerIndex(directory: File) = TrackerIndex(file(directory), key)
 }
@@ -73,6 +78,7 @@ internal class OfflineDatabases(
     }
 
     private fun installedVersion(source: DatabaseSource, regions: Set<String>): String {
+        if (source == DatabaseSource.MAC) return ""
         val ip = source.ip
         if (ip != null) {
             val current = app.ipDatabases.value.database(ip) ?: return ""
@@ -98,6 +104,10 @@ internal class OfflineDatabases(
                 val date = Instant.ofEpochSecond(db.epoch).atZone(ZoneOffset.UTC).toLocalDate()
                 val origin = if (installed) db.provider else "Included"
                 DatabaseFile("$origin · $date", installed, db.read(null).size)
+            } else if (source == DatabaseSource.MAC) {
+                val count = MacVendorIndex(file).count()
+                val date = Instant.ofEpochMilli(file.lastModified()).atZone(ZoneId.systemDefault()).toLocalDate()
+                DatabaseFile("$count prefixes · $date", true, file.length())
             } else {
                 val edition = source.trackerIndex(app.noBackupFilesDir).edition()
                 val date = Instant.ofEpochMilli(file.lastModified()).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -114,14 +124,17 @@ internal class OfflineDatabases(
         start(source, route, null, regions?.toSet())
 
     fun importFile(source: DatabaseSource, regions: Set<String>? = null, open: () -> InputStream) =
-        start(source, null, open, regions?.toSet())
+        start(source, null, listOf(open), regions?.toSet())
+
+    fun importVendorFiles(files: List<() -> InputStream>) =
+        start(DatabaseSource.MAC, null, files, null)
 
     fun remove(source: DatabaseSource) = start(source, null, null, null)
 
     fun keepRadarRegions(regions: Set<String>) = start(DatabaseSource.RADAR, null, null, regions.toSet())
 
     @Synchronized
-    private fun start(source: DatabaseSource, route: DatabaseRoute?, open: (() -> InputStream)?, selection: Set<String>?) {
+    private fun start(source: DatabaseSource, route: DatabaseRoute?, open: List<() -> InputStream>?, selection: Set<String>?) {
         if (running != null) return
         val local = route == null && open == null
         val removing = local && selection == null
@@ -206,7 +219,7 @@ internal class OfflineDatabases(
     }
 
     private suspend fun transfer(
-        source: DatabaseSource, route: DatabaseRoute?, open: (() -> InputStream)?, id: String, input: File, regions: Set<String>,
+        source: DatabaseSource, route: DatabaseRoute?, open: List<() -> InputStream>?, id: String, input: File, regions: Set<String>,
     ): String = coroutineScope {
         val monitor = launch {
             while (true) {
@@ -222,10 +235,13 @@ internal class OfflineDatabases(
                 return@coroutineScope fetch(route, source, id, input, version)
             }
             runInterruptible {
-                requireNotNull(open).invoke().use { stream ->
-                    input.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var remaining = source.maxMiB * 1024 * 1024
+                val files = requireNotNull(open)
+                require(files.size in 1..4)
+                input.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = source.maxMiB * 1024 * 1024
+                    for (file in files) file().use { stream ->
+                        val before = remaining
                         while (true) {
                             ensureActive()
                             val n = stream.read(buffer)
@@ -234,6 +250,8 @@ internal class OfflineDatabases(
                             require(n > 0 && remaining >= 0)
                             output.write(buffer, 0, n)
                         }
+                        require(remaining < before)
+                        if (source == DatabaseSource.MAC) output.write('\n'.code)
                     }
                 }
             }
@@ -257,6 +275,8 @@ internal class OfflineDatabases(
                 }
                 committing(source)
             }
+        } else if (source == DatabaseSource.MAC) {
+            MacVendorIndex(source.file(directory)).install(input, download) { committing(source) }
         } else {
             val index = source.trackerIndex(directory)
             if (source == DatabaseSource.RADAR) {

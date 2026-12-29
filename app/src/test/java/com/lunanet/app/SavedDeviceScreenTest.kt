@@ -146,7 +146,15 @@ internal class SavedDeviceScreenTest {
         ui.preview("saved-device", dialogWithText("Add service"))
         ui.onNodeWithText("Jellyfin").performScrollTo().performClick()
         ui.onNodeWithText("files.home:8096").assertIsDisplayed()
-        ui.onNode(hasText("Create a rule") and hasAnyAncestor(dialogWithText("files.home:8096"))).performClick()
+        ui.onNodeWithText("Preview rules").assertExists()
+        ui.onNodeWithText("Test connection").performScrollTo().performClick()
+        ui.awaitText("Start Luna Net to check a connection.")
+        ui.onNodeWithText("TCP port").assertTextContains("8096")
+        ui.onNode(hasText(device.text("virtual")) and hasAnyAncestor(
+            dialogWithText("Start Luna Net to check a connection."))).assertExists()
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("files.home:8096").assertIsDisplayed()
+        ui.onNode(hasText("Create a rule") and hasAnyAncestor(dialogWithText("files.home:8096"))).performScrollTo().performClick()
         ui.onNodeWithText("Save rule").performScrollTo().performClick()
         ui.waitUntil(10_000) { app.settings.value!!.profiles.single().rows("rules").isNotEmpty() }
         val rule = app.settings.value!!.profiles.single().rows("rules").single()
