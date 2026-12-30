@@ -20,6 +20,7 @@ internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Uni
     val readWifi = cfg.optBoolean("readWifi")
     var trusted by rememberMenuState(false)
     var analyzer by rememberMenuState(false)
+    var cellular by rememberMenuState(false)
     var subnet by rememberMenuState<String?>(null)
     var permissions by rememberMenuState(false)
     var revision by remember { mutableIntStateOf(0) }
@@ -36,6 +37,8 @@ internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Uni
         Panel {
             val tool = NetworkTool.WIFI
             Line(tool.title, tool.detail, tool.icon, { analyzer = true })
+            HorizontalDivider()
+            with(NetworkTool.CELLULAR) { Line(title, detail, icon, { cellular = true }) }
             if (info?.type == LinkType.WIFI || cfg.rows(TRUSTED).isNotEmpty()) {
                 HorizontalDivider()
                 Line("Trusted networks", "Save current network or check a match", Icons.Outlined.Wifi, { trusted = true })
@@ -43,6 +46,7 @@ internal fun CurrentNetworkSheet(app: NetApplication, cfg: Doc, close: () -> Uni
         }
     }
     if (analyzer) WifiAnalyzer(app, cfg) { analyzer = false }
+    if (cellular) CellularAnalyzer(app, cfg) { cellular = false }
     subnet?.let { SubnetCalculator(it) { subnet = null } }
     if (trusted) TrustedNetworksSheet(app, cfg, { trusted = false })
     if (permissions) PermissionsSheet(app, cfg) { permissions = false }

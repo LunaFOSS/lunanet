@@ -14,6 +14,7 @@
     "android.permission.PACKAGE_USAGE_STATS": null,
     "android.permission.POST_NOTIFICATIONS": null,
     "android.permission.QUERY_ALL_PACKAGES": null,
+    "android.permission.READ_PHONE_STATE": null,
     "com.lunanet.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION": null
   }
 }

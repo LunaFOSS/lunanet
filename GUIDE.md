@@ -737,7 +737,7 @@ Tap the star beside a tool to move it to **Favorites** at the top of Tools. Tap 
 
 **Tools → Subnet calculator** works offline. Enter an IPv4 or IPv6 address with a prefix length, such as `192.0.2.42/27`, or tap the calculator beside an address in **Current network**. You can also use a mask such as `/255.255.255.224`. Enter a second address or subnet to check for overlap. **Convert** switches between address, decimal, hexadecimal and binary forms. **Range to CIDR** gives the smallest set of prefixes covering both endpoints and everything between them.
 
-**Tools → [Wi-Fi analyzer](#wi-fi-analyzer)** shows nearby access points, channel overlap and changes to your connection. You can also open it from **Current network**.
+Open the [Wi-Fi analyzer](#wi-fi-analyzer) or [Cellular analyzer](#cellular-analyzer) from **Tools** or **Current network** to follow signal strength and network changes.
 
 **Tools → Domain & IP lookup → Overview** checks a domain or IP locally, even while Luna Net is off. For a name it uses the bundled directory and addresses already in History. Checking a domain adds no DNS requests. **Open in browser** offers Netify for the displayed public base domain and WhoTracks.Me for selected services. Tapping a link opens the indicated page using the browser’s connection.
 
@@ -824,6 +824,32 @@ Luna starts with Android’s cached readings. **Scan now** asks Android for a ne
 - **Channels** plots signals seen in the last two minutes by channel and width. Tap a signal or its name for details. A reading closer to zero is stronger. Choose a band and open **Channel ranking** to compare common channel choices. Stronger neighbors and wider overlaps count more. The estimate excludes your access point when Android identifies it. It can’t measure airtime use or interference from other equipment. Check which channels your router allows.
 - **Nearby** groups radios with the same Wi-Fi name. Expand a group to see individual access point IDs. Open an access point and choose **Compare in History**. Repeat for up to three radios, for example two access points at opposite ends of your home.
 - **History** follows the active Wi-Fi signal and plots individual scan readings at the times Android observed them. Tap a signal’s name for timestamped readings. **Network changes** shows handoffs, interruptions and changes to addresses, gateways, DNS and connection status. A gap can mean that no reading was available. The analyzer keeps up to 15 minutes in memory for this visit. **Clear session history** starts a new timeline.
+
+### Cellular analyzer
+
+Open **Tools → Cellular analyzer** to check mobile reception even while Wi-Fi carries your traffic. **Current network** shows which connection Android is using. You can check the data SIM’s carrier, roaming and available signal readings without granting extra permissions. On Android 10, Luna uses the default data SIM.
+
+- **Signal** shows each radio separately. You may see LTE and 5G NR together. A power reading closer to zero dBm means a stronger signal. Quality and signal-to-noise readings help explain why a strong signal can still perform poorly.
+- **Cells** shows the serving and neighboring cells Android reports. Check the age of each reading. Luna uses the channel number to calculate a frequency where possible and labels bands it infers.
+- **History** plots up to 15 minutes per SIM in memory for this visit. Dotted lines mark observed changes. Serving cell changes need recent cell readings. Leaving the foreground pauses observation and leaves a gap. Closing the analyzer clears the history.
+- **SIMs** lets you compare the active SIMs Android makes available. Selecting a SIM here leaves the phone’s mobile data settings unchanged.
+
+Find **Optional access** in the analyzer or under **Settings → Permissions and app lock**. Enable **Cell details** and allow precise location while using the app to see cells. Keep Android Location on. Enable **SIM details** and allow Phone access to see other active SIMs. You can enable either option independently. Losing access to cells or SIM details clears the session history for all SIMs.
+
+#### Comparing cellular readings
+
+**Signal** checks about every three seconds. **Cells** asks for updates about every 15 seconds. Android can return older measurements on either tab. Compare the same SIM, radio, measurement and age. Luna gives identical readings the same rating on both tabs. The separate **Android rating** can differ because [Android can use carrier-specific criteria](https://source.android.com/docs/core/connect/signal-strength).
+
+Luna uses these fixed reference ranges, adapted from [Teltonika’s mobile signal guide](https://wiki.teltonika-networks.com/view/Mobile_Signal_Strength_Recommendations). Each number is the minimum for that rating. Lower readings are **Poor**. The ranges are approximate, especially for older radios. They don’t predict download speeds.
+
+| Measurement | Fair | Good | Excellent |
+| --- | ---: | ---: | ---: |
+| LTE and 5G power (RSRP or SS-RSRP) | −100 dBm | −90 dBm | −80 dBm |
+| Quality (RSRQ or SS-RSRQ) | −19 dB | −15 dB | −10 dB |
+| Signal to noise (RSSNR or SS-SINR) | 1 dB | 13 dB | 20 dB |
+| 2G and 3G power | −100 dBm | −85 dBm | −70 dBm |
+
+For example, **−86 dBm** is good LTE power, while **0 dB** is a poor signal-to-noise ratio. LTE RSSI includes interference, so Luna leaves it ungraded and never substitutes it for missing RSRP.
 
 ### Compare DNS servers
 
@@ -918,11 +944,12 @@ Android’s VPN permission lets Luna Net filter and forward traffic. The foregro
 | --- | --- |
 | Notifications | Connection status and speeds, firewall prompts, Activity alerts and data budget warnings |
 | Nearby devices on Android 17 and later | Direct access to local devices and LAN DNS servers |
-| Precise location | Wi-Fi names and access point identifiers for network details, nearby Wi-Fi scans and Wi-Fi matching |
+| Precise location | Wi-Fi names, access points, scans and matching, or serving and neighboring cells in the [Cellular analyzer](#cellular-analyzer) |
+| Phone | Details for active SIMs in the Cellular analyzer |
 | Background location | Wi-Fi name matching for rules, profiles and saved devices while other apps are open |
 | Usage access | Foreground and background estimates for app rules and Activity |
 
-Manage local network, Wi-Fi name and app state access in **Settings → Permissions and app lock**. Use **Open Android app settings** there to review permissions and notifications.
+Manage optional access in **Settings → Permissions and app lock**. Use **Open Android app settings** there to review permissions and notifications.
 
 **Wi-Fi name access.** Turn on Android Location, enable **Wi-Fi name access** and allow precise location. To keep matching Wi-Fi names while using other apps, tap **Wi-Fi names in the background**, then choose **Permissions → Location → Allow all the time**. With only while-in-use access, Android can hide the name as soon as you switch apps. Luna uses this permission to read Wi-Fi information and never requests your geographic coordinates. Turning off name access in Luna stops matching names. You can revoke the Android permission separately.
 

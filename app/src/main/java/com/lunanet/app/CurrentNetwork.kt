@@ -50,7 +50,7 @@ internal data class CurrentNetwork(
     val wifi: WifiLink? = null,
 )
 
-private fun NetworkCapabilities.linkType() = when {
+internal fun NetworkCapabilities.linkType() = when {
     // VPNs can advertise their underlying transports alongside TRANSPORT_VPN.
     hasTransport(TRANSPORT_VPN) -> LinkType.VPN
     Build.VERSION.SDK_INT >= 35 && hasTransport(TRANSPORT_SATELLITE) -> LinkType.SATELLITE

@@ -312,6 +312,7 @@ private fun Permissions(app: NetApplication, cfg: Doc, save: (String, Any) -> Un
     Panel {
         if (Build.VERSION.SDK_INT >= 37) LocalNetworkAccess(app, inSettings = true)
         WifiPermissionSettings(app, cfg.optBoolean("readWifi")) { save("readWifi", it) }
+        if (app.supportsCellular()) CellularPermissionSettings(app, cfg)
         Toggle("App state access", "Uses Android usage access to estimate foreground and background activity for rules, automation and History.", cfg.optBoolean("importance")) {
             save("importance", it)
             if (it && !usage) app.openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS)

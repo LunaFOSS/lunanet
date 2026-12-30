@@ -19,6 +19,8 @@ internal enum class NetworkTool(val title: String, val detail: String, val icon:
         "host address server service port reachability latency jitter delay timeout"),
     WIFI("Wi-Fi analyzer", "Channels, nearby networks and signal history", Icons.Outlined.Wifi,
         "wifi scan ssid bssid access point rssi frequency band overlap roaming handoff network changes"),
+    CELLULAR("Cellular analyzer", "Signal, cells, bands and SIMs", Icons.Outlined.CellTower,
+        "mobile data phone dual sim esim carrier radio 4g lte 5g nr rsrp rsrq snr sinr rssi handover roaming cell tower frequency"),
     DISCOVERY("Local services", "Find advertised services on Wi-Fi or Ethernet", Icons.Outlined.Devices,
         "discovery mdns dns-sd bonjour zeroconf lan network printer"),
     WAKE("Wake-on-LAN", "Wake a saved device locally or through Tailscale", Icons.Outlined.PowerSettingsNew,
@@ -72,6 +74,7 @@ internal fun NetworkTools(
     // Keep observations and calculations open when a handoff changes the profile.
     var currentNetwork by rememberMenuState(false)
     var analyzer by rememberMenuState(false)
+    var cellular by rememberMenuState(false)
     var calculator by rememberMenuState(false)
     var capture by rememberMenuState(false)
     var tool by rememberMenuState<NetworkTool?>(null, p.id)
@@ -80,6 +83,7 @@ internal fun NetworkTools(
         when (item) {
             NetworkTool.CURRENT -> currentNetwork = true
             NetworkTool.WIFI -> analyzer = true
+            NetworkTool.CELLULAR -> cellular = true
             NetworkTool.SUBNET -> calculator = true
             NetworkTool.RECORD -> capture = true
             NetworkTool.LOOKUP -> navigation.lookup = LookupVisit(p.id)
@@ -115,7 +119,7 @@ internal fun NetworkTools(
     Page {
         PageColumns(first = {
             group("Favorites", *favorites.toTypedArray(), pinned = true)
-            group("Network details", NetworkTool.CURRENT, NetworkTool.ADDRESS, NetworkTool.SERVICE, NetworkTool.WIFI)
+            group("Network details", NetworkTool.CURRENT, NetworkTool.ADDRESS, NetworkTool.SERVICE, NetworkTool.WIFI, NetworkTool.CELLULAR)
             group("Websites and DNS", NetworkTool.LOOKUP, NetworkTool.WEBSITE, NetworkTool.RESOLVERS, NetworkTool.DNS_CACHE)
         }, second = {
             group("Routes and protection", NetworkTool.RULE, NetworkTool.PROTECTION)
@@ -127,6 +131,7 @@ internal fun NetworkTools(
     }
     if (currentNetwork) CurrentNetworkSheet(app, cfg) { currentNetwork = false }
     if (analyzer) WifiAnalyzer(app, cfg) { analyzer = false }
+    if (cellular) CellularAnalyzer(app, cfg) { cellular = false }
     if (calculator) SubnetCalculator { calculator = false }
     if (capture) LivePacketCapture(app, running, home) { capture = false }
     navigation.captures?.let { CaptureFilesSheet(it, navigation::closeCaptures) }

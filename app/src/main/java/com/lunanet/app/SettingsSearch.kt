@@ -46,6 +46,7 @@ internal fun searchable(text: String) = text.lowercase().filter { it.isLetterOrD
 
 private fun availableSettings(
     secure: Boolean, customTheme: Boolean, historyReady: Boolean, canClear: Boolean, hasCaptures: Boolean,
+    cellular: Boolean,
 ) = buildList {
     fun add(page: SettingsPage, label: String, aliases: String = "") = add(Setting(page, label, aliases))
     add(SettingsPage.PROFILES, "Switch automatically", "schedule triggers change profile wifi")
@@ -71,6 +72,10 @@ private fun availableSettings(
     }
     add(SettingsPage.PERMISSIONS, "Block screenshots", "screen recordings recent apps")
     add(SettingsPage.PERMISSIONS, "Wi-Fi name access", "location ssid background allow all the time trusted networks")
+    if (cellular) {
+        add(SettingsPage.PERMISSIONS, "Cell details", "cellular analyzer precise location serving neighbors bands")
+        add(SettingsPage.PERMISSIONS, "SIM details", "cellular analyzer phone dual sim esim carrier")
+    }
     add(SettingsPage.PERMISSIONS, "App state access", "usage foreground background")
     if (Build.VERSION.SDK_INT >= 37) add(SettingsPage.PERMISSIONS, "Local network access", "nearby devices lan")
     add(SettingsPage.APPEARANCE, "Theme", "dark light mode")
@@ -139,15 +144,16 @@ internal fun SettingsResults(
     val words = remember(query) { searchable(query).split(' ').filter(String::isNotEmpty) }
     fun matches(index: String) = words.all { it in index }
     val secure = LocalContext.current.getSystemService(KeyguardManager::class.java).isDeviceSecure
+    val cellular = LocalContext.current.supportsCellular()
     val canClear = history.unsupportedVersion || history.completedCount > 0 || history.daily.isNotEmpty()
     val captures = history.completedCaptureBytes > 0
-    val results = remember(words, featureLinks, secure, customTheme, history.ready, canClear, captures) {
+    val results = remember(words, featureLinks, secure, customTheme, history.ready, canClear, captures, cellular) {
         val features = featureLinks.filter { matches(it.index) }.map {
             SearchResult(it.label, it.tab.label, it.tab.icon, feature = it)
         }
         val settings = if (words.isEmpty()) {
             SettingsPage.entries.map { SearchResult(it.title, "Settings", it.icon, page = it) }
-        } else availableSettings(secure, customTheme, history.ready, canClear, captures)
+        } else availableSettings(secure, customTheme, history.ready, canClear, captures, cellular)
             .filter { matches(it.index) }.map { it.result() }
         val phrase = words.joinToString(" ")
         if (words.isEmpty()) features + settings

@@ -7,15 +7,12 @@ import androidx.compose.runtime.setValue
 private const val WINDOW_MS = 15 * 60_000L
 private const val GAP_MS = 8_000L
 
-internal data class SignalReading(val at: Long, val dbm: Int, val continuous: Boolean = false)
-internal data class WifiChange(val at: Long, val title: String, val fields: NetworkFields = emptyList())
-
 // The analyzer owns these observations for one visit. Scan timestamps and
 // link samples share Android's elapsed-realtime clock, even after a pause.
 internal class WifiHistory {
     private val link = ArrayDeque<SignalReading>()
     private val scans = mutableMapOf<String, ArrayDeque<SignalReading>>()
-    private val events = ArrayDeque<WifiChange>()
+    private val events = ArrayDeque<SignalChange>()
     private var previous: CurrentNetwork? = null
     private var lastMs = -1L
     private var discardThrough = -1L
@@ -35,7 +32,7 @@ internal class WifiHistory {
 
     fun pause(nowMs: Long) {
         if (paused || previous == null) return
-        events.add(WifiChange(nowMs, "Monitoring paused"))
+        events.add(SignalChange(nowMs, "Monitoring paused"))
         previous = null
         lastMs = nowMs
         paused = true
@@ -48,7 +45,7 @@ internal class WifiHistory {
         val before = previous
         val gap = paused || before != null && nowMs - lastMs > GAP_MS
         val change = when {
-            gap -> WifiChange(nowMs, "Monitoring resumed")
+            gap -> SignalChange(nowMs, "Monitoring resumed")
             before != null -> network.changeSince(before, nowMs)
             else -> null
         }
@@ -101,7 +98,7 @@ internal class WifiHistory {
     }
 }
 
-private fun CurrentNetwork.changeSince(old: CurrentNetwork, now: Long): WifiChange? {
+private fun CurrentNetwork.changeSince(old: CurrentNetwork, now: Long): SignalChange? {
     val fields = mutableListOf<Pair<String, String>>()
     fun compare(name: String, before: String?, after: String?) {
         if (before != after) fields.add(name to "${before ?: "Unavailable"} → ${after ?: "Unavailable"}")
@@ -139,7 +136,7 @@ private fun CurrentNetwork.changeSince(old: CurrentNetwork, now: Long): WifiChan
     }
     // Attach the signal at a transition without making RSSI fluctuations events.
     compare("Signal", from?.level?.let { "$it dBm" }, to?.level?.let { "$it dBm" })
-    return WifiChange(now, title, fields)
+    return SignalChange(now, title, fields)
 }
 
 private fun WifiLink.channelLabel(): String? {

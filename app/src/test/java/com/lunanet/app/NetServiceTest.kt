@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -58,11 +59,11 @@ class NetServiceTest {
     @Suppress("DEPRECATION")
     @Test fun rulesObserveOnlySelectedAppsWithBothPermissions() {
         val app = RuntimeEnvironment.getApplication() as NetApplication
+        val cfg = runBlocking { withTimeout(10_000) { app.settings.filterNotNull().first() } }
         val ops = shadowOf(app.getSystemService(AppOpsManager::class.java))
         fun permission(mode: Int) = ops.setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, mode)
         val usage = shadowOf(app.getSystemService(UsageStatsManager::class.java))
         val now = System.currentTimeMillis()
-        val cfg = initial()
         val pkg = "example.player"
         val rule = newRule().change("observedApp" to pkg, "observedPhase" to "foreground")
         val profile = cfg.profiles.single().change("rules" to JSONArray().put(rule)
@@ -74,11 +75,11 @@ class NetServiceTest {
         usage.addEvent("example.disabled", now - 500, UsageEvents.Event.ACTIVITY_RESUMED)
         usage.addEvent("example.expired", now - 250, UsageEvents.Event.ACTIVITY_RESUMED)
         permission(AppOpsManager.MODE_ALLOWED)
-        app.settings.value = cfg
         assertNull(sample())
         app.settings.value = cfg.change("importance" to true)
-        assertEquals(setOf(pkg), sample()!!.keys().asSequence().toSet())
-        assertTrue(sample()!!.getBoolean(pkg))
+        val allowed = requireNotNull(sample())
+        assertEquals(setOf(pkg), allowed.keys().asSequence().toSet())
+        assertTrue(allowed.getBoolean(pkg))
         permission(AppOpsManager.MODE_IGNORED)
         assertNull(sample())
         usage.addEvent(pkg, now - 100, UsageEvents.Event.ACTIVITY_PAUSED)

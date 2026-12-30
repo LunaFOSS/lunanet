@@ -46,6 +46,7 @@ To use several servers at once, turn them on in **Network** and add [rules](GUID
 - **[Website check](GUIDE.md#website-check)** inspects TLS certificates, response headers, redirects and timing on a chosen connection. [Compare DNS servers](GUIDE.md#compare-dns-servers) to follow changes in answers and record lifetimes.
 - **[IP and ASN explorer](GUIDE.md#ip-and-asn-explorer)** connects offline network ranges and operator information to the apps and domains in your Activity.
 - **[Wi-Fi analyzer](GUIDE.md#wi-fi-analyzer)** in Tools compares nearby channels and follows signal strength, roaming and network changes. Use the [subnet calculator](GUIDE.md#tools-and-external-requests) to check IPv4 and IPv6 ranges and overlaps offline.
+- **[Cellular analyzer](GUIDE.md#cellular-analyzer)** follows mobile signal strength and serving cell changes. Check bands and frequencies, or compare active SIMs even while using Wi-Fi.
 - **[Local services](GUIDE.md#local-services)** finds advertised services on Wi-Fi and Ethernet on Android 13 and newer. Save a device and [wake it](GUIDE.md#wake-on-lan) on its LAN or through an optional Tailscale relay. Use the [offline references](GUIDE.md#mac-vendor-lookup-and-port-reference) for MAC vendors and common ports.
 - **[Configuration history](GUIDE.md#configuration-history)** in Settings keeps encrypted network snapshots. Compare versions, preview their effect on recorded traffic and restore a single rule, group, profile or entire setup.
 
