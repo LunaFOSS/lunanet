@@ -17,8 +17,8 @@ android {
         minSdk = 29
         ndk { abiFilters.addAll(listOf("arm64-v8a", "x86_64")) }
         targetSdk = 37
-        versionCode = 59
-        versionName = "1.0.0"
+        versionCode = 60
+        versionName = "1.1.0"
     }
     buildFeatures { compose = true }
     // Go already strips its shared libraries.
