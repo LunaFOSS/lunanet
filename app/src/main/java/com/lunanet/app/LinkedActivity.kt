@@ -35,7 +35,7 @@ internal fun LinkedActivity(entry: HistoryEntry, history: ActivityRecords, inspe
         LaunchedEffect(links) {
             links.value = withContext(Dispatchers.Default) { history.links.related(entry, history.state.value.events) }
         }
-        val info = remember(entry.details) { entry.detailFields() }
+        val info = remember(entry) { entry.detailFields() }
         val lookupId = info?.text("lookupId").orEmpty()
         val records = links.value
         var saving by remember { mutableStateOf<Set<String>?>(null) }

@@ -4,11 +4,14 @@ import java.lang.ref.WeakReference
 import java.time.ZoneId
 import java.util.BitSet
 
-internal class LiveHistoryRows(val open: List<HistoryEntry>, val closed: List<HistoryEntry>) :
+internal open class JoinedHistoryRows(private val first: List<HistoryEntry>, private val second: List<HistoryEntry>) :
     AbstractList<HistoryEntry>(), RandomAccess {
-    override val size = open.size + closed.size
-    override fun get(index: Int) = if (index < open.size) open[index] else closed[index - open.size]
+    override val size = first.size + second.size
+    override fun get(index: Int) = if (index < first.size) first[index] else second[index - first.size]
 }
+
+internal class LiveHistoryRows(val open: List<HistoryEntry>, val closed: List<HistoryEntry>) :
+    JoinedHistoryRows(open, closed)
 
 // A filter can narrow a previous result only if it keeps every previous
 // restriction. Choices in the same filter category are alternatives.

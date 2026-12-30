@@ -78,7 +78,7 @@ internal class ServerQualityTest {
         val event = doc("id" to "dns", "status" to "closed", "dns" to true, "route" to "n", "tunnel" to "North",
             "details" to doc("kind" to "wg", "serverChoice" to choice)).historyEntry()!!
         val saved = event.withoutCapture().metadata(forStorage = true).historyEntry()!!
-        ui.setContent { LunaTheme { Surface { Page { RouteDetails(saved, Doc(saved.details)) } } } }
+        ui.setContent { LunaTheme { Surface { Page { RouteDetails(saved, Doc(saved.diagnostics)) } } } }
         ui.onNodeWithText("Routing and firewall").performClick()
         ui.onNodeWithText("Server selection").performClick()
         ui.onNodeWithText("Example").assertIsDisplayed()

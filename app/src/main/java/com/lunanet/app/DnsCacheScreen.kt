@@ -235,6 +235,6 @@ private fun DnsCacheLookup(history: ActivityRecords, id: String) {
         DetailField("Route", activityRouteLabel(dns.tunnel.ifEmpty { dns.route }))
         DetailField("Answers", dns.dnsAnswers.joinToString("\n"))
     }
-    val info = remember(dns.details) { dns.detailFields() }
+    val info = remember(dns) { dns.detailFields() }
     if (info != null) ResolverDetails(info, null)
 }

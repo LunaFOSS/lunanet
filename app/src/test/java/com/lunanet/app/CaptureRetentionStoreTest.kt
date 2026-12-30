@@ -65,7 +65,7 @@ internal class CaptureRetentionStoreTest {
         assertEquals(keep.payload, store.loadPayload(kept))
         assertTrue(after.events.filter { it.id != keep.id }.all { it.captureRemoved })
         val saved = after.events.single { it.id == event.id }
-        val details = Doc(saved.details)
+        val details = Doc(saved.diagnostics)
         assertEquals(2, details.getInt("packetsCaptured"))
         assertEquals(6, details.getInt("packetsSent"))
         assertFalse(details.has("sentChunks"))

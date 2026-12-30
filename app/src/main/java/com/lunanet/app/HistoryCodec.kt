@@ -12,51 +12,45 @@ internal fun JSONArray.entries(start: Int = 0, end: Int = length()) = sequence {
 }
 
 internal fun Doc.historyEntry(
-    diskId: Long = 0, diskSize: Long = 0, captureSize: Long = 0, labels: MutableMap<String, String>? = null,
+    diskId: Long = 0, diskSize: Long = 0, captureSize: Long = 0,
 ): HistoryEntry? {
-    // Share repeated labels within a batch without keeping a process-wide
-    // dictionary of apps, domains or private addresses.
-    fun label(key: String): String {
-        val value = text(key)
-        return if (labels == null || value.isEmpty()) value else labels.getOrPut(value) { value }
-    }
-    val status = label("status")
+    val status = text("status")
     if (status !in entryStatuses) return null
     val capture = if (diskId == 0L && status != "total") CapturedBytes.read(this, MAX_INLINE_CAPTURE_KIB) else null
     return HistoryEntry(
         diskId = diskId, diskSize = diskSize, captureSize = captureSize,
         id = text("id"), time = optLong("time"), duration = optLong("duration"),
-        app = label("app"), network = label("network"), ssid = label("ssid"),
-        background = opt("background") as? Boolean, ip = label("ip"), domain = label("domain"),
-        visibility = label("visibility").ifEmpty { "unknown" },
+        app = text("app"), network = text("network"), ssid = text("ssid"),
+        background = opt("background") as? Boolean, ip = text("ip"), domain = text("domain"),
+        visibility = text("visibility").ifEmpty { "unknown" },
         sourcePort = optInt("sourcePort"), destPort = optInt("destPort"),
-        protocol = label("protocol"), route = label("route"), tunnel = label("tunnel"),
-        provider = label("provider"), rule = label("rule"), list = label("list"), reason = label("reason"),
+        protocol = text("protocol"), route = text("route"), tunnel = text("tunnel"),
+        provider = text("provider"), rule = text("rule"), list = text("list"), reason = text("reason"),
         failure = text("failure"),
         details = text("details"),
         status = status, dns = optBoolean("dns"), up = optLong("up"), down = optLong("down"),
         count = optInt("count", 1), blocked = optInt("blocked", if (status == "blocked") 1 else 0),
         failed = optInt("failed", if (status == "failed") 1 else 0),
-        dnsType = label("dnsType"), dnsCode = label("dnsCode"), dnsResult = label("dnsResult"),
+        dnsType = text("dnsType"), dnsCode = text("dnsCode"), dnsResult = text("dnsResult"),
         dnsAnswers = values("dnsAnswers").take(16),
         storedPayload = optBoolean("hasPayload"),
-        payload = capture, applicationProtocol = label("applicationProtocol"),
+        payload = capture, applicationProtocol = text("applicationProtocol"),
         hasPackets = optBoolean("hasPackets") || capture?.pcap?.isNotEmpty() == true,
         captureRemoved = optBoolean("dataPurged"),
-        appVersion = label("appVersion"), appBuild = (opt("appBuild") as? Number)?.toLong(),
+        appVersion = text("appVersion"), appBuild = (opt("appBuild") as? Number)?.toLong(),
         appUpdated = (opt("appUpdated") as? Number)?.toLong(), screenOn = opt("screenOn") as? Boolean,
-        recordingSegment = label("recordingSegment"), recordingIndex = optLong("recordingIndex"),
+        recordingSegment = text("recordingSegment"), recordingIndex = optLong("recordingIndex"),
     )
 }
 
 internal fun HistoryEntry.withoutCapture(): HistoryEntry {
-    val diagnostics = if ("Chunks" in details) {
-        val info = Doc(details)
-        for (part in capturePartNames) info.remove(part + "Chunks")
-        if (info.length() == 0) "" else info.toString()
-    } else details
-    return copy(payload = null, storedPayload = false, hasPackets = false, captureRemoved = true,
-        details = diagnostics, diskSize = historySize, captureSize = 0)
+    val cleaned = copy(payload = null, storedPayload = false, hasPackets = false, captureRemoved = true,
+        diskSize = historySize, captureSize = 0)
+    val text = diagnostics
+    if ("Chunks" !in text) return cleaned
+    val info = Doc(text)
+    for (part in capturePartNames) info.remove(part + "Chunks")
+    return cleaned.copy(details = if (info.length() == 0) "" else info.toString())
 }
 
 internal fun HistoryEntry.metadata(forStorage: Boolean = false): Doc = Doc().apply {
@@ -102,7 +96,8 @@ internal fun HistoryEntry.metadata(forStorage: Boolean = false): Doc = Doc().app
         field("failure", row.failure)
         // Keep diagnostics opaque on disk so loading the timeline doesn't
         // parse and re-encode every nested object. Exports expose structured JSON.
-        if (row.details.isNotEmpty()) put("details", if (forStorage) row.details else Doc(row.details))
+        val details = row.diagnostics
+        if (details.isNotEmpty()) put("details", if (forStorage) details else Doc(details))
         if (row.dns) {
             put("dns", true)
             field("dnsType", row.dnsType)

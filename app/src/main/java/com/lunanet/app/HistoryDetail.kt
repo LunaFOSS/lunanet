@@ -48,7 +48,7 @@ internal fun HistoryDetail(
     val appLabel = appDisplayName(app)
     val catalog = if (!daily && domain.isNotBlank()) rememberDomainCatalog() else null
     val match = remember(catalog, domain) { catalog?.lookup(domain) }
-    val info = remember(details) { if (details.isBlank()) Doc() else Doc(details) }
+    val info = remember(entry) { entry.detailFields() ?: Doc() }
     Sheet(if (daily) "Daily total" else if (dns) "DNS lookup" else "Connection", close, visit) {
         var timeline by rememberSaveable { mutableStateOf<TimelineControls?>(null) }
         // Stored records have no inline payload, even before cleanup.

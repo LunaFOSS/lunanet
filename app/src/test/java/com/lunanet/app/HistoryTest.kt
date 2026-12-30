@@ -123,6 +123,52 @@ class HistoryTest {
         assertEquals(2500, book.snapshot().daily.single().count)
     }
 
+    @Test fun `reports keep a stable timeline across rolling limits and selective cleanup`() {
+        val book = HistoryBook(HistoryState(options = HistoryOptions(persistent = true, maxEvents = 1100)))
+        fun finish(range: IntRange) = book.accept(range.asSequence().map { entry("event$it") }, now, 1, zone)
+        finish(1..1100)
+        val report = book.snapshot().events
+        finish(1101..1500)
+        val beforeDelete = book.snapshot().events
+        val removed = (401..1500 step 3).mapTo(mutableSetOf()) { "event$it" }
+        book.deleteCompleted(removed)
+        val kept = book.snapshot().events
+        finish(1501..1830)
+        val after = book.snapshot().events
+        assertEquals((1..1100).map { "event$it" }, report.map { it.id })
+        assertEquals((401..1500).map { "event$it" }, beforeDelete.map { it.id })
+        assertEquals(beforeDelete.filterNot { it.id in removed }, kept)
+        assertEquals(kept.map { it.id } + (1501..1830).map { "event$it" }, after.map { it.id })
+        for (row in after) assertSame(row, book.find(row.id))
+        for (id in removed) assertNull(book.find(id))
+        book.options = book.options.copy(persistent = false)
+        book.poll(entry("session"), entry("open", "active"))
+        val mixed = book.snapshot().events
+        book.reset()
+        assertEquals("open", mixed.first().id)
+        assertEquals("session", mixed.last().id)
+        assertEquals(after, book.snapshot().events)
+    }
+
+    @Test fun `capture expiration advances past holes without changing older snapshots`() {
+        val book = HistoryBook(HistoryState(options = HistoryOptions(maxCaptureMiB = 1)))
+        fun finish(range: IntRange) = book.accept(range.asSequence().map { index ->
+            val bytes = if (index % 5 == 0) 8192L else 0L
+            entry("event$index").copy(captureSize = bytes, diskSize = bytes + 100, storedPayload = bytes > 0)
+        }, now, 1, zone)
+        finish(1..1000)
+        val report = book.snapshot().events
+        book.deleteCompleted((1..1000 step 2).mapTo(mutableSetOf()) { "event$it" })
+        val reduced = book.snapshot().events
+        finish(1001..1450)
+        val final = book.snapshot().events
+        fun List<HistoryEntry>.captured() = filter { it.hasPayload }.map { it.id }
+        assertEquals((365..1000 step 5).map { "event$it" }, report.captured())
+        assertEquals((370..1000 step 10).map { "event$it" }, reduced.captured())
+        assertEquals(((630..1000 step 10) + (1005..1450 step 5)).map { "event$it" }, final.captured())
+        assertTrue(book.find("event620")!!.captureRemoved)
+    }
+
     @Test fun `recording boundaries separate saved and paused activity even across late deliveries`() {
         val book = HistoryBook(HistoryState(options = HistoryOptions(persistent = true, days = 0)))
         val start = System.currentTimeMillis() - 10_000

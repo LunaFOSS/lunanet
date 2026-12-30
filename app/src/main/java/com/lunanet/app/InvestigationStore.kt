@@ -77,7 +77,7 @@ internal class InvestigationStore(private val open: () -> HistoryStore) {
     suspend fun snapshot(entry: HistoryEntry, history: ActivityRecords): HistoryEntry {
         require(entry.id.isNotBlank() && entry.status != "total")
         val capture = history.bookmarkCapture(entry)
-        var details = entry.details
+        var details = entry.diagnostics
         if (capture != null) {
             val info = if (details.isBlank()) Doc() else Doc(details)
             for (part in capturePartNames) {
@@ -97,7 +97,7 @@ internal class InvestigationStore(private val open: () -> HistoryStore) {
 
     fun parts(entry: HistoryEntry, read: suspend (String, Int) -> ByteArray?): CaptureParts? {
         if (!entry.hasPayload && !entry.hasPackets) return null
-        val info = if (entry.details.isEmpty()) Doc() else Doc(entry.details)
+        val info = entry.diagnostics.let { if (it.isEmpty()) Doc() else Doc(it) }
         return CaptureParts.fromRecord(info, store.loadPayload(entry), read)
     }
 

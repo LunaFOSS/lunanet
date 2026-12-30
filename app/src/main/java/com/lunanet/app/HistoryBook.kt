@@ -46,15 +46,11 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
 
     private class Archive(val temporary: Boolean) {
         var segment: Segment? = null
-        val events = linkedMapOf<String, HistoryEntry>()
+        var metadata = HistoryMetadata()
+        val events = HistoryPages()
         val daily = linkedMapOf<DailyKey, HistoryEntry>()
-        // Skip the potentially long prefix of events whose captures have already expired.
-        val captures = linkedSetOf<String>()
 
-        fun add(row: HistoryEntry) {
-            events[row.id] = row
-            if (row.captureSize > 0) captures.add(row.id)
-        }
+        fun retain(row: HistoryEntry) = events.put(metadata.retain(row))
     }
     private val saved = Archive(false)
     private val temporary = Archive(true)
@@ -64,7 +60,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         if (row.sessionOnly || (row.diskId == 0L && !options.persistent)) temporary else saved
 
     init {
-        for (row in initial.events) storedArchive(row).add(row)
+        for (row in initial.events) storedArchive(row).events.put(row)
         for (row in initial.daily) storedArchive(row).daily[row.key()] = row
     }
     // While paging newest first, the insertion order is not yet safe for
@@ -112,7 +108,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
                     }
                     else -> {
                         val retained = if (row.captureSize > 0 && end < captureCutoff) db.removeCapture(row) else row
-                        saved.add(retained)
+                        saved.retain(retained)
                         storageBytes += retained.diskSize
                         captureBytes += retained.captureSize
                         closedSnapshot = null
@@ -128,10 +124,12 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
 
     fun finishRestore() {
         // A long capture can reserve its ID long before it closes.
-        val byEnd = saved.events.values.sortedWith(compareBy({ it.time + it.duration }, { it.diskId }))
+        val byEnd = saved.events.snapshot().sortedWith { a, b ->
+            val order = (a.time + a.duration).compareTo(b.time + b.duration)
+            if (order != 0) order else a.diskId.compareTo(b.diskId)
+        }
         saved.events.clear()
-        saved.captures.clear()
-        for (row in byEnd) saved.add(row)
+        for (row in byEnd) saved.events.put(row)
         val byDay = saved.daily.values.sortedWith(compareBy({ it.time }, { it.diskId }))
         saved.daily.clear()
         for (row in byDay) saved.daily[row.key()] = row
@@ -153,15 +151,22 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
 
     fun snapshot(): HistoryState {
         // Idle ticks and open-connection updates should not copy the whole timeline.
-        val closed = closedSnapshot ?: (saved.events.values + temporary.events.values).also { closedSnapshot = it }
+        val closed = closedSnapshot ?: when {
+            temporary.events.size == 0 -> saved.events.snapshot()
+            saved.events.size == 0 -> temporary.events.snapshot()
+            else -> JoinedHistoryRows(saved.events.snapshot(), temporary.events.snapshot())
+        }.also { closedSnapshot = it }
         val rows = if (active.isEmpty()) closed else LiveHistoryRows(active.values.toList(), closed)
         val pending = store?.pendingBytes ?: 0L
-        return HistoryState(options, rows, saved.daily.values + temporary.daily.values, sessionStart,
+        val daily = ArrayList<HistoryEntry>(saved.daily.size + temporary.daily.size)
+        for (row in saved.daily.values) daily.add(row)
+        for (row in temporary.daily.values) daily.add(row)
+        return HistoryState(options, rows, daily, sessionStart,
             storageBytes + pending, ready = true, completedCount = closed.size, completedBytes = storageBytes,
             completedCaptureBytes = captureBytes, captureBytes = captureBytes + pending, removalRevision = removalRevision)
     }
 
-    val hasRecords get() = archives.any { it.events.isNotEmpty() || it.daily.isNotEmpty() }
+    val hasRecords get() = archives.any { it.events.size != 0 || it.daily.isNotEmpty() }
     fun find(id: String) = saved.events[id] ?: temporary.events[id] ?: active[id]
 
     class ReleasePage(val end: Int, val versions: Map<String, InstalledRelease?>)
@@ -203,10 +208,10 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         totals = TrafficTotals()
         sessionFlows.clear()
         saveSince = Long.MIN_VALUE
-        storageBytes -= temporary.events.values.sumOf { it.diskSize } + temporary.daily.values.sumOf { it.diskSize }
-        captureBytes -= temporary.events.values.sumOf { it.captureSize }
-        temporary.captures.clear()
+        storageBytes -= temporary.events.snapshot().sumOf { it.diskSize } + temporary.daily.values.sumOf { it.diskSize }
+        captureBytes -= temporary.events.snapshot().sumOf { it.captureSize }
         temporary.events.clear()
+        temporary.metadata = HistoryMetadata()
         temporary.daily.clear()
         closedSnapshot = null
         store?.removeUnfinished()
@@ -243,8 +248,8 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
             return
         }
         // One unlimited transfer must not displace every smaller capture.
-        add(recorded)
         if (captureLimit > 0 && recorded.captureSize > captureLimit) clearCapture(recorded)
+        else retain(recorded)
         closedSnapshot = null
     }
 
@@ -337,7 +342,6 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
 
     private fun Archive.forget(row: HistoryEntry) {
         if (row.status != "total") closedSnapshot = null
-        if (row.captureSize > 0) captures.remove(row.id)
         storageBytes -= row.diskSize
         captureBytes -= row.captureSize
     }
@@ -355,7 +359,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         changes?.updated?.add(row.id)
         val cleaned = store?.removeCapture(row) ?: row.withoutCapture()
         forget(row)
-        events[row.id] = cleaned
+        retain(cleaned)
         storageBytes += cleaned.diskSize
     }
 
@@ -371,8 +375,10 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         // Both sets share the limits. Evict temporary activity first so that
         // pausing can never push previously saved records out of the history.
         while (options.maxEvents > 0 && saved.events.size + temporary.events.size > options.maxEvents) {
-            val archive = if (temporary.events.isNotEmpty()) temporary else saved
-            archive.retire(requireNotNull(archive.events.remove(archive.events.keys.first())))
+            val archive = if (temporary.events.size != 0) temporary else saved
+            val first = requireNotNull(archive.events.firstOrNull())
+            archive.events.remove(first.id)
+            archive.retire(first)
         }
         for (archive in archives) {
             if (storageLimit == 0L || historyBytes <= storageLimit) break
@@ -381,22 +387,22 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
         val cutoff = if (options.captureDays > 0) cleanupCutoff(now, zone, options.captureDays) else null
         if (cutoff != null && cutoff != lastCaptureCutoff) {
             for (archive in archives) {
-                for (row in archive.events.values) {
+                for (row in archive.events.snapshot()) {
                     if (row.captureSize > 0 && row.time + row.duration < cutoff) archive.clearCapture(row)
                 }
             }
         }
         lastCaptureCutoff = cutoff
         if (captureLimit > 0) for (archive in archives) {
-            while (captureBytes > captureLimit && archive.captures.isNotEmpty()) {
-                archive.clearCapture(archive.events.getValue(archive.captures.first()))
+            while (captureBytes > captureLimit) {
+                archive.clearCapture(archive.events.firstCapture() ?: break)
             }
         }
     }
 
     private fun Archive.trimSize(zone: ZoneId) {
         while (historyBytes > storageLimit) {
-            val first = events.values.firstOrNull()
+            val first = events.firstOrNull()
             val bucket = daily.keys.firstOrNull()
             if (bucket != null && retireDailyFirst(bucket.day, first, zone)) {
                 retire(requireNotNull(daily.remove(bucket)))
@@ -421,17 +427,17 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
 
     fun deleteCompleted(ids: Set<String>?) {
         val rows = archives.asSequence().flatMap { archive ->
-            if (ids == null) archive.events.values.asSequence()
+            if (ids == null) archive.events.snapshot().asSequence()
             else ids.asSequence().mapNotNull(archive.events::get) + archive.daily.values.asSequence().filter { it.id in ids }
         }
         store?.deleteCompleted(rows, all = ids == null)
         closedSnapshot = null
+        for (archive in archives) archive.metadata = HistoryMetadata()
         if (ids == null) {
             for (archive in archives) {
                 archive.segment = null
                 removalRevision += archive.events.size
                 archive.events.clear()
-                archive.captures.clear()
                 archive.daily.clear()
             }
             storageBytes = 0
@@ -458,7 +464,7 @@ internal class HistoryBook(initial: HistoryState = HistoryState(), private val s
                 archive.retire(row)
                 return true
             }
-            archive.events.values.removeAll(::expire)
+            for (row in archive.events.snapshot()) if (expire(row)) archive.events.remove(row.id)
             archive.daily.values.removeAll(::expire)
         }
     }

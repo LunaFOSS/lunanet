@@ -46,7 +46,7 @@ internal fun DecisionComparison(plan: RulePreviewPlan, event: HistoryEntry, conf
             false -> "Foreground"
             null -> "Unknown"
         })
-        val info = remember(event.details) { event.detailFields() }
+        val info = remember(event) { event.detailFields() }
         val readings = info?.stateDetails().orEmpty()
         readings.forEach { (name, value) -> DetailField(name, value) }
         if (event.dns) DetailField("Destination IP", event.ip) else DetailField(event.nameSource, event.domain)

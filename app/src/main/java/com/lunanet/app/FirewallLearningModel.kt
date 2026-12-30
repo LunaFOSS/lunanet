@@ -41,7 +41,9 @@ internal class LearnedDestination(val target: LookupTarget, val company: String 
 }
 
 private fun HistoryEntry.openingFacts(): Doc? {
-    if (dns || (!details.contains("policyDomain") && !details.contains("dnsHint") && !details.contains("websiteDNS"))) return null
+    if (dns) return null
+    val details = diagnostics
+    if (!details.contains("policyDomain") && !details.contains("dnsHint") && !details.contains("websiteDNS")) return null
     return try { Doc(details) } catch (_: JSONException) { null }
 }
 

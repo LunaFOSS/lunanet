@@ -32,7 +32,7 @@ internal class BandwidthModelTest {
         rates.put("uploadWaitMs", 120L)
         val saved = row.copy(details = trace.toString(), status = "closed").metadata(forStorage = true).historyEntry()!!
         assertTrue(saved.bandwidthNote().isNotEmpty())
-        val recorded = saved.decisionFields(info = Doc(saved.details)).toMap()
+        val recorded = saved.decisionFields(info = Doc(saved.diagnostics)).toMap()
         assertTrue(recorded.getValue("Bandwidth wait").contains("120 ms"))
         assertTrue(recorded.getValue("Download limit").contains("Shared"))
     }

@@ -235,7 +235,7 @@ internal class History(private val store: HistoryStore, private val alerts: Acti
         try {
             val live = if (row.status == "active") Native.request("capture", doc("id" to id)) else null
             val tail = if (live != null) CapturedBytes.read(live, MAX_INLINE_CAPTURE_KIB) else store.loadPayload(row)
-            val info = live ?: if (row.details.isEmpty()) Doc() else Doc(row.details)
+            val info = live ?: row.diagnostics.let { if (it.isEmpty()) Doc() else Doc(it) }
             val n = store.captureId(row)
             CaptureParts.fromRecord(info, tail) { part, index ->
                 withContext(dispatcher) {

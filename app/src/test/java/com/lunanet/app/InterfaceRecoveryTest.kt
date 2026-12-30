@@ -185,7 +185,7 @@ class InterfaceRecoveryTest {
             waitFor { app.firewall.queue.value.requests.isEmpty() }
             waitFor { app.history.state.value.events.any { it.ip == "192.0.2.9" && it.status == "blocked" } }
             val event = app.history.state.value.events.first { it.ip == "192.0.2.9" }
-            assertEquals("once", Doc(event.details).text("interactive"))
+            assertEquals("once", Doc(event.diagnostics).text("interactive"))
             assertTrue(app.settings.value!!.profiles.single().interactive.rows("grants").isEmpty())
         }
     }

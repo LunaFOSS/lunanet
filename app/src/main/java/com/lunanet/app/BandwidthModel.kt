@@ -97,9 +97,12 @@ internal fun Doc.bandwidthDetails(): List<Pair<String, String>> = buildList {
     }
 }
 
-internal fun HistoryEntry.bandwidthNote(): String = when {
-    "\"bandwidth\"" !in details -> ""
-    "\"waitingForBandwidth\"" in details -> "Waiting for bandwidth"
-    "\"downloadWaitMs\"" in details || "\"uploadWaitMs\"" in details -> "Speed limited"
-    else -> ""
+internal fun HistoryEntry.bandwidthNote(): String {
+    val details = diagnostics
+    return when {
+        "\"bandwidth\"" !in details -> ""
+        "\"waitingForBandwidth\"" in details -> "Waiting for bandwidth"
+        "\"downloadWaitMs\"" in details || "\"uploadWaitMs\"" in details -> "Speed limited"
+        else -> ""
+    }
 }

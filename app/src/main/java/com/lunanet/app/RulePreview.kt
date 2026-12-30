@@ -118,7 +118,8 @@ internal class RulePreviewPlan(
         if (event.dns) put("dns", true)
         if (event.domain.isNotEmpty()) put("domain", event.domain)
         put("visibility", event.visibility)
-        if (event.details.isNotEmpty()) put("details", event.details)
+        val details = event.diagnostics
+        if (details.isNotEmpty()) put("details", details)
         if (event.failure.isNotEmpty()) put("failure", event.failure)
         if (event.reason.isNotEmpty()) put("reason", event.reason)
         if (usesOperators && !event.dns && event.ip.isNotEmpty()) {
@@ -173,7 +174,7 @@ internal class RulePreviewPlan(
                     var end = start
                     var chars = 0
                     while (end < history.size && end - start < PREVIEW_BATCH) {
-                        chars += history[end].details.length
+                        chars += history[end].diagnosticsLength
                         if (chars > PREVIEW_DETAIL_CHARS && end > start) break
                         end++
                     }

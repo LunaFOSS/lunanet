@@ -63,7 +63,7 @@ internal class PacketFileTest {
 
     @Test fun interleavesPacketsAcrossRowsEvenWithinTheSameMillisecond() = runBlocking {
         val a = HistoryEntry("a", 300, details = doc("firstPacketMs" to base / 1000).toString(), hasPackets = true)
-        val b = HistoryEntry("b", 200, details = a.details, status = "closed",
+        val b = HistoryEntry("b", 200, details = a.diagnostics, status = "closed",
             payload = payload(trace(base + 600 to 3, base + 100 to 1)))
         val c = HistoryEntry("c", 500, payload = payload(trace(base + 600 to 4)))
         val output = ByteArrayOutputStream()

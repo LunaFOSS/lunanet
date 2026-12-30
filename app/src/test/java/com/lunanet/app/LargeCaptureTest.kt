@@ -146,7 +146,7 @@ internal class LargeCaptureTest {
         val event = book.snapshot().events.single()
         assertEquals("long", event.id)
         assertEquals(4, book.options.captureKiB)
-        assertEquals("No limit", captureLabel(Doc(event.details).getInt("limitKiB")))
+        assertEquals("No limit", captureLabel(Doc(event.diagnostics).getInt("limitKiB")))
         assertEquals(STREAM_CHUNK_BYTES, restored.chunk(event.diskId, "received", 0)?.size)
         restored.close()
     }

@@ -28,6 +28,28 @@ internal class HistoryCodecTest {
         dns = true, dnsType = "A", dnsCode = "NOERROR", dnsResult = "NOERROR", dnsAnswers = listOf("192.0.2.3"), up = 21, down = 3,
         payload = CapturedBytes.read(doc("sentPreview" to wire, "receivedPreview" to "CQgH")))
 
+    @Test fun diagnosticsRemainSearchableAndExportableAcrossPollsAndCaptureCleanup() {
+        val book = HistoryBook()
+        fun details(i: Int) = doc("profile" to "Café $i 🌙", "sentChunks" to 1,
+            "matches" to JSONArray(listOf("rule-$i", "備份")), "note" to "x".repeat(i % 180)).toString()
+        fun finish(range: IntRange) = book.accept(range.asSequence().map {
+            sample.copy(id = "event$it", details = details(it))
+        }, now, 1, ZoneOffset.UTC)
+        finish(1..12)
+        val early = book.snapshot().events
+        finish(13..402)
+        val report = book.snapshot().events
+        book.applyBatch(report.filterIndexed { i, _ -> i % 2 == 0 }, capturesOnly = true)
+        val cleaned = book.snapshot().events
+        for ((index, row) in report.withIndex()) {
+            assertEquals(details(index + 1), row.diagnostics)
+            assertEquals("Café ${index + 1} 🌙", cleaned[index].metadata().getJSONObject("details").text("profile"))
+            assertEquals(index % 2 != 0, cleaned[index].detailFields()!!.has("sentChunks"))
+        }
+        assertEquals(details(1), early.first().diagnostics)
+        assertEquals(listOf("event227"), cleaned.filter { it.containsTerm("café 227 🌙") }.map { it.id })
+    }
+
     @Test fun encryptedRowsAndPayloadsRoundTripAcrossSessionsWithoutSeparateLimits() {
         val db = files.store()
         val book = HistoryBook(db.open(), db)
@@ -208,7 +230,7 @@ internal class HistoryCodecTest {
             reason = "Default", details = info.toString())
         fun explain(row: HistoryEntry): String {
             val saved = requireNotNull(row.metadata().historyEntry())
-            return saved.outcomeExplanation(Doc(saved.details))
+            return saved.outcomeExplanation(Doc(saved.diagnostics))
         }
         for ((protection, text) in listOf(ServiceProtection.STARTUP to "startup",
             ServiceProtection.RECOVERY to "restoring the VPN", ServiceProtection.ERROR to "service error")) {

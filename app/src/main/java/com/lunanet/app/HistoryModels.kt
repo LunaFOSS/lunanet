@@ -47,8 +47,7 @@ internal data class HistoryEntry(
     val list: String = "",
     val reason: String = "",
     val failure: String = "",
-    // Keep the extra diagnostics compact until a detail page is opened.
-    val details: String = "",
+    private val details: CharSequence = "",
     val status: String = "active",
     val dns: Boolean = false,
     val up: Long = 0,
@@ -75,9 +74,13 @@ internal data class HistoryEntry(
     val recordingSegment: String = "",
     val recordingIndex: Long = 0,
 ) {
+    val diagnostics get() = details.toString()
+    val diagnosticsLength get() = details.length
+    val plainDiagnostics get() = details as? String
+
     // A budget can stop an open connection after the route has carried data.
     val stoppedByBudget get() = status == "blocked" && !dns && reason == "Data budget" &&
-        (bytes > 0 || "\"openMs\"" in details)
+        (bytes > 0 || "\"openMs\"" in diagnostics)
     val device = detailFields("\"deviceId\"")?.recordedDevice(this)
     val historySize get() = diskSize - captureSize
     val sessionOnly get() = diskId < 0

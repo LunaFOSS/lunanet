@@ -312,7 +312,7 @@ internal fun HistoryEntry.containsTerm(term: String): Boolean {
         hit(route) || hit(provider) || hit(rule) || hit(list) || hit(reason) || hit(failure) || hit(status) ||
         hit(if (dns) HistoryFilter.DNS.title else HistoryFilter.CONNECTIONS.title) ||
         hit(dnsType) || hit(dnsCode) || dnsResponse?.let { hit(it.title) } == true || dnsAnswers.any(::hit) ||
-        (details.isNotEmpty() && hit(details)) ||
+        hit(diagnostics) ||
         (term.all { it in '0'..'9' } &&
             (sourcePort > 0 && hit(sourcePort.toString()) || destPort > 0 && hit(destPort.toString())))
 }

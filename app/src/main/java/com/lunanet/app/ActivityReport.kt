@@ -143,7 +143,8 @@ internal suspend fun HistoryResult.reportFindings(catalog: DomainCatalog = Domai
                 totals.getValue(title).add(event)
             }
         }
-        val metadata = if (event.details.contains("\"matches\"") || event.details.contains("\"interactive\""))
+        val details = event.diagnostics
+        val metadata = if (details.contains("\"matches\"") || details.contains("\"interactive\""))
             event.detailFields() else null
         // The deciding rule can be outside a long, truncated list of matches.
         if (event.rule.isNotEmpty()) rules.getOrPut(event.rule) { mutableListOf() }.add(event)

@@ -161,8 +161,10 @@ internal enum class HistoryFilter(val title: String, val detailed: Boolean = fal
     }
 }
 
-internal fun HistoryEntry.detailFields(key: String = ""): Doc? =
-    if (details.isEmpty() || key !in details) null else try { Doc(details) } catch (_: org.json.JSONException) { null }
+internal fun HistoryEntry.detailFields(key: String = ""): Doc? {
+    val text = diagnostics
+    return if (text.isEmpty() || key !in text) null else try { Doc(text) } catch (_: org.json.JSONException) { null }
+}
 
 internal fun InetAddress.localAddress() = isSiteLocalAddress || isLinkLocalAddress || isMCLinkLocal ||
     (address.size == 16 && (address[0].toInt() and 0xfe) == 0xfc)

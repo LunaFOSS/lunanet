@@ -186,7 +186,7 @@ internal class DeviceActivityTest {
         val paths = deviceTraffic("one", listOf(fallback)).paths
         assertEquals(requireNotNull(remote.device).pathKey, paths.keys.single())
 
-        val denied = fallback.copy(status = "blocked", route = "block", details = Doc(fallback.details).change(
+        val denied = fallback.copy(status = "blocked", route = "block", details = Doc(fallback.diagnostics).change(
             "devicePathAttempted" to false, "attempts" to 1, "backupUsed" to null).toString())
         assertEquals(DirectState.ATTEMPT.name, evidence.value(denied, HistoryField.DIRECT_STATE))
         assertEquals(sharedIp, evidence.value(denied, HistoryField.DIRECT_IP))

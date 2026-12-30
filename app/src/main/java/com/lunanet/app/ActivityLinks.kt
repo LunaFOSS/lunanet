@@ -103,7 +103,7 @@ private fun relationship(entry: HistoryEntry, row: HistoryEntry, lookup: Doc?, o
         // references when looking from DNS to a connection.
         val info = when {
             !entry.dns -> lookup
-            dns.id in flow.details -> flow.detailFields("lookupId")
+            dns.id in flow.diagnostics -> flow.detailFields("lookupId")
             else -> null
         }
         if (info != null && info.text("lookupId") == dns.id) {

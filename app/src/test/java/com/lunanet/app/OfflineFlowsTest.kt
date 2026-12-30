@@ -63,7 +63,7 @@ internal class OfflineFlowsTest : InspectionSamples() {
         assertEquals(1, flow.truncated)
         assertEquals(900_000L, flow.firstMicros)
         assertEquals(1_000_000L, flow.lastMicros)
-        assertEquals(1, Doc(flow.entry.details).getInt("untimed"))
+        assertEquals(1, Doc(flow.entry.diagnostics).getInt("untimed"))
         assertEquals(83L, flow.entry.down)
         assertEquals(40L, flow.entry.up)
         assertEquals(StreamFixture.peer, flow.entry.ip)
@@ -89,7 +89,7 @@ internal class OfflineFlowsTest : InspectionSamples() {
         val connection = flows[2].entry
         assertTrue(connection.inferred)
         assertEquals("cdn.example", connection.domain)
-        assertEquals(flows[0].entry.id, Doc(connection.details).getString("lookupId"))
+        assertEquals(flows[0].entry.id, Doc(connection.diagnostics).getString("lookupId"))
         assertTrue(flows.drop(3).all { it.entry.domain.isEmpty() })
     }
 
@@ -183,7 +183,7 @@ internal class OfflineFlowsTest : InspectionSamples() {
         assertEquals("news.example", entry.domain)
         assertEquals("http", entry.visibility)
         assertEquals("HTTP", entry.applicationProtocol)
-        assertTrue(Doc(entry.details).getBoolean("hasData"))
+        assertTrue(Doc(entry.diagnostics).getBoolean("hasData"))
         assertEquals("", capture(skip = 1).domain)
         assertEquals("", capture(end = "Host: other.example\r\n\r\n").domain)
     }

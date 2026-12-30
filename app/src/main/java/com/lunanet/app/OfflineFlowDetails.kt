@@ -31,7 +31,7 @@ internal fun OfflineFlowDetails(visit: FlowVisit, inspect: (OfflineFlow) -> Unit
     val row = flow.entry
     val file = visit.capture
     val source = remember(visit) { file.parts(flow) }
-    val info = remember(visit) { Doc(row.details) }
+    val info = remember(visit) { Doc(row.diagnostics) }
     val tcp = row.protocol == "tcp"
     val limited = flow.truncated > 0
     var tool by rememberMenuState<FlowTool?>(null)

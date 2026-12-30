@@ -178,9 +178,10 @@ internal class HistoryStore(
         database.execSQL("INSERT OR IGNORE INTO usage_rows(n) VALUES(?)", arrayOf(n))
     }
 
-    private fun queryRows(source: String, args: Array<String>?): List<HistoryEntry> = buildList {
+    private fun queryRows(source: String, args: Array<String>?, compact: Boolean = false): List<HistoryEntry> = buildList {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val labels = HashMap<String, String>()
+        val saved = if (compact) HistoryMetadata() else null
+        val temporary = if (compact) HistoryMetadata() else null
         val db = database
         db.rawQuery("SELECT a.n,a.info,coalesce(length(a.body),0) FROM $source", args).use { rows ->
             while (rows.moveToNext()) {
@@ -195,15 +196,16 @@ internal class HistoryStore(
                     size += DatabaseUtils.longForQuery(db, "SELECT coalesce(sum(length(data)),0) FROM chunks WHERE n=?",
                         arrayOf(abs(n).toString()))
                 }
-                if (labels.size > 4096) labels.clear()
-                add(requireNotNull(data.historyEntry(n, info.size + size, size, labels)))
+                val row = requireNotNull(data.historyEntry(n, info.size + size, size))
+                val metadata = if (row.sessionOnly) temporary else saved
+                add(metadata?.retain(row) ?: row)
             }
         }
     }
 
     // Rollback recovery also needs the current session’s temporary rows.
     fun readRows(options: HistoryOptions): HistoryState {
-        val rows = queryRows("activity a ORDER BY abs(a.n)", null)
+        val rows = queryRows("activity a ORDER BY abs(a.n)", null, compact = true)
         val (totals, events) = rows.partition { it.status == "total" }
         return HistoryState(options, events.sortedBy { it.time + it.duration }, totals,
             storageBytes = rows.sumOf { it.diskSize }, ready = true, completedCaptureBytes = rows.sumOf { it.captureSize })

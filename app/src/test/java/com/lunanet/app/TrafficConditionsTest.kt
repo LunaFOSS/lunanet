@@ -108,7 +108,7 @@ internal class TrafficConditionsTest {
         val blocked = HistoryEntry("sample", 1_800_000_000_000L, reason = "Data budget", status = "blocked",
             details = info.toString())
         val saved = requireNotNull(blocked.metadata(forStorage = true).historyEntry(diskId = 44))
-        val evidence = Doc(saved.details)
+        val evidence = Doc(saved.diagnostics)
         assertTrue(saved.outcomeExplanation(evidence).contains("Weekends"))
         assertTrue(saved.copy(status = "closed", up = 340).outcomeExplanation(evidence).contains("Weekends"))
         assertTrue(saved.decisionFields(info = evidence).toMap().getValue("Data budget").contains("1 GB"))

@@ -78,7 +78,7 @@ private fun HistoryEntry.directState(info: () -> Doc): DirectState? {
             if (direct && (refusedAnswer || info().optBoolean("budgetQuerySent"))) return DirectState.USED
             if (info().optBoolean("directResolverMiss")) return DirectState.ATTEMPT
         }
-        return if ("deviceDirectIP" in details && info().text("deviceDirectIP").isNotEmpty())
+        return if ("deviceDirectIP" in diagnostics && info().text("deviceDirectIP").isNotEmpty())
             DirectState.ATTEMPT else null
     }
     if (direct && (status == "active" || status == "closed" || stoppedByBudget)) {
@@ -89,6 +89,7 @@ private fun HistoryEntry.directState(info: () -> Doc): DirectState? {
     }
     if (direct && status == "failed" && (if (dns) info().has("dnsResolver") else info().optInt("attempts") > 0))
         return DirectState.ATTEMPT
+    val details = diagnostics
     if ("directFailure" in details && info().has("directFailure") ||
         "directResolverMiss" in details && info().optBoolean("directResolverMiss")) return DirectState.ATTEMPT
     return null
